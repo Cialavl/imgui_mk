@@ -50,3 +50,46 @@ TEST(Wg2Component, PopupAndModalOpenThroughOwnState) {
 	EXPECT_EQ(modal.at<Id("ml")>().drawCount, 1);
 	EXPECT_FALSE(modal.open);
 }
+
+TEST(Wg2Component, ClosedPopupAndModalOccupyNoLayoutSpace) {
+	{
+		Harness h;
+		Popup<Id("hint-popup"), RectProbe<Id("hint-popup-body")>> popup;
+		popup.idname = "wg2-test-hint-popup";
+		popup.at<Id("hint-popup-body")>().w = 120.0f;
+		popup.at<Id("hint-popup-body")>().h = 40.0f;
+
+		h.inFrame([&] {
+			layout(popup, Rect{0.0f, 0.0f, 120.0f, 40.0f});
+			const Size closed = popup.hint(Size{200.0f, 200.0f});
+			EXPECT_FLOAT_EQ(closed.w, 0.0f);   // 关闭：不占布局
+			EXPECT_FLOAT_EQ(closed.h, 0.0f);
+		});
+
+		popup.open = true;
+		h.inFrame([&] {
+			layout(popup, Rect{0.0f, 0.0f, 120.0f, 40.0f});
+			const Size opened = popup.hint(Size{200.0f, 200.0f});
+			EXPECT_FLOAT_EQ(opened.w, 120.0f);   // 打开：维持按内容占位
+			EXPECT_FLOAT_EQ(opened.h, 40.0f);
+		});
+		EXPECT_TRUE(popup.alive);
+	}
+	{
+		Harness h;
+		PopupModal<Id("hint-modal"), RectProbe<Id("hint-modal-body")>> modal;
+		modal.idname = "wg2-test-hint-modal";
+		modal.at<Id("hint-modal-body")>().h = 30.0f;
+
+		h.inFrame([&] {
+			layout(modal, Rect{0.0f, 0.0f, 120.0f, 30.0f});
+			EXPECT_FLOAT_EQ(modal.hint(Size{200.0f, 200.0f}).h, 0.0f);   // 关闭的模态不占布局
+		});
+
+		modal.open = true;
+		h.inFrame([&] {
+			layout(modal, Rect{0.0f, 0.0f, 120.0f, 30.0f});
+			EXPECT_GT(modal.hint(Size{200.0f, 200.0f}).h, 0.0f);
+		});
+	}
+}

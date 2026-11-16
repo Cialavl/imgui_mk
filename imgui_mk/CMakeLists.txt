@@ -5,3 +5,8 @@ target_include_directories(imgui_mk PUBLIC
     $<INSTALL_INTERFACE:include>)
 target_link_libraries(imgui_mk PUBLIC imgui)
 target_link_libraries(imgui_mk PUBLIC glad)
+
+# 头文件含中文与 windows.h 宏：把编译要求传递给包消费者（find_package(Mk::mkui)）
+if (MSVC)
+    target_compile_options(imgui_mk PUBLIC /utf-8 /Zc:preprocessor /DNOMINMAX /D_USE_MATH_DEFINES)
+endif()

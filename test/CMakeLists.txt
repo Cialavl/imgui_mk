@@ -21,15 +21,21 @@ if(BUILD_TESTING)
         wg2_components_input_test.cpp
         wg2_components_display_test.cpp
         wg2_components_color_test.cpp
+        wg2_extended_atoms_test.cpp
         wg2_components_decorator_test.cpp
         wg2_components_menu_popup_test.cpp
+        wg2_popup_tab_test.cpp
+        wg2_scopes_test.cpp
+        wg2_multiselect_test.cpp
         wg2_components_table_test.cpp
+        wg2_table_selection_test.cpp
         wg2_components_text_ellipsis_test.cpp
         # 第二层：布局组合
         wg2_layout_vbox_test.cpp
         wg2_layout_hbox_test.cpp
         wg2_layout_grid_wrap_test.cpp
         wg2_layout_nested_test.cpp
+        wg2_layout_helpers_test.cpp
         # 第三层：消息循环
         wg2_loop_input_test.cpp
         wg2_loop_frame_test.cpp

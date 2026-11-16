@@ -33,6 +33,7 @@ struct LineChart {
 	std::vector<ChartSeries> series;
 	bool grid = true;
 	std::string idname;
+	std::vector<ImVec2> lineVertices;   // 折线顶点复用缓冲：避免每帧分配
 
 	Size hint(const Size& avail) const {
 		return Size{avail.w > 0.0f ? avail.w : 320.0f, avail.h > 0.0f ? avail.h : 160.0f};
@@ -73,13 +74,10 @@ struct LineChart {
 		for (const auto& s : series) {
 			if (s.values.size() < 2) continue;
 			const ImU32 col = s.color ? s.color : ImGui::GetColorU32(ImGuiCol_PlotLines);
-			const float n = static_cast<float>(s.values.size() - 1);
-			for (std::size_t i = 1; i < s.values.size(); ++i) {
-				const float x0 = a.x + (b.x - a.x) * static_cast<float>(i - 1) / n;
-				const float x1 = a.x + (b.x - a.x) * static_cast<float>(i) / n;
-				const float y0 = detail::mapValue(s.values[i - 1], lo, hi, b.y, a.y);
-				const float y1 = detail::mapValue(s.values[i], lo, hi, b.y, a.y);
-				dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, 1.5f);
+			// 一条折线一次提交（旧实现每两点一次 AddLine）；大点集按像素列降采样，只保留每列 min/max 峰值
+			buildPolyline(s, a, b, lo, hi);
+			if (lineVertices.size() >= 2) {
+				dl->AddPolyline(lineVertices.data(), static_cast<int>(lineVertices.size()), col, 0, 1.5f);
 			}
 		}
 
@@ -89,6 +87,49 @@ struct LineChart {
 		std::snprintf(buf, sizeof(buf), "%.2f", lo);
 		dl->AddText(ImVec2(o.x + 2.0f, b.y - 6.0f), axis, buf);
 	}
+
+	// 折线顶点：小点集逐点原样（与旧实现几何等价），大点集按像素列降采样（每列保留 min/max）
+	void buildPolyline(const ChartSeries& s, const ImVec2& a, const ImVec2& b, float lo, float hi) {
+		lineVertices.clear();
+		const int count = static_cast<int>(s.values.size());
+		const float spanX = b.x - a.x;
+		const float denom = static_cast<float>(count - 1);
+		auto point = [&](int i) {
+			return ImVec2(a.x + spanX * static_cast<float>(i) / denom,
+				detail::mapValue(s.values[static_cast<std::size_t>(i)], lo, hi, b.y, a.y));
+		};
+		const int columns = static_cast<int>(spanX);
+		if (columns <= 0 || count <= columns * 2) {   // 每像素列不足 2 点：直接逐点连线
+			lineVertices.reserve(static_cast<std::size_t>(count));
+			for (int i = 0; i < count; ++i) lineVertices.push_back(point(i));
+			return;
+		}
+		lineVertices.reserve(static_cast<std::size_t>(columns) * 2 + 2);
+		lineVertices.push_back(point(0));
+		for (int c = 0; c < columns; ++c) {
+			const int begin = static_cast<int>(static_cast<long long>(c) * count / columns);
+			const int end = static_cast<int>(static_cast<long long>(c + 1) * count / columns);
+			if (begin >= end) continue;
+			int iMin = begin, iMax = begin;
+			for (int i = begin + 1; i < end; ++i) {
+				const float v = s.values[static_cast<std::size_t>(i)];
+				if (v < s.values[static_cast<std::size_t>(iMin)]) iMin = i;
+				if (v > s.values[static_cast<std::size_t>(iMax)]) iMax = i;
+			}
+			// x 必须单调不减：同一列里按下标顺序输出 min/max
+			if (iMin == iMax) {
+				lineVertices.push_back(point(iMin));
+			} else if (iMin < iMax) {
+				lineVertices.push_back(point(iMin));
+				lineVertices.push_back(point(iMax));
+			} else {
+				lineVertices.push_back(point(iMax));
+				lineVertices.push_back(point(iMin));
+			}
+		}
+		lineVertices.push_back(point(count - 1));
+	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -131,6 +172,7 @@ struct BarChart {
 		}
 		dl->AddLine(ImVec2(a.x, zeroY), ImVec2(b.x, zeroY), ImGui::GetColorU32(ImGuiCol_TextDisabled));
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

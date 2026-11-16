@@ -31,6 +31,7 @@ ui::LabelText<ui::Id("binaryText")>,
 	// 本页自己的数据（不共享、不依赖外部状态容器）
 	Mk::window* win = nullptr;   // 由内容区注入
 	FileDialog dlg;
+	Mk::EventSubscription m_OpenFileSub;   // OpenFile 事件订阅句柄（析构自动退订）
 	std::string filePath;
 	std::uintmax_t fileSize = 0;
 	bool fileBinary = false;
@@ -57,7 +58,7 @@ w_missingText.value = "文件不可读";
 
 	// 对话框与结果都归本页；主菜单通过 OpenFile 事件通知本页
 	auto& engine = Mk::mkui<Mk::window>::RegistrationWindow();
-	engine.on<OpenFile>([this](const OpenFile&) { openDialog(); });
+	m_OpenFileSub = engine.on<OpenFile>([this](const OpenFile&) { openDialog(); });
 	if (win) win->watchFileDialog(dlg, [this](std::string path) { loadResult(std::move(path)); });
 
 }

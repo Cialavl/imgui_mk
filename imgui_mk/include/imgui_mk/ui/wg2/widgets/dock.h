@@ -195,7 +195,9 @@ public:
 				return false;
 			}
 		}
-		if (root < 0 || root >= static_cast<int>(count)) return false;
+		// 结构校验：索引范围、自引用/环、每个节点最多一个父节点、根可达、叶子 panel id 合法。
+		// 全部通过才替换；任何一条失败都整树拒绝、保留旧树。
+		if (!validateTree(nodes, root)) return false;
 		nodes_ = std::move(nodes);
 		root_ = root;
 		return true;
@@ -226,9 +228,13 @@ public:
 		if (ImGui::BeginChild("##dock", ImVec2(w, h), 0,
 				ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
 			pending_.clear();
+			pendingClose_.clear();
 			drawNode(root_, Rect{0.0f, 0.0f, w, h});
 			for (const auto& p : pending_) dockPanel(p.panel, p.leaf, p.edge);
 			pending_.clear();
+			// 页签关闭请求延迟到本帧绘制结束：drawLeaf 迭代 panels 时不能就地改树
+			for (const PendingClose& c : pendingClose_) closePanel(c.leaf, c.panel);
+			pendingClose_.clear();
 		}
 		ImGui::EndChild();
 		ImGui::PopStyleVar();
@@ -252,7 +258,61 @@ private:
 		DockEdge edge = DockEdge::Center;
 	};
 
+	struct PendingClose {
+		int leaf = -1;
+		int panel = -1;
+	};
+
 	bool valid(int node) const { return node >= 0 && node < nodeCount(); }
+	bool validPanel(int panelId) const { return panelId >= 0 && panelId < panelCount(); }
+
+	// 关闭页签：从叶子里摘掉面板（绘制结束后统一应用）
+	void closePanel(int leaf, int panelId) {
+		if (!isLeaf(leaf)) return;
+		auto& np = nodes_[static_cast<std::size_t>(leaf)].panels;
+		np.erase(std::remove(np.begin(), np.end(), panelId), np.end());
+		nodes_[static_cast<std::size_t>(leaf)].active = 0;
+	}
+
+	// 反序列化结构校验：节点索引范围、自引用/环、每个节点最多被引用一次、根可达、
+	// 叶子里的 panel id 合法。任何一条不满足都整树拒绝（调用方保留旧树）。
+	bool validateTree(const std::vector<Node>& nodes, int root) const {
+		const int count = static_cast<int>(nodes.size());
+		if (count == 0 || root < 0 || root >= count) return false;
+		std::vector<int> refs(static_cast<std::size_t>(count), 0);
+		for (int i = 0; i < count; ++i) {
+			const Node& n = nodes[static_cast<std::size_t>(i)];
+			if (n.leaf) {
+				for (const int id : n.panels) {
+					if (!validPanel(id)) return false;   // 叶子面板 id 越界
+				}
+				continue;
+			}
+			if (n.a < 0 || n.a >= count || n.b < 0 || n.b >= count) return false;   // 子节点索引越界
+			if (n.a == i || n.b == i || n.a == n.b) return false;                   // 自引用 / 同一子节点两次
+			if (!std::isfinite(n.ratio)) return false;                              // 比例必须是有限数
+			if (++refs[static_cast<std::size_t>(n.a)] > 1) return false;            // 被多个父节点引用
+			if (++refs[static_cast<std::size_t>(n.b)] > 1) return false;
+		}
+		if (refs[static_cast<std::size_t>(root)] != 0) return false;   // 根不能是别的节点的子节点
+		// 从根可达性：每个节点恰好访问一次（同时排除环与游离节点）
+		std::vector<int> stack{root};
+		std::vector<bool> seen(static_cast<std::size_t>(count), false);
+		int visited = 0;
+		while (!stack.empty()) {
+			const int idx = stack.back();
+			stack.pop_back();
+			if (seen[static_cast<std::size_t>(idx)]) return false;
+			seen[static_cast<std::size_t>(idx)] = true;
+			++visited;
+			const Node& n = nodes[static_cast<std::size_t>(idx)];
+			if (!n.leaf) {
+				stack.push_back(n.a);
+				stack.push_back(n.b);
+			}
+		}
+		return visited == count;
+	}
 
 	int newNode(bool leaf) {
 		Node n;
@@ -263,7 +323,8 @@ private:
 
 	void drawNode(int idx, const Rect& local) {
 		if (!valid(idx) || local.w <= 1.0f || local.h <= 1.0f) return;
-		const Node n = nodes_[static_cast<std::size_t>(idx)];   // 值拷贝：递归中不持有引用
+		// 本帧不再增删节点（结构修改统一延迟到绘制后）：用引用，免去每帧 Node 拷贝
+		const Node& n = nodes_[static_cast<std::size_t>(idx)];
 		if (n.leaf) {
 			drawLeaf(idx, n, local);
 			return;
@@ -312,7 +373,8 @@ private:
 		float x = local.x;
 		const int active = n.panels.empty() ? -1 : std::clamp(n.active, 0, static_cast<int>(n.panels.size()) - 1);
 		for (int id : n.panels) {
-			const std::string title = panels_[static_cast<std::size_t>(id)].title;
+			if (!validPanel(id)) continue;   // 损坏的 panel id：跳过而不是越界访问
+			const std::string& title = panels_[static_cast<std::size_t>(id)].title;
 			const float tw = ImGui::CalcTextSize(title.c_str()).x + style.FramePadding.x * 2.0f + 16.0f;
 			ImGui::SetCursorPos(ImVec2(x, local.y));
 			ImGui::PushID(id);
@@ -323,9 +385,8 @@ private:
 			dragSource<int>(title.c_str(), id);   // 拖页签到别处
 			ImGui::SameLine(0.0f, 0.0f);
 			if (ImGui::SmallButton("x")) {
-				auto& np = nodes_[static_cast<std::size_t>(idx)].panels;
-				np.erase(std::remove(np.begin(), np.end(), id), np.end());
-				nodes_[static_cast<std::size_t>(idx)].active = 0;
+				// 延迟到本帧绘制结束再改树：迭代中就地 erase 会让后面的 n.panels[active] 越界
+				pendingClose_.push_back(PendingClose{idx, id});
 				ImGui::PopID();
 				break;
 			}
@@ -335,7 +396,7 @@ private:
 
 		// 内容区：每个面板独立子窗口（多行文本/Label 都在面板内左对齐，且被裁剪）
 		const Rect content{local.x, local.y + barH, local.w, std::max(0.0f, local.h - barH)};
-		if (active >= 0 && panels_[static_cast<std::size_t>(n.panels[static_cast<std::size_t>(active)])].draw) {
+		if (active >= 0 && validPanel(n.panels[static_cast<std::size_t>(active)])) {
 			const int pid = n.panels[static_cast<std::size_t>(active)];
 			ImGui::SetCursorPos(ImVec2(content.x, content.y));
 			ImGui::PushID(pid);
@@ -383,6 +444,7 @@ private:
 	std::vector<Panel> panels_;
 	int root_ = 0;
 	std::vector<Pending> pending_;
+	std::vector<PendingClose> pendingClose_;
 };
 
 } // namespace Mk::wg2

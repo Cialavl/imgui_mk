@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <tuple>
 #include <imgui.h>
@@ -93,6 +94,7 @@ struct SubWindow {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id, class... Children>
@@ -107,6 +109,7 @@ struct Tab {
 	std::tuple<Children...> children;
 	std::string title;
 	bool* open = nullptr;   // 非空时显示关闭按钮；置 false 后页签隐藏
+	ImGuiTabItemFlags flags = 0;
 
 	Size hint(const Size& avail) const {
 		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
@@ -116,7 +119,7 @@ struct Tab {
 				if (!widgetChrome(child).visible) return;
 				const Size s = hintOf(child, avail);
 				w = std::max(w, s.w);
-				h = std::max(h, s.h);
+				h += s.h;   // draw 是纵向堆叠（y += s.h）：与 draw 一致按高度求和，宽取最大
 			};
 			(one(c), ...);
 		}, children);
@@ -155,6 +158,26 @@ struct Tab {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+};
+
+template<FixedString Id>
+struct TabItemButton {
+	static constexpr auto id = Id;
+	static constexpr bool tabButton = true;
+	std::string title;
+	ImGuiTabItemFlags flags = 0;
+	std::function<void()> onClick;
+
+	Size hint(const Size&) const { return Size{}; }   // 只占页签条，不占页面内容区
+	Policy policy() const { return Policy{Policy::Fixed, Policy::Fixed}; }
+	void draw(const Rect&) {
+		// TabItemButton 的 ImGui ID 也只由标题生成：同名按钮页签用控件 ID 隔开（显示文本不变）
+		ImGui::PushID(id.data);
+		if (ImGui::TabItemButton(title.c_str(), flags) && onClick) onClick();
+		ImGui::PopID();
+	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id, class... Children>
@@ -163,6 +186,8 @@ struct TabBar {
 
 	std::tuple<Children...> children;
 	std::string idname;
+	ImGuiTabBarFlags flags = 0;
+	std::string closeRequest;       // 下一帧 BeginTabBar 后调用 SetTabItemClosed
 
 	Size hint(const Size& avail) const {
 		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
@@ -170,6 +195,8 @@ struct TabBar {
 		std::apply([&](const auto&... c) {
 			auto one = [&](const auto& child) {
 				if (!widgetChrome(child).visible) return;
+				if constexpr (requires { child.tabButton; }) return;
+				// 同一时刻只显示一个页签的内容：跨页签取最大（页签内部的高度求和由 Tab::hint 负责）
 				const Size s = hintOf(child, avail);
 				w = std::max(w, s.w);
 				h = std::max(h, s.h);
@@ -185,24 +212,41 @@ struct TabBar {
 
 	void draw(const Rect& r) {
 		const char* cid = idname.empty() ? id.data : idname.c_str();
-		if (!ImGui::BeginTabBar(cid)) return;
+		if (!ImGui::BeginTabBar(cid, flags)) return;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
 				if (!widgetChrome(child).visible) return;
+				if constexpr (requires { child.tabButton; }) {
+					drawFlow(child);   // TabItemButton::draw 内部按控件 ID 压栈，同名按钮页签不串
+					return;
+				}
+				// BeginTabItem 的 ImGui ID 只由标题生成：同名页签会命中同一个 tab（第二个被忽略）。
+				// 用控件 ID 压栈把每个页签隔开，显示文本保持不变。
+				ImGui::PushID(child.id.data);
+				if (!closeRequest.empty() && closeRequest == child.title) {
+					// SetTabItemClosed 必须与 BeginTabItem 在同一 ID 域，否则按标题找不到要关的页签
+					ImGui::SetTabItemClosed(child.title.c_str());
+					closeRequest.clear();
+				}
 				bool* open = nullptr;
 				if constexpr (requires { child.open; }) open = child.open;
-				if (open && !*open) return;   // 已关闭
+				if (open && !*open) {   // 已关闭
+					ImGui::PopID();
+					return;
+				}
 				// 页签宽度取标签自然宽：容器统一设置的 SetNextItemWidth(r.w) 会把首个页签拉满整行
 				const float tabW = ImGui::CalcTextSize(child.title.c_str()).x
 					+ ImGui::GetStyle().FramePadding.x * 2.0f;
 				ImGui::SetNextItemWidth(tabW);
-				if (ImGui::BeginTabItem(child.title.c_str(), open)) {
+				if (ImGui::BeginTabItem(child.title.c_str(), open, child.flags)) {
 					drawFlow(child);   // 页签内容流式排布（位于 tab 条之后）
 					ImGui::EndTabItem();
 				}
+				ImGui::PopID();
 			};
 			(one(c), ...);
 		}, children);
+		if (!closeRequest.empty()) closeRequest.clear();   // 没匹配到可见页签也消费掉，避免残留
 		ImGui::EndTabBar();
 	}
 
@@ -219,6 +263,7 @@ struct TabBar {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ Collapsing（折叠面板，单编译期子控件） ============
@@ -230,9 +275,14 @@ struct Collapsing {
 	Child child;
 	std::string title;
 	bool defaultOpen = false;
+	ImGuiTreeNodeFlags flags = 0;
+	bool* visible = nullptr;   // 非空时显示原生关闭按钮
+	// 上一帧是否展开：hint 据此感知开合（首帧取 defaultOpen，保证 hint/draw 顺序确定）
+	mutable bool lastOpen = defaultOpen;
 
 	Size hint(const Size& avail) const {
 		const float header = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+		if (!lastOpen) return Size{avail.w, header};   // 收起：只占表头一行
 		const Size cs = hintOf(child, avail);
 		return Size{std::max(avail.w, cs.w), header + cs.h};
 	}
@@ -240,8 +290,12 @@ struct Collapsing {
 	Policy policy() const { return policyOf(child); }
 
 	void draw(const Rect& r) {
-		ImGuiTreeNodeFlags flags = defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
-		if (ImGui::CollapsingHeader(title.empty() ? id.data : title.c_str(), flags)) {
+		const ImGuiTreeNodeFlags effective = flags | (defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+		const char* label = title.empty() ? id.data : title.c_str();
+		lastOpen = visible
+			? ImGui::CollapsingHeader(label, visible, effective)
+			: ImGui::CollapsingHeader(label, effective);
+		if (lastOpen) {
 			const float header = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
 			const Rect inner{r.x, r.y + header, r.w, std::max(0.0f, r.h - header)};
 			drawWidget(child, inner);
@@ -254,6 +308,7 @@ struct Collapsing {
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 可滚动区：无标题的 SubWindow（带边框、内容超出即滚动），语义别名
@@ -290,6 +345,7 @@ struct ChildRegion {
 		ImGui::EndChild();   // 即使 BeginChild 返回 false 也必须配对
 		if (padding.x >= 0.0f) ImGui::PopStyleVar();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ Card（卡片容器：底色 + 圆角 + 描边 + 内边距） ============
@@ -342,6 +398,7 @@ struct Card {
 			std::max(0.0f, box.w - px * 2.0f), std::max(0.0f, box.h - py * 2.0f)};
 		layout(child, content);
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

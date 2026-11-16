@@ -2,6 +2,7 @@
 // Mk::wg2 选择模型：单选 / Ctrl 多选 / Shift 连选（列表、表格共用）
 #include <algorithm>
 #include <cstddef>
+#include <imgui.h>
 #include <vector>
 
 namespace Mk::wg2 {
@@ -66,6 +67,30 @@ struct SelectionModel {
 			return;
 		}
 		selectOnly(i);
+	}
+};
+
+// Dear ImGui 原生多选：保存持久选择键，并在 Begin/End 两端应用选择请求。
+// 默认 selection key 就是行索引；排序视图可覆盖 AdapterIndexToStorageId。
+struct MultiSelectModel {
+	ImGuiSelectionBasicStorage selection;
+	ImGuiMultiSelectFlags flags = ImGuiMultiSelectFlags_ClearOnEscape | ImGuiMultiSelectFlags_ClearOnClickVoid;
+
+	int size() const { return selection.Size; }
+	bool empty() const { return selection.Size == 0; }
+	void clear() { selection.Clear(); }
+	bool contains(int index) { return selection.Contains(selection.GetStorageIdFromIndex(index)); }
+	void setSelected(int index, bool selected) { selection.SetItemSelected(selection.GetStorageIdFromIndex(index), selected); }
+
+	ImGuiMultiSelectIO* begin(int itemsCount) {
+		ImGuiMultiSelectIO* io = ImGui::BeginMultiSelect(flags, selection.Size, itemsCount);
+		selection.ApplyRequests(io);
+		return io;
+	}
+	void item(int index) const { ImGui::SetNextItemSelectionUserData(index); }
+	void end() {
+		ImGuiMultiSelectIO* io = ImGui::EndMultiSelect();
+		selection.ApplyRequests(io);
 	}
 };
 

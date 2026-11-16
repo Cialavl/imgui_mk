@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <functional>
 #include <limits>
 #include <string>
@@ -35,6 +36,7 @@ struct ProgressBar {
 		ImGui::ProgressBar(f, ImVec2(r.w, r.h),
 			overlay.empty() ? nullptr : overlay.c_str());
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -44,7 +46,7 @@ struct TextWrapped {
 	std::string text;
 
 	Size hint(const Size& avail) const {
-		const ImVec2 s = ImGui::CalcTextSize(text.c_str(), nullptr, true, avail.w);
+		const ImVec2 s = detail::cachedTextSize(text.data(), text.size(), true, avail.w);
 		return Size{avail.w, s.y};
 	}
 
@@ -55,6 +57,7 @@ struct TextWrapped {
 		ImGui::TextUnformatted(text.c_str());
 		ImGui::PopTextWrapPos();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -64,7 +67,7 @@ struct BulletText {
 	std::string text;
 
 	Size hint(const Size&) const {
-		const ImVec2 s = ImGui::CalcTextSize(text.c_str());
+		const ImVec2 s = detail::cachedTextSize(text);
 		return Size{s.x + 16.0f, s.y};
 	}
 
@@ -73,6 +76,7 @@ struct BulletText {
 	void draw(const Rect&) {
 		ImGui::BulletText("%s", text.c_str());
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -87,20 +91,25 @@ struct LabelText {
 	void setValueFn(F&& fn) { valueFn = std::forward<F>(fn); }
 
 	Size hint(const Size&) const {
-		const std::string shown = valueFn ? valueFn() : value;
-		const ImVec2 v = ImGui::CalcTextSize(shown.c_str());
-		const float nameW = ImGui::CalcTextSize(name.c_str()).x;
+		const float nameW = detail::cachedTextSize(name).x;
+		if (valueFn) {
+			const std::string shown = valueFn();
+			const ImVec2 v = detail::cachedTextSize(shown);
+			return Size{v.x + nameW + 8.0f, v.y};
+		}
+		const ImVec2 v = detail::cachedTextSize(value);
 		return Size{v.x + nameW + 8.0f, v.y};
 	}
 
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect&) {
-		const std::string shown = valueFn ? valueFn() : value;
-		ImGui::TextUnformatted(shown.c_str());
+		if (valueFn) value = valueFn();
+		ImGui::TextUnformatted(value.c_str());
 		ImGui::SameLine(0.0f, 8.0f);
 		ImGui::TextDisabled("%s", name.c_str());
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -109,22 +118,24 @@ struct Selectable {
 
 	std::string name;
 	bool* selected = nullptr;
+	ImGuiSelectableFlags flags = 0;
+	std::function<void()> onClick;
 
 	Size hint(const Size& avail) const {
-		const float h = ImGui::CalcTextSize(name.c_str()).y + ImGui::GetStyle().FramePadding.y * 2.0f;
+		const float h = detail::cachedTextSize(name).y + ImGui::GetStyle().FramePadding.y * 2.0f;
 		return Size{avail.w > 0.0f ? avail.w : 160.0f, h};
 	}
 
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		if (!selected) return;
 		const ImVec2 sp = ImGui::GetStyle().ItemSpacing;
 		ImGui::SetCursorPos(ImVec2(
 			ImGui::GetCursorPos().x + std::trunc(sp.x * 0.5f),
 			ImGui::GetCursorPos().y + std::trunc(sp.y * 0.5f)));
-		ImGui::Selectable(name.c_str(), selected, 0, ImVec2(r.w - sp.x, r.h - sp.y));
+		if (ImGui::Selectable(name.c_str(), selected, flags, ImVec2(r.w - sp.x, r.h - sp.y)) && onClick) onClick();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -142,6 +153,7 @@ struct SeparatorText {
 	void draw(const Rect&) {
 		ImGui::SeparatorText(name.c_str());
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 等比放进盒子的矩形（居中）
@@ -202,6 +214,7 @@ struct Image {
 				rounding, 0, border);
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -210,6 +223,9 @@ struct ImageButton {
 
 	ImTextureID tex{};
 	ImVec2 size{64.0f, 64.0f};
+	ImVec2 uv0{0.0f, 0.0f}, uv1{1.0f, 1.0f};
+	ImVec4 background{0.0f, 0.0f, 0.0f, 0.0f};
+	ImVec4 tint{1.0f, 1.0f, 1.0f, 1.0f};
 	std::function<void()> onClick;
 
 	template<class F>
@@ -219,8 +235,9 @@ struct ImageButton {
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect&) {
-		if (ImGui::ImageButton("wg2_imagebtn", textureOr(tex), size) && onClick) onClick();
+		if (ImGui::ImageButton("wg2_imagebtn", textureOr(tex), size, uv0, uv1, background, tint) && onClick) onClick();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id>
@@ -232,6 +249,11 @@ struct PlotLines {
 	// 拉取式数据：设置后每帧取一次（自行生成曲线，避免外部维护缓冲）
 	std::function<const std::vector<float>&()> valuesFn;
 	ImVec2 size{0.0f, 60.0f};
+	int valuesOffset = 0;
+	std::string overlayText;
+	float scaleMin = std::numeric_limits<float>::max();
+	float scaleMax = std::numeric_limits<float>::max();
+	int stride = sizeof(float);
 
 	const std::vector<float>* data() const { return valuesFn ? &valuesFn() : values; }
 
@@ -244,13 +266,59 @@ struct PlotLines {
 	void draw(const Rect& r) {
 		const std::vector<float>* values = data();
 		if (!values || values->empty()) return;
-		const float maxf = std::numeric_limits<float>::max();
 		ImGui::PlotLines(name.c_str(), values->data(), static_cast<int>(values->size()),
-			0, nullptr, maxf, maxf,
-			ImVec2(detail::frameWidthFor(r.w, name.c_str()), r.h));
+			valuesOffset, overlayText.empty() ? nullptr : overlayText.c_str(), scaleMin, scaleMax,
+			ImVec2(detail::frameWidthFor(r.w, name.c_str()), r.h), stride);
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+
+template<FixedString Id>
+struct PlotHistogram {
+	static constexpr auto id = Id;
+	std::string name;
+	const std::vector<float>* values = nullptr;
+	std::function<const std::vector<float>&()> valuesFn;
+	ImVec2 size{0.0f, 60.0f};
+	int valuesOffset = 0;
+	std::string overlayText;
+	float scaleMin = std::numeric_limits<float>::max();
+	float scaleMax = std::numeric_limits<float>::max();
+	int stride = sizeof(float);
+
+	const std::vector<float>* data() const { return valuesFn ? &valuesFn() : values; }
+	Size hint(const Size& avail) const { return Size{size.x > 0.0f ? size.x : avail.w, size.y}; }
+	Policy policy() const { return Policy{}; }
+	void draw(const Rect& r) {
+		const std::vector<float>* values = data();
+		if (!values || values->empty()) return;
+		ImGui::PlotHistogram(name.c_str(), values->data(), static_cast<int>(values->size()),
+			valuesOffset, overlayText.empty() ? nullptr : overlayText.c_str(), scaleMin, scaleMax,
+			ImVec2(detail::frameWidthFor(r.w, name.c_str()), r.h), stride);
+	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+};
+
+template<FixedString Id, class T>
+requires (std::same_as<T, bool> || std::same_as<T, std::int32_t>
+	|| std::same_as<T, std::uint32_t> || std::same_as<T, float>)
+struct Value {
+	static constexpr auto id = Id;
+	std::string prefix;
+	T value{};
+	std::string floatFormat;
+
+	Size hint(const Size&) const { return Size{detail::cachedTextSize(prefix).x + 64.0f, ImGui::GetTextLineHeight()}; }
+	Policy policy() const { return Policy{}; }
+	void draw(const Rect&) {
+		if constexpr (std::same_as<T, float>)
+			ImGui::Value(prefix.c_str(), value, floatFormat.empty() ? nullptr : floatFormat.c_str());
+		else
+			ImGui::Value(prefix.c_str(), value);
+	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+};
 
 template<FixedString Id>
 struct EllipsisLabel {
@@ -263,17 +331,27 @@ struct EllipsisLabel {
 	void setValueFn(F&& fn) { valueFn = std::forward<F>(fn); }
 
 	Size hint(const Size& avail) const {
-		const std::string shown = valueFn ? valueFn() : text;
-		const ImVec2 s = ImGui::CalcTextSize(shown.c_str());
+		if (valueFn) {
+			const std::string shown = valueFn();
+			const ImVec2 s = detail::cachedTextSize(shown);
+			return Size{avail.w > 0.0f ? avail.w : s.x, s.y};
+		}
+		const ImVec2 s = detail::cachedTextSize(text);
 		return Size{avail.w > 0.0f ? avail.w : s.x, s.y};
 	}
 
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		const std::string shown = valueFn ? valueFn() : text;
-		ImGui::TextUnformatted(detail::ellipsize(shown, std::max(r.w, 0.0f)).c_str());
+		if (valueFn) text = valueFn();
+		if (detail::cachedTextSize(text).x <= r.w) {
+			ImGui::TextUnformatted(text.c_str());
+			return;
+		}
+		const std::string clipped = detail::ellipsize(text, std::max(r.w, 0.0f));
+		ImGui::TextUnformatted(clipped.c_str());
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

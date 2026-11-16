@@ -155,3 +155,45 @@ TEST(Wg2P0, CursorMapping) {
 	EXPECT_EQ(toImGuiCursor(Cursor::Hand), ImGuiMouseCursor_Hand);
 	EXPECT_EQ(toImGuiCursor(Cursor::ResizeEW), ImGuiMouseCursor_ResizeEW);
 }
+
+TEST(Wg2P0, VirtualListScrollToSubmitsOffscreenTarget) {
+	wg2test::Harness h;
+	VirtualList<Id("vl-scroll")> list;
+	list.rowCount = 500;
+	bool sawTarget = false;
+	list.text = [&](int i) {
+		if (i == 499) sawTarget = true;
+		return std::to_string(i);
+	};
+	list.scrollTo = 499;   // 末尾行在可见区外：旧实现 clipper 不提交它，SetScrollHereY 永远不执行
+	h.layoutFrame(list, Rect{0.0f, 0.0f, 320.0f, 200.0f});
+	EXPECT_EQ(list.scrollTo, -1);   // 一次性请求已消费
+	EXPECT_TRUE(sawTarget);         // 目标行确实被提交（滚动定位得以触发）
+	sawTarget = false;
+	h.layoutFrame(list, Rect{0.0f, 0.0f, 320.0f, 200.0f});   // 滚动在下一帧生效：可见区应落在末尾附近
+	EXPECT_TRUE(sawTarget);
+}
+
+TEST(Wg2P0, DataTableSortExtractsColumnKeysOnce) {
+	DataTable<Id("dt-keys")> t;
+	t.headers = {"value"};
+	t.rowCount = 64;
+	int cellCalls = 0;
+	t.cell = [&](int row, int) {
+		++cellCalls;
+		return std::to_string((row * 37) % 64);
+	};
+	ImGuiTableColumnSortSpecs spec{};
+	spec.ColumnUserID = 1;
+	spec.SortDirection = ImGuiSortDirection_Ascending;
+	ImGuiTableSortSpecs specs{};
+	specs.Specs = &spec;
+	specs.SpecsCount = 1;
+	specs.SpecsDirty = true;
+
+	t.rebuildOrder(&specs);
+	EXPECT_EQ(cellCalls, 64);   // 每行只抽一次 key（旧实现比较器里反复调 cell：2*n*log n 次）
+	for (int i = 0; i < t.rowCount; ++i) {
+		EXPECT_EQ((t.order[static_cast<std::size_t>(i)] * 37) % 64, i);   // 排序结果仍正确
+	}
+}

@@ -76,8 +76,8 @@ TEST(Wg2Core, StatelessWidgetGetsEngineChrome) {
 	EXPECT_FALSE(widgetChrome(probe).shown());
 	EXPECT_FALSE(widgetChrome(probe).enabled);
 	EXPECT_FLOAT_EQ(widgetChrome(probe).stretch, 2.0f);
-	EXPECT_FLOAT_EQ(widgetChrome(probe).size.fixedW, 40.0f);
-	EXPECT_FLOAT_EQ(widgetChrome(probe).size.fixedH, 24.0f);
+	EXPECT_FLOAT_EQ(sizeOf(probe).fixedW, 40.0f);
+	EXPECT_FLOAT_EQ(sizeOf(probe).fixedH, 24.0f);
 
 	StatelessProbe other;   // 按控件地址登记：实例之间互不影响
 	EXPECT_TRUE(widgetChrome(other).visible);
@@ -138,4 +138,106 @@ TEST(Wg2Core, DefaultTextureIsOfflineSafeAndOverridable) {
 
 	clearTextures();
 	EXPECT_EQ(defaultTexture(), ImTextureID{});
+}
+
+TEST(Wg2Core, ItemStateTracksButtonActivationAndBounds) {
+	Harness h;
+	Button<Id("state-button")> button;
+	button.label = "OK";
+	const Rect bounds{20.0f, 20.0f, 120.0f, 28.0f};
+	auto body = [&] { layout(button, bounds); };
+
+	h.inFrame(body);
+	const ItemState initial = itemStateOf(button);
+	EXPECT_TRUE(initial.visible);
+	EXPECT_NE(initial.id, 0u);
+	EXPECT_FLOAT_EQ(initial.rect.x, bounds.x);
+	EXPECT_FLOAT_EQ(initial.rect.y, bounds.y);
+	EXPECT_GT(initial.rect.w, 0.0f);
+	EXPECT_GT(initial.rect.h, 0.0f);
+
+	h.mouseTo(30.0f, 30.0f);
+	h.inFrame(body);
+	EXPECT_TRUE(itemStateOf(button).hovered);
+
+	h.mouseDown();
+	h.inFrame(body);
+	EXPECT_TRUE(itemStateOf(button).active);
+	EXPECT_TRUE(wasActivated(button));
+
+	h.mouseUp();
+	h.inFrame(body);
+	EXPECT_TRUE(wasDeactivated(button));
+
+	setVisible(button, false);
+	h.inFrame(body);
+	EXPECT_FALSE(itemStateOf(button).visible);
+	EXPECT_FALSE(itemStateOf(button).hovered);
+	EXPECT_EQ(itemStateOf(button).id, 0u);
+}
+
+TEST(Wg2Core, ItemStateTracksTextEditAndDeactivation) {
+	Harness h;
+	h.io().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	InputText<Id("state-input"), 32> input;
+	input.setName("A");
+	Button<Id("other-button")> other;
+	other.label = "Other";
+	const Rect bounds{20.0f, 20.0f, 220.0f, 26.0f};
+	auto body = [&] {
+		layout(input, bounds);
+		layout(other, Rect{20.0f, 60.0f, 100.0f, 26.0f});
+	};
+
+	h.click(40.0f, 30.0f, body);
+	h.typeText("B");
+	h.inFrame(body);
+	EXPECT_TRUE(wasEdited(input));
+	EXPECT_STREQ(input.c_str(), "AB");
+
+	h.mouseTo(40.0f, 70.0f);
+	h.inFrame(body);
+	h.mouseDown();
+	h.inFrame(body);
+	EXPECT_TRUE(wasDeactivated(input));
+	EXPECT_TRUE(wasDeactivatedAfterEdit(input));
+	h.mouseUp();
+	h.inFrame(body);
+}
+// ImGui ID 来自编译期 Id，而不是对象地址：控件搬移/整树拷贝后 ID 不变
+TEST(Wg2Core, ImGuiIdComesFromCompileTimeIdNotAddress) {
+	Harness h;
+	using Root = VBox<Id("idRoot"), Label<Id("idLabel")>, Button<Id("idButton")>>;
+	Root a;
+	h.inFrame([&] { layout(a, Rect{0.0f, 0.0f, 200.0f, 100.0f}); });
+	const ImGuiID idA = itemStateOf(a.at<Id("idButton")>()).id;
+	ASSERT_NE(idA, 0u);
+
+	Root b = std::move(a);   // 对象地址变了，编译期 Id 不变
+	h.inFrame([&] { layout(b, Rect{0.0f, 0.0f, 200.0f, 100.0f}); });
+	EXPECT_EQ(itemStateOf(b.at<Id("idButton")>()).id, idA);
+
+	Root c = b;              // 拷贝同理
+	h.inFrame([&] { layout(c, Rect{0.0f, 0.0f, 200.0f, 100.0f}); });
+	EXPECT_EQ(itemStateOf(c.at<Id("idButton")>()).id, idA);
+}
+// 默认纹理：窗口关闭时只回收引擎自建纹理，应用覆盖的纹理不删
+TEST(Wg2Core, DefaultTextureReleaseRespectsOwnership) {
+	Harness h;
+	setDefaultTexture(static_cast<ImTextureID>(1234));
+	EXPECT_EQ(defaultTexture(), static_cast<ImTextureID>(1234));   // 应用覆盖值
+	Mk::wg2::releaseDefaultTexture(ImGui::GetCurrentContext());      // owned=false：不调用 GL 删除
+	EXPECT_EQ(defaultTexture(), ImTextureID{});                      // 离线无后端 → 回退 0
+	clearTextures();
+}
+
+// 等宽字体 provider 按上下文登记，可定向清理
+TEST(Wg2Core, MonoFontProviderIsScopedAndClearable) {
+	Harness h;
+	ImFont* base = h.io().Fonts->Fonts[0];
+	setMonoFontProvider([base] { return base; });
+	EXPECT_EQ(monoFont(), base);
+	clearMonoFontProvider(ImGui::GetCurrentContext());
+	EXPECT_NE(monoFont(), base);   // 回退默认界面字体（测试夹具未设 FontDefault → 空）
+	clearFonts();
 }
