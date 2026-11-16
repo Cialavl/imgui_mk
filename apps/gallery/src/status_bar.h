@@ -25,6 +25,7 @@ struct StatusBar {
 	Root root;
 
 	Mk::UiContext* ctx_ = nullptr;
+	Mk::wg2::ChromeSlot chromeSlot{};   // 内嵌状态槽（app 组件也走方案 A）
 
 	void setup(Mk::UiContext& ctx) {
 		ctx_ = &ctx;

@@ -1,6 +1,7 @@
 #pragma once
 // Mk::wg2 轻量富文本：**加粗**、代码（反引号包裹）、[链接](href)
 //   没有粗体字库，加粗用强调色呈现；代码用等宽字体；链接可点击。
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <vector>
@@ -73,14 +74,36 @@ struct RichText {
 
 	std::string text;
 	std::function<void(const std::string&)> onLink;
+	// 解析缓存：text 不变时不再每帧 parseRichText（hint 与 draw 共用同一份结果）
+	mutable std::string cachedText;
+	mutable std::vector<RichSpan> cachedSpans;
+
+	const std::vector<RichSpan>& parsed() const {
+		if (cachedText != text) {
+			cachedText = text;
+			cachedSpans = parseRichText(text);
+		}
+		return cachedSpans;
+	}
 
 	Size hint(const Size& avail) const {
-		return Size{avail.w > 0.0f ? avail.w : 320.0f, ImGui::GetTextLineHeightWithSpacing()};
+		// 用缓存算宽度与行数：多行文本不再恒定报一行高
+		const std::vector<RichSpan>& spans = parsed();
+		float w = 0.0f;
+		int lines = 1;
+		for (const RichSpan& s : spans) {
+			w += detail::cachedTextSize(s.text).x;
+			for (const char ch : s.text) {
+				if (ch == '\n') ++lines;
+			}
+		}
+		const float h = ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(lines);
+		return Size{avail.w > 0.0f ? avail.w : std::max(w, 320.0f), h};
 	}
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect&) {
-		const std::vector<RichSpan> spans = parseRichText(text);
+		const std::vector<RichSpan>& spans = parsed();
 		bool first = true;
 		for (const auto& s : spans) {
 			if (!first) ImGui::SameLine(0.0f, 0.0f);
@@ -116,6 +139,7 @@ struct RichText {
 			}
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

@@ -7,15 +7,42 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 project(imgui_mk LANGUAGES  CXX)
 
+# ============ 构建选项：静态运行库 + GLFW 源码依赖 ============
+# /MT（Debug 为 /MTd）：静态库与可执行文件不依赖 MSVCP/VCRUNTIME 动态库。
+option(MKUI_STATIC_RUNTIME "MSVC 静态运行库（/MT、/MTd）" ON)
+if (MSVC AND MKUI_STATIC_RUNTIME)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# GLFW 直接源码依赖（默认 C:\Cpp_Libs\src\glfw-3.5.1）；找不到时回退 find_package(glfw3)。
+option(MKUI_GLFW_FROM_SOURCE "从源码构建 GLFW" ON)
+set(MKUI_GLFW_SOURCE_DIR "C:/Cpp_Libs/src/glfw-3.5.1" CACHE PATH "GLFW 源码目录")
+set(MKUI_GLFW_BUILT_FROM_SOURCE OFF)
+if (MKUI_GLFW_FROM_SOURCE AND EXISTS "${MKUI_GLFW_SOURCE_DIR}/CMakeLists.txt")
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
+    set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${MKUI_GLFW_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/glfw-build" EXCLUDE_FROM_ALL)
+    set(MKUI_GLFW_BUILT_FROM_SOURCE ON)
+    message(STATUS "GLFW: 源码 ${MKUI_GLFW_SOURCE_DIR}")
+else()
+    find_package(glfw3 REQUIRED)
+    message(STATUS "GLFW: find_package(glfw3) ${glfw3_DIR}")
+endif()
+
 if (MSVC)
     add_compile_options(/Zc:preprocessor /utf-8 /DNOMINMAX /D_USE_MATH_DEFINES /EHsc /bigobj)
 
-    # ninja 靠解析 cl 的 /showIncludes 输出建依赖表；中文版 VS 的输出前缀是
-    # "注意: 包含文件: "，不匹配会导致依赖表为空（改头文件不触发重编）。
-    # 英文版 VS 上用 -DCMAKE_CL_SHOWINCLUDES_PREFIX="Note: including file: " 覆盖。
-    if (NOT DEFINED CMAKE_CL_SHOWINCLUDES_PREFIX)
-        set(CMAKE_CL_SHOWINCLUDES_PREFIX "注意: 包含文件: " CACHE STRING "cl /showIncludes 前缀（随语言本地化）")
+    # 依赖表：Ninja 以 msvc 模式解析 cl /showIncludes 输出建头文件依赖。
+    # 坑：CMake 在中文 Windows 上自动探测该前缀时会把 cl 的 UTF-8 输出按 ANSI(GBK) 解码，
+    # 得到双重编码的乱码前缀 → 依赖表为空 → 改头文件不重编 → 新旧头文件 ODR 混用（曾表现为 std::clamp 断言崩溃）。
+    # 因此这里无条件用正确的 UTF-8 前缀覆盖；英文版 VS 可用 -DMKUI_SHOWINCLUDES_PREFIX="Note: including file: " 覆盖。
+    if (NOT DEFINED CACHE{MKUI_SHOWINCLUDES_PREFIX})
+        set(MKUI_SHOWINCLUDES_PREFIX "注意: 包含文件: " CACHE STRING "cl /showIncludes 前缀（随 VS 语言本地化）")
     endif()
+    set(CMAKE_CL_SHOWINCLUDES_PREFIX "${MKUI_SHOWINCLUDES_PREFIX}")
 else()
     if (WIN32)
         add_compile_options(-finput-charset=utf-8 -fexec-charset=utf-8)

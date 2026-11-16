@@ -34,27 +34,23 @@ public:
 
 	AnyWidget(AnyWidget&& other) noexcept
 		: obj_(std::exchange(other.obj_, nullptr)),
-		  innerType_(std::exchange(other.innerType_, nullptr)),
 		  hintFn_(std::exchange(other.hintFn_, nullptr)),
 		  policyFn_(std::exchange(other.policyFn_, nullptr)),
 		  drawFn_(std::exchange(other.drawFn_, nullptr)),
 		  destroyFn_(std::exchange(other.destroyFn_, nullptr)),
-		  idname(std::move(other.idname)) {
-		// 状态随对象迁移：旧地址不留残余
-		detail::moveChrome(&other, &typeid(AnyWidget), this, &typeid(AnyWidget));
-	}
+		  idname(std::move(other.idname)),
+		  chromeSlot(std::move(other.chromeSlot)) {}   // 内嵌状态随对象迁移
 
 	AnyWidget& operator=(AnyWidget&& other) noexcept {
 		if (this != &other) {
 			reset();
 			obj_ = std::exchange(other.obj_, nullptr);
-			innerType_ = std::exchange(other.innerType_, nullptr);
 			hintFn_ = std::exchange(other.hintFn_, nullptr);
 			policyFn_ = std::exchange(other.policyFn_, nullptr);
 			drawFn_ = std::exchange(other.drawFn_, nullptr);
 			destroyFn_ = std::exchange(other.destroyFn_, nullptr);
 			idname = std::move(other.idname);
-			detail::moveChrome(&other, &typeid(AnyWidget), this, &typeid(AnyWidget));
+			chromeSlot = std::move(other.chromeSlot);   // 内嵌状态随对象迁移
 		}
 		return *this;
 	}
@@ -66,7 +62,6 @@ public:
 		AnyWidget a;
 		if (!w) return a;
 		a.obj_ = w.release();
-		a.innerType_ = &typeid(W);   // 内部控件的状态回收用
 		a.hintFn_ = [](void* p, const Size& s) -> Size {
 			return hintOf(*static_cast<const W*>(p), s);
 		};
@@ -77,6 +72,10 @@ public:
 			drawWidget(*static_cast<W*>(p), r);
 		};
 		a.destroyFn_ = [](void* p) {
+			// 内层控件若未内嵌状态槽（旧式第三方控件），析构前回收其全局登记项
+			if constexpr (!detail::HasChromeSlot<W>) {
+				detail::eraseChrome(p, &typeid(W));
+			}
 			delete static_cast<W*>(p);
 		};
 		return a;
@@ -97,16 +96,14 @@ public:
 	}
 
 	std::string idname;
+	ChromeSlot chromeSlot{};   // 内嵌状态槽（AnyWidget 自身也是控件）
 
 private:
 	void reset() {
 		if (obj_) {
-			if (innerType_) detail::chromeStore().erase(detail::ChromeKey{obj_, innerType_});   // 内部控件状态回收
-			if (destroyFn_) destroyFn_(obj_);
+			if (destroyFn_) destroyFn_(obj_);   // 内层控件的状态回收在 destroyFn 里
 		}
-		clearChromeFor(*this);   // 自身状态回收
 		obj_ = nullptr;
-		innerType_ = nullptr;
 		hintFn_ = nullptr;
 		policyFn_ = nullptr;
 		drawFn_ = nullptr;
@@ -114,7 +111,6 @@ private:
 	}
 
 	void* obj_ = nullptr;
-	const std::type_info* innerType_ = nullptr;
 	HintFn hintFn_ = nullptr;
 	PolicyFn policyFn_ = nullptr;
 	DrawFn drawFn_ = nullptr;
@@ -142,9 +138,13 @@ public:
 	}
 
 	void removeAt(std::size_t index) {
-		if (index < items_.size()) {
-			items_[index].reset();   // 墓碑：不搬移后续元素
+		if (index >= items_.size() || !items_[index]) return;
+		// 渲染期延迟销毁：回调里删除本行时对象可能仍在 drawWidget 栈上
+		if (g_RenderDepth > 0) {
+			retired_.push_back(std::move(items_[index]));
+			return;
 		}
+		items_[index].reset();   // 墓碑：不搬移后续元素
 	}
 
 	void removeLast() {
@@ -152,9 +152,17 @@ public:
 	}
 
 	void clear() {
-		for (auto& slot : items_) slot.reset();
+		if (g_RenderDepth > 0) {
+			for (auto& slot : items_) {
+				if (slot) retired_.push_back(std::move(slot));
+			}
+			pending_.clear();          // 未提交的项没人引用，可直接销毁
+			clearPending_ = true;      // items_ 的 null 槽在帧末统一收掉
+			return;
+		}
 		items_.clear();
 		pending_.clear();
+		retired_.clear();
 	}
 
 	void compact() {
@@ -213,7 +221,8 @@ public:
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		++g_RenderDepth;
+		if (g_RenderDepth == 0) retired_.clear();   // 上一帧的延迟销毁对象此时已无引用
+		detail::RenderScope scope;
 		flushPending();
 
 		const ImVec2 saved = ImGui::GetCursorPos();
@@ -231,9 +240,14 @@ public:
 		}
 
 		ImGui::SetCursorPos(saved);
-		--g_RenderDepth;
+		if (clearPending_) {          // 渲染期 clear() 的收尾
+			items_.clear();
+			clearPending_ = false;
+		}
+		if (g_RenderDepth == 1) retired_.clear();   // 最外层：此时所有子绘制栈已返回
 	}
 
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 private:
 	void flushPending() const {
 		for (auto& p : pending_) {
@@ -248,6 +262,8 @@ private:
 
 	mutable std::vector<std::unique_ptr<AnyWidget>> items_;
 	mutable std::vector<AnyWidget> pending_;
+	std::vector<std::unique_ptr<AnyWidget>> retired_;   // 渲染期删除的条目，帧末释放
+	bool clearPending_ = false;
 };
 
 // ============ RuntimeTabs：动态页签容器 ============
@@ -258,11 +274,14 @@ public:
 	static constexpr auto id = Id;
 
 	std::string idname;
+	ImGuiTabBarFlags flags = 0;
+	std::string closeRequest;
 
-	void add(std::string title, AnyWidget w) {
+	void add(std::string title, AnyWidget w, ImGuiTabItemFlags itemFlags = 0) {
 		if (!w.valid()) return;
 		Entry e;
 		e.title = std::move(title);
+		e.flags = itemFlags;
 		e.widget = std::move(w);
 		if (g_RenderDepth > 0) {
 			pending_.push_back(std::move(e));
@@ -272,7 +291,13 @@ public:
 	}
 
 	void removeAt(std::size_t index) {
-		if (index < items_.size()) items_[index].reset();
+		if (index >= items_.size() || !items_[index]) return;
+		closeRequest = items_[index]->title;
+		if (g_RenderDepth > 0) {
+			retired_.push_back(std::move(items_[index]));   // 渲染期延迟销毁
+			return;
+		}
+		items_[index].reset();
 	}
 
 	void removeLast() {
@@ -280,8 +305,15 @@ public:
 	}
 
 	void clear() {
+		if (g_RenderDepth > 0) {
+			for (auto& slot : items_) if (slot) retired_.push_back(std::move(slot));
+			pending_.clear();
+			clearPending_ = true;
+			return;
+		}
 		items_.clear();
 		pending_.clear();
+		retired_.clear();
 	}
 
 	void compact() {
@@ -323,16 +355,25 @@ public:
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		++g_RenderDepth;
+		if (g_RenderDepth == 0) retired_.clear();
+		detail::RenderScope scope;
 		flushPending();
 		const char* tid = idname.empty() ? id.data : idname.c_str();
-		if (ImGui::BeginTabBar(tid)) {
+		if (ImGui::BeginTabBar(tid, flags)) {
+			if (!closeRequest.empty()) {
+				ImGui::SetTabItemClosed(closeRequest.c_str());
+				closeRequest.clear();
+			}
+			int tabSeq = 0;
 			for (auto& slot : items_) {
 				if (!slot) continue;
+				// 页签身份：优先 idname，否则用稳定序号（标题可能重复，不能拿标题当 ImGui ID）
+				if (slot->widget.idname.empty()) ImGui::PushID(tabSeq);
+				else ImGui::PushID(slot->widget.idname.c_str());
 				// 页签按标题自然宽（默认会拉满整条）
-				ImGui::SetNextItemWidth(ImGui::CalcTextSize(slot->title.c_str()).x
+				ImGui::SetNextItemWidth(detail::cachedTextSize(slot->title).x
 					+ ImGui::GetStyle().FramePadding.x * 2.0f + 12.0f);
-				if (ImGui::BeginTabItem(slot->title.c_str())) {
+				if (ImGui::BeginTabItem(slot->title.c_str(), nullptr, slot->flags)) {
 					// 用页签条之后的当前光标作为内容起点（直接传页签栏矩形会画重叠）
 					const ImVec2 p = ImGui::GetCursorPos();
 					const ImVec2 av = ImGui::GetContentRegionAvail();
@@ -340,15 +381,23 @@ public:
 						std::max(0.0f, av.x), std::max(0.0f, av.y)});
 					ImGui::EndTabItem();
 				}
+				ImGui::PopID();
+				++tabSeq;
 			}
 			ImGui::EndTabBar();
 		}
-		--g_RenderDepth;
+		if (clearPending_) {
+			items_.clear();
+			clearPending_ = false;
+		}
+		if (g_RenderDepth == 1) retired_.clear();
 	}
 
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 private:
 	struct Entry {
 		std::string title;
+		ImGuiTabItemFlags flags = 0;
 		AnyWidget widget;
 	};
 
@@ -361,6 +410,8 @@ private:
 
 	mutable std::vector<std::unique_ptr<Entry>> items_;
 	mutable std::vector<Entry> pending_;
+	std::vector<std::unique_ptr<Entry>> retired_;   // 渲染期关闭的页签，帧末释放
+	bool clearPending_ = false;
 };
 
 // ============ RuntimeGrid：动态网格容器 ============
@@ -386,7 +437,12 @@ public:
 	}
 
 	void removeAt(std::size_t index) {
-		if (index < items_.size()) items_[index].reset();
+		if (index >= items_.size() || !items_[index]) return;
+		if (g_RenderDepth > 0) {
+			retired_.push_back(std::move(items_[index]));   // 渲染期延迟销毁
+			return;
+		}
+		items_[index].reset();
 	}
 
 	void removeLast() {
@@ -394,8 +450,15 @@ public:
 	}
 
 	void clear() {
+		if (g_RenderDepth > 0) {
+			for (auto& slot : items_) if (slot) retired_.push_back(std::move(slot));
+			pending_.clear();
+			clearPending_ = true;
+			return;
+		}
 		items_.clear();
 		pending_.clear();
+		retired_.clear();
 	}
 
 	void compact() {
@@ -425,7 +488,8 @@ public:
 
 		std::size_t n = 0;
 		float maxW = 0.0f;
-		std::vector<float> rowH;
+		std::vector<float>& rowH = rowHintScratch_;   // 复用容量：稳态零分配
+		rowH.clear();
 		float curRowH = 0.0f;
 
 		auto feed = [&](const AnyWidget& w) {
@@ -457,7 +521,8 @@ public:
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		++g_RenderDepth;
+		if (g_RenderDepth == 0) retired_.clear();
+		detail::RenderScope scope;
 		flushPending();
 
 		const ImVec2 saved = ImGui::GetCursorPos();
@@ -470,7 +535,8 @@ public:
 			: 0.0f;
 
 		std::size_t ri = 0, ci = 0, seen = 0;
-		std::vector<float> rowHeights;
+		std::vector<float>& rowHeights = rowDrawScratch_;   // 复用容量：稳态零分配
+		rowHeights.clear();
 		float rowH = 0.0f;
 		for (auto& slot : items_) {
 			if (!slot) continue;
@@ -487,25 +553,28 @@ public:
 
 		ci = 0;
 		ri = 0;
+		float rowY = r.y + my;   // 行首 y 随行推进累计，不再对每格做 O(rows²) 前缀求和
 		for (auto& slot : items_) {
 			if (!slot) continue;
-			const Size s = slot->hint(Size{colW, 0.0f});
 			const float h = rowHeights[ri];
 			const float x = r.x + mx + static_cast<float>(ci) * (colW + spx);
-			const float y = r.y + my;
-			float yy = y;
-			for (std::size_t i = 0; i < ri; ++i) yy += rowHeights[i] + spy;
-			slot->draw(Rect{x, yy, colW, h});
+			slot->draw(Rect{x, rowY, colW, h});
 			if (++ci >= static_cast<std::size_t>(c)) {
 				ci = 0;
+				rowY += rowHeights[ri] + spy;
 				++ri;
 			}
 		}
 
 		ImGui::SetCursorPos(saved);
-		--g_RenderDepth;
+		if (clearPending_) {
+			items_.clear();
+			clearPending_ = false;
+		}
+		if (g_RenderDepth == 1) retired_.clear();
 	}
 
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 private:
 	void flushPending() const {
 		for (auto& p : pending_) {
@@ -521,6 +590,10 @@ private:
 
 	mutable std::vector<std::unique_ptr<AnyWidget>> items_;
 	mutable std::vector<AnyWidget> pending_;
+	std::vector<std::unique_ptr<AnyWidget>> retired_;   // 渲染期删除的条目，帧末释放
+	bool clearPending_ = false;
+	mutable std::vector<float> rowHintScratch_;   // hint 度量行高复用
+	mutable std::vector<float> rowDrawScratch_;   // draw 行高复用
 };
 
 } // namespace Mk::wg2

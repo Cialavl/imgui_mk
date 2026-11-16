@@ -32,6 +32,7 @@ struct ItemWidth {
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id, class Child>
@@ -61,6 +62,7 @@ struct Indent {
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 偏移装饰器：整体平移子控件（em 单位随字号缩放），用于 Overlay 叠放时错开元素，
@@ -95,6 +97,7 @@ struct Offset {
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id, class Child>
@@ -119,6 +122,7 @@ struct Colored {
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 template<FixedString Id, class Child>
@@ -144,6 +148,7 @@ struct Tooltip {
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

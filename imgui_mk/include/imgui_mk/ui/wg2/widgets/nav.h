@@ -22,19 +22,7 @@ namespace detail {
 
 // 按可用宽度截断并加省略号（UTF-8 安全，按当前字体度量）
 inline std::string ellipsizeToWidth(const char* text, float avail) {
-	std::string s(text ? text : "");
-	if (avail <= 0.0f || ImGui::CalcTextSize(s.c_str()).x <= avail) return s;
-	const float ellW = ImGui::CalcTextSize("...").x;
-	std::string out;
-	for (std::size_t i = 0; i < s.size();) {
-		const unsigned char c = static_cast<unsigned char>(s[i]);
-		const std::size_t len = c < 0x80 ? 1 : (c >> 5) == 0x06 ? 2 : (c >> 4) == 0x0E ? 3 : 4;
-		std::string next = out + s.substr(i, len);
-		if (ImGui::CalcTextSize(next.c_str()).x + ellW > avail) break;
-		out = std::move(next);
-		i += len;
-	}
-	return out + "...";
+	return ellipsize(std::string_view(text ? text : ""), avail);
 }
 
 } // namespace detail
@@ -115,6 +103,7 @@ struct NavTree {
 		ImGui::PopStyleColor();
 	}
 
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 private:
 	std::vector<NavNode>& currentChildren() {
 		std::vector<NavNode>* kids = &roots;
@@ -243,8 +232,13 @@ struct PageHost {
 	void draw(const Rect& r) {
 		const int p = selected ? *selected : page;
 		const int cnt = pageCount();
-		if (p >= 0 && p < cnt && pages[p]) pages[p](r);
+		if (p < 0 || p >= cnt || !pages[static_cast<std::size_t>(p)]) return;
+		// 每页独立 ImGui ID 域：各页的同名子窗口/滚动位置不再互相串（否则 30 个页面共用一个子窗口 ID）
+		ImGui::PushID(p);
+		pages[static_cast<std::size_t>(p)](r);
+		ImGui::PopID();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 页脚占位：没有页脚时保持零高度（默认）
@@ -253,6 +247,7 @@ struct EmptyFooter {
 	Size hint(const Size&) const { return Size{0.0f, 0.0f}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) {}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 侧栏宽度（字号倍数）
@@ -322,6 +317,7 @@ struct PageBook {
 		current = nav().selected;                     // 点击导航：收回选中页
 		host().page = current;
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

@@ -42,8 +42,15 @@ inline ImTextureID createPlaceholderTexture() {
 	return loadTextureRGBA(px, 16, 16);
 }
 
-inline std::unordered_map<ImGuiContext*, ImTextureID>& defaultTextureStore() {
-	static std::unordered_map<ImGuiContext*, ImTextureID> store;
+// 登记项记录所有权：引擎懒创建的纹理由引擎在窗口关闭时删除；
+// 应用 setDefaultTexture 覆盖的纹理归应用所有，窗口关闭不删除。
+struct DefaultTexture {
+	ImTextureID tex = 0;
+	bool owned = false;
+};
+
+inline std::unordered_map<ImGuiContext*, DefaultTexture>& defaultTextureStore() {
+	static std::unordered_map<ImGuiContext*, DefaultTexture> store;
 	return store;
 }
 
@@ -56,16 +63,29 @@ inline ImTextureID defaultTexture() {
 	if (!ctx) return 0;
 	auto& store = detail::defaultTextureStore();
 	const auto it = store.find(ctx);
-	if (it != store.end()) return it->second;
+	if (it != store.end()) return it->second.tex;
 	if (!ImGui::GetIO().BackendRendererUserData) return 0;
 	const ImTextureID tex = detail::createPlaceholderTexture();
-	store[ctx] = tex;
+	store[ctx] = detail::DefaultTexture{tex, true};
 	return tex;
 }
 
 // 应用可覆盖引擎默认纹理（换成自己的占位图）
 inline void setDefaultTexture(ImTextureID tex) {
-	if (ImGuiContext* ctx = ImGui::GetCurrentContext()) detail::defaultTextureStore()[ctx] = tex;
+	if (ImGuiContext* ctx = ImGui::GetCurrentContext()) {
+		detail::defaultTextureStore()[ctx] = detail::DefaultTexture{tex, false};
+	}
+}
+
+// 窗口关闭时回收该上下文的默认纹理（必须在 GL 上下文有效时调用）。
+// 只删除引擎自己创建的占位纹理；应用覆盖的纹理归应用所有。
+inline void releaseDefaultTexture(ImGuiContext* ctx) {
+	if (!ctx) return;
+	auto& store = detail::defaultTextureStore();
+	const auto it = store.find(ctx);
+	if (it == store.end()) return;
+	if (it->second.owned && it->second.tex) deleteTexture(it->second.tex);
+	store.erase(it);
 }
 
 // 控件取纹理的统一入口：自己设了用自己，没设用引擎默认值

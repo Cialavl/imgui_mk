@@ -174,9 +174,10 @@ TEST(Wg2Comm, AnyWidgetDestructionRecyclesChrome) {
 		AnyWidget a = AnyWidget::own(std::make_unique<RectProbe<Id("cleanup")>>());
 		setStretch(a, 2.0f);
 		h.inFrame([&] { layout(a, Rect{0.0f, 0.0f, 80.0f, 40.0f}); });
-		EXPECT_EQ(chromeCount(), baseline + 2);   // AnyWidget 自身 + 内部控件各一条
+		// AnyWidget 内嵌状态槽（不落全局表）；测试探针未内嵌 → 只有内部控件一条
+		EXPECT_EQ(chromeCount(), baseline + 1);
 	}
-	EXPECT_EQ(chromeCount(), baseline);           // 析构后两条都回收
+	EXPECT_EQ(chromeCount(), baseline);           // 析构后内部控件那条也回收
 }
 
 TEST(Wg2Comm, AnyWidgetMoveCarriesChrome) {
@@ -185,6 +186,118 @@ TEST(Wg2Comm, AnyWidgetMoveCarriesChrome) {
 	setVisible(a, false);
 
 	AnyWidget b = std::move(a);
-	EXPECT_FALSE(widgetChrome(b).visible);        // 状态随对象迁移
-	EXPECT_EQ(chromeCount(), std::size_t{1});     // 旧地址不留残余
+	EXPECT_FALSE(widgetChrome(b).visible);        // 状态随对象迁移（内嵌槽，无需 moveChrome）
+	EXPECT_EQ(chromeCount(), std::size_t{0});     // 内嵌状态不占全局登记表
+}
+
+// 方案 A 的核心收益：状态随控件对象生命周期；地址复用不会继承上一个对象的状态
+TEST(Wg2Comm, EmbeddedChromeDoesNotLeakAcrossAddressReuse) {
+	Harness h;
+	{
+		Label<Id("reuse")> first;
+		first.text = "first";
+		setVisible(first, false);
+		setFixedSize(first, 10.0f, 10.0f);
+		EXPECT_FALSE(widgetChrome(first).visible);
+	}
+	{
+		Label<Id("reuse")> second;   // 栈地址大概率与 first 相同
+		EXPECT_TRUE(widgetChrome(second).visible);       // 不继承旧状态
+		EXPECT_LT(sizeOf(second).fixedW, 0.0f);
+	}
+
+	// 拷贝控件 = 连同配置一起复制（旧实现状态留在旧地址）
+	Label<Id("copy")> a;
+	a.text = "copy";
+	setVisible(a, false);
+	Label<Id("copy")> b = a;
+	EXPECT_FALSE(widgetChrome(b).visible);
+}
+
+// 渲染期删除：旧实现在 draw 回调里 removeAt 会析构正在绘制的控件（UAF）。
+// 修复后删除延迟到帧末，本帧剩余项照常绘制。
+TEST(Wg2Comm, RuntimeListRemoveInsideDrawIsDeferred) {
+	Harness h;
+	RuntimeList<Id("list")> list;
+	list.spacing = 0.0f;
+	list.marginX = 0.0f;
+	list.marginY = 0.0f;
+
+	int draws = 0;
+	for (int i = 0; i < 3; ++i) {
+		auto w = std::make_unique<Update<Id("row")>>();
+		w->fn = [&list, &draws, i] {
+			++draws;
+			if (i == 0) list.removeAt(0);   // 第 0 项在绘制自己时删除自己
+		};
+		list.add(AnyWidget::own(std::move(w)));
+	}
+
+	h.inFrame([&] { layout(list, Rect{0.0f, 0.0f, 100.0f, 80.0f}); });
+	EXPECT_EQ(draws, 3);        // 本帧 3 项都画到（删除被延迟）
+	EXPECT_EQ(list.size(), 2u); // 逻辑上已移除
+
+	// 延迟销毁的对象在帧末释放；下一帧不应崩溃、也不应重复删除
+	h.inFrame([&] { layout(list, Rect{0.0f, 0.0f, 100.0f, 80.0f}); });
+	EXPECT_EQ(draws, 5);
+	EXPECT_EQ(list.size(), 2u);
+}
+
+TEST(Wg2Comm, RuntimeListClearInsideDrawIsDeferred) {
+	Harness h;
+	RuntimeList<Id("list")> list;
+	list.spacing = 0.0f;
+	list.marginX = 0.0f;
+	list.marginY = 0.0f;
+
+	auto w0 = std::make_unique<Update<Id("clear")>>();
+	w0->fn = [&list] { list.clear(); };
+	list.add(AnyWidget::own(std::move(w0)));
+	auto w1 = std::make_unique<RectProbe<Id("item")>>();
+	list.add(AnyWidget::own(std::move(w1)));
+
+	h.inFrame([&] { layout(list, Rect{0.0f, 0.0f, 100.0f, 80.0f}); });
+	EXPECT_EQ(list.size(), 0u);   // 渲染期 clear 立即生效
+	h.inFrame([&] { layout(list, Rect{0.0f, 0.0f, 100.0f, 80.0f}); });
+	EXPECT_EQ(list.size(), 0u);
+
+	list.add(AnyWidget::own(std::make_unique<RectProbe<Id("after")>>()));
+	EXPECT_EQ(list.size(), 1u);   // clear 后仍可继续使用
+}
+
+TEST(Wg2Comm, RuntimeTabsRemoveInsideDrawIsDeferred) {
+	Harness h;
+	RuntimeTabs<Id("tabs")> tabs;
+	tabs.idname = "dyn-tabs-uaf";
+
+	auto w0 = std::make_unique<Update<Id("close")>>();
+	w0->fn = [&tabs] { tabs.removeAt(0); };   // 当前页签内容里关闭自己
+	AnyWidget a = AnyWidget::own(std::move(w0));
+	a.idname = "t0";
+	tabs.add("Tab 0", std::move(a));
+	tabs.add("Tab 1", AnyWidget::own(std::make_unique<RectProbe<Id("p1")>>()));
+
+	h.inFrame([&] { layout(tabs, Rect{0.0f, 0.0f, 200.0f, 80.0f}); });
+	EXPECT_EQ(tabs.size(), 1u);
+	h.inFrame([&] { layout(tabs, Rect{0.0f, 0.0f, 200.0f, 80.0f}); });
+	EXPECT_EQ(tabs.size(), 1u);
+}
+
+TEST(Wg2Comm, RuntimeGridRemoveInsideDrawIsDeferred) {
+	Harness h;
+	RuntimeGrid<Id("grid")> grid;
+	grid.cols = 2;
+	grid.spacing = 0.0f;
+	grid.marginX = 0.0f;
+	grid.marginY = 0.0f;
+
+	auto w0 = std::make_unique<Update<Id("row")>>();
+	w0->fn = [&grid] { grid.removeAt(0); };
+	grid.add(AnyWidget::own(std::move(w0)));
+	grid.add(AnyWidget::own(std::make_unique<RectProbe<Id("p2")>>()));
+
+	h.inFrame([&] { layout(grid, Rect{0.0f, 0.0f, 100.0f, 80.0f}); });
+	EXPECT_EQ(grid.size(), 1u);
+	h.inFrame([&] { layout(grid, Rect{0.0f, 0.0f, 100.0f, 80.0f}); });
+	EXPECT_EQ(grid.size(), 1u);
 }

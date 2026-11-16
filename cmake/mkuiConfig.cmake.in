@@ -7,6 +7,12 @@ include(CMakeFindDependencyMacro)
 find_dependency(glfw3 REQUIRED)
 find_dependency(Assimp REQUIRED)
 
+# 导出里以包名 glfw3 记录依赖；这里映射到实际 target（glfw3 包导出的是 glfw）
+if (TARGET glfw AND NOT TARGET glfw3)
+    add_library(glfw3 INTERFACE IMPORTED)
+    set_property(TARGET glfw3 PROPERTY INTERFACE_LINK_LIBRARIES glfw)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/mkuiTargets.cmake")
 
 # 便捷别名：Mk::mkui → 顶层库目标（导出名 Mk::imgui_mk）

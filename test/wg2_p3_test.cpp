@@ -133,3 +133,26 @@ TEST(Wg2P3, SplitCreatesTwoLeaves) {
 	EXPECT_EQ(dock.leafOf(a), 1);
 	EXPECT_TRUE(dock.leafPanels(2).empty());
 }
+
+TEST(Wg2P3, DeserializeRejectsBrokenStructureAndKeepsOldTree) {
+	DockSpace dock;
+	dock.addPanel("A", [](const Rect&) {});
+	dock.addPanel("B", [](const Rect&) {});
+	ASSERT_TRUE(dock.dockPanel(1, 0, DockEdge::Right));
+	const std::string before = dock.serialize();
+	const int nodesBefore = dock.nodeCount();
+	const int leavesBefore = dock.leafCount();
+
+	// 子节点索引越界
+	EXPECT_FALSE(dock.deserialize("DOCK 1 3 0\nS 1 0.5 9 2\nL 1 0 0\nL 1 0 1\n"));
+	// 自引用（环）
+	EXPECT_FALSE(dock.deserialize("DOCK 1 3 0\nS 1 0.5 2 1\nL 1 0 0\nS 1 0.5 2 2\n"));
+	// 同一节点被两个父节点引用
+	EXPECT_FALSE(dock.deserialize("DOCK 1 4 0\nS 1 0.5 1 2\nL 1 0 0\nS 1 0.5 3 1\nL 1 0 1\n"));
+	// 叶子 panel id 越界（本 dock 只有 2 个面板）
+	EXPECT_FALSE(dock.deserialize("DOCK 1 3 0\nS 1 0.5 1 2\nL 1 0 0\nL 1 0 99\n"));
+
+	EXPECT_EQ(dock.nodeCount(), nodesBefore);
+	EXPECT_EQ(dock.leafCount(), leavesBefore);
+	EXPECT_EQ(dock.serialize(), before);   // 非法输入不改变旧树
+}

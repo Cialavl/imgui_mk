@@ -25,10 +25,9 @@ inline float spacingY(float s) { return s >= 0.0f ? s : ImGui::GetStyle().ItemSp
 inline float marginX(float m) { return m >= 0.0f ? m : ImGui::GetStyle().WindowPadding.x; }
 inline float marginY(float m) { return m >= 0.0f ? m : ImGui::GetStyle().WindowPadding.y; }
 template<class W>
-LayoutItem makeLayoutItem(const W& w, bool axis, float availCross) {
-	const auto& st = widgetChrome(w);              // 引擎登记的状态
+LayoutItem makeLayoutItem(const W& w, const Chrome& st, bool axis, float availCross) {
 	if (!st.shown()) return LayoutItem{};          // 条件显隐：隐藏即不占位
-	const auto& ov = st.size;
+	const auto& ov = st.sizeOrEmpty();
 	const Size hs = hintOf(w, Size{axis ? 0.0f : availCross, axis ? availCross : 0.0f});
 
 	// em 覆盖换算：字号变化时自动跟随（字体缩放后无需应用层重设数值）
@@ -64,26 +63,43 @@ LayoutItem makeLayoutItem(const W& w, bool axis, float availCross) {
 	it.canShrink = p.canShrink(kind);
 	it.wantsExpand = p.wantsExpand(kind) || it.stretch > 0.0f;
 	it.cross = axis ? hs.h : hs.w;
+	// 交叉轴覆盖：容器默认让子项铺满交叉轴；这里记录 fixed/min/max，
+	// 由 draw 侧按覆盖收缩并居中（此前交叉轴覆盖完全被忽略）
+	if (axis) {
+		if (prefH >= 0.0f) it.cross = prefH;
+		if (fixedH >= 0.0f) { it.cross = fixedH; it.crossFixed = fixedH; }
+		if (minHv >= 0.0f) it.crossMin = std::max(it.crossMin, minHv);
+		if (maxHv >= 0.0f) it.crossMax = std::min(it.crossMax, maxHv);
+	} else {
+		if (prefW >= 0.0f) it.cross = prefW;
+		if (fixedW >= 0.0f) { it.cross = fixedW; it.crossFixed = fixedW; }
+		if (minWv >= 0.0f) it.crossMin = std::max(it.crossMin, minWv);
+		if (maxWv >= 0.0f) it.crossMax = std::min(it.crossMax, maxWv);
+	}
 	return it;
 }
 
 template<class W>
-void collectOne(const W& w, std::vector<LayoutItem>& out, bool axis, float availCross) {
-	if (!widgetChrome(w).visible) return;
-	out.push_back(makeLayoutItem(w, axis, availCross));
+void collectOne(const W& w, LayoutItem* out, std::size_t& count, bool axis, float availCross) {
+	const auto& st = widgetChrome(w);
+	if (!st.visible) return;
+	out[count++] = makeLayoutItem(w, st, axis, availCross);
 }
 
+// 静态容器子项数编译期已知：度量结果写进调用方栈数组，避免每帧堆分配
 template<class... Cs>
-std::vector<LayoutItem> collectItems(const std::tuple<Cs...>& children, bool axis, float availCross) {
-	std::vector<LayoutItem> out;
-	std::apply([&](const auto&... c) { (collectOne(c, out, axis, availCross), ...); }, children);
-	return out;
+std::size_t collectItems(const std::tuple<Cs...>& children, bool axis, float availCross,
+	std::array<LayoutItem, sizeof...(Cs)>& out) {
+	std::size_t count = 0;
+	std::apply([&](const auto&... c) { (collectOne(c, out.data(), count, axis, availCross), ...); }, children);
+	return count;
 }
 
-inline std::vector<float> solveRow(std::vector<LayoutItem>& items, float room) {
-	const int cnt = static_cast<int>(items.size());
-	std::vector<float> out(cnt, 0.0f);
-	if (cnt == 0) return out;
+template<std::size_t N>
+inline void solveRow(const std::array<LayoutItem, N>& items, std::size_t count, float room,
+	std::array<float, N>& out) {
+	const int cnt = static_cast<int>(count);
+	if (cnt == 0) return;
 
 	float sumHint = 0.0f, sumShrink = 0.0f, sumStretch = 0.0f, sumExpand = 0.0f;
 	for (int i = 0; i < cnt; ++i) {
@@ -126,8 +142,10 @@ inline std::vector<float> solveRow(std::vector<LayoutItem>& items, float room) {
 		}
 	}
 
-	for (int i = 0; i < cnt; ++i) out[i] = std::clamp(out[i], items[i].mn, items[i].mx);
-	return out;
+	for (int i = 0; i < cnt; ++i) {
+		// 用 min/max 而非 std::clamp：mn/mx 此时保证有序，且 clamp 的调试期边界断言不值当
+		out[i] = std::min(std::max(out[i], items[i].mn), items[i].mx);
+	}
 }
 
 template<class W, FixedString Key>
@@ -176,14 +194,15 @@ struct VBox {
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
 		const float innerW = std::max(0.0f, avail.w - mx * 2.0f);
 
-		auto items = detail::collectItems(children, false, innerW);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		const std::size_t n = detail::collectItems(children, false, innerW, items);
 		const float sp = detail::spacingY(spacing);
 		float h = 0.0f, w = 0.0f;
-		for (const auto& it : items) {
-			h += it.hint;
-			w = std::max(w, it.cross);
+		for (std::size_t i = 0; i < n; ++i) {
+			h += items[i].hint;
+			w = std::max(w, items[i].cross);
 		}
-		if (items.size() > 1) h += sp * static_cast<float>(items.size() - 1);
+		if (n > 1) h += sp * static_cast<float>(n - 1);
 		return Size{w + mx * 2.0f, h + my * 2.0f};
 	}
 
@@ -196,17 +215,24 @@ struct VBox {
 		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
 		const float innerH = std::max(0.0f, r.h - my * 2.0f);
 
-		auto items = detail::collectItems(children, false, innerW);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		const std::size_t n = detail::collectItems(children, false, innerW, items);
 		// 子项之间还要插入 sp 间距：先扣掉再求解，否则最后一子项整体溢出 (n-1)*sp
-		const float gaps = items.size() > 1 ? sp * static_cast<float>(items.size() - 1) : 0.0f;
-		auto tracks = detail::solveRow(items, std::max(0.0f, innerH - gaps));
+		const float gaps = n > 1 ? sp * static_cast<float>(n - 1) : 0.0f;
+		std::array<float, sizeof...(Children)> tracks{};
+		detail::solveRow(items, n, std::max(0.0f, innerH - gaps), tracks);
 
 		std::size_t vi = 0;
 		float y = r.y + my;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
 				if (!widgetChrome(child).visible) return;
-				const Rect cr{r.x + mx, y, innerW, tracks[vi]};
+				const LayoutItem& li = items[vi];
+				float cw = li.crossFixed >= 0.0f
+					? std::min(li.crossFixed, innerW)
+					: std::min(std::max(innerW, li.crossMin), li.crossMax);
+				cw = std::max(0.0f, cw);
+				const Rect cr{r.x + mx + (innerW - cw) * 0.5f, y, cw, tracks[vi]};
 				drawWidget(child, cr);
 				y += tracks[vi] + sp;
 				++vi;
@@ -250,6 +276,7 @@ struct VBox {
 			return c.template at<Rest...>();
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ 水平盒 ============
@@ -268,14 +295,15 @@ struct HBox {
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
 		const float innerH = std::max(0.0f, avail.h - my * 2.0f);
 
-		auto items = detail::collectItems(children, true, innerH);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		const std::size_t n = detail::collectItems(children, true, innerH, items);
 		const float sp = detail::spacingX(spacing);
 		float w = 0.0f, h = 0.0f;
-		for (const auto& it : items) {
-			w += it.hint;
-			h = std::max(h, it.cross);
+		for (std::size_t i = 0; i < n; ++i) {
+			w += items[i].hint;
+			h = std::max(h, items[i].cross);
 		}
-		if (items.size() > 1) w += sp * static_cast<float>(items.size() - 1);
+		if (n > 1) w += sp * static_cast<float>(n - 1);
 		return Size{w + mx * 2.0f, h + my * 2.0f};
 	}
 
@@ -288,17 +316,24 @@ struct HBox {
 		const float innerH = std::max(0.0f, r.h - my * 2.0f);
 		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
 
-		auto items = detail::collectItems(children, true, innerH);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		const std::size_t n = detail::collectItems(children, true, innerH, items);
 		// 同上：列间距先扣除，避免末列被挤出容器右缘
-		const float gaps = items.size() > 1 ? sp * static_cast<float>(items.size() - 1) : 0.0f;
-		auto tracks = detail::solveRow(items, std::max(0.0f, innerW - gaps));
+		const float gaps = n > 1 ? sp * static_cast<float>(n - 1) : 0.0f;
+		std::array<float, sizeof...(Children)> tracks{};
+		detail::solveRow(items, n, std::max(0.0f, innerW - gaps), tracks);
 
 		std::size_t vi = 0;
 		float x = r.x + mx;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
 				if (!widgetChrome(child).visible) return;
-				const Rect cr{x, r.y + my, tracks[vi], innerH};
+				const LayoutItem& li = items[vi];
+				float ch = li.crossFixed >= 0.0f
+					? std::min(li.crossFixed, innerH)
+					: std::min(std::max(innerH, li.crossMin), li.crossMax);
+				ch = std::max(0.0f, ch);
+				const Rect cr{x, r.y + my + (innerH - ch) * 0.5f, tracks[vi], ch};
 				drawWidget(child, cr);
 				x += tracks[vi] + sp;
 				++vi;
@@ -342,6 +377,7 @@ struct HBox {
 			return c.template at<Rest...>();
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // SplitH / SplitV：当前求解器已支持 stretch，语义与 HBox / VBox 相同。
@@ -369,18 +405,19 @@ struct Grid {
 		const float spx = detail::spacingX(spacing), spy = detail::spacingY(spacing);
 		const int c = std::max(1, cols);
 
-		auto items = detail::collectItems(children, true, 0.0f);
-		const std::size_t rows = (items.size() + static_cast<std::size_t>(c) - 1) / static_cast<std::size_t>(c);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		const std::size_t n = detail::collectItems(children, true, 0.0f, items);
+		const std::size_t rows = (n + static_cast<std::size_t>(c) - 1) / static_cast<std::size_t>(c);
 
 		float w = 0.0f, h = 0.0f;
-		for (std::size_t i = 0; i < items.size() && i < static_cast<std::size_t>(c); ++i) w += items[i].hint;
-		if (!items.empty() && items.size() > 1) w += spx * static_cast<float>(std::min<std::size_t>(items.size(), static_cast<std::size_t>(c)) - 1);
+		for (std::size_t i = 0; i < n && i < static_cast<std::size_t>(c); ++i) w += items[i].hint;
+		if (n > 1) w += spx * static_cast<float>(std::min<std::size_t>(n, static_cast<std::size_t>(c)) - 1);
 
-		std::vector<float> rowH(rows, 0.0f);
-		for (std::size_t i = 0; i < items.size(); ++i) {
+		std::array<float, sizeof...(Children)> rowH{};
+		for (std::size_t i = 0; i < n; ++i) {
 			rowH[i / static_cast<std::size_t>(c)] = std::max(rowH[i / static_cast<std::size_t>(c)], items[i].cross);
 		}
-		for (float v : rowH) h += v;
+		for (std::size_t i = 0; i < rows; ++i) h += rowH[i];
 		if (rows > 1) h += spy * static_cast<float>(rows - 1);
 
 		(void)avail;
@@ -396,15 +433,23 @@ struct Grid {
 		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
 		const int c = std::max(1, cols);
 
-		auto items = detail::collectItems(children, true, 0.0f);
-		const std::size_t rows = (items.size() + static_cast<std::size_t>(c) - 1) / static_cast<std::size_t>(c);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		const std::size_t n = detail::collectItems(children, true, 0.0f, items);
+		const std::size_t rows = (n + static_cast<std::size_t>(c) - 1) / static_cast<std::size_t>(c);
 		const float colW = innerW > 0.0f
 			? (innerW - spx * static_cast<float>(c - 1)) / static_cast<float>(c)
 			: 0.0f;
 
-		std::vector<float> rowH(rows, 0.0f);
-		for (std::size_t i = 0; i < items.size(); ++i) {
+		std::array<float, sizeof...(Children)> rowH{};
+		for (std::size_t i = 0; i < n; ++i) {
 			rowH[i / static_cast<std::size_t>(c)] = std::max(rowH[i / static_cast<std::size_t>(c)], items[i].cross);
+		}
+		// 行首 y 用前缀和一次算好，避免每个单元格 O(rows²) 累加
+		std::array<float, sizeof...(Children)> rowY{};
+		float rowAcc = r.y + my;
+		for (std::size_t i = 0; i < rows; ++i) {
+			rowY[i] = rowAcc;
+			rowAcc += rowH[i] + spy;
 		}
 
 		std::size_t vi = 0;
@@ -414,10 +459,7 @@ struct Grid {
 				const std::size_t ri = vi / static_cast<std::size_t>(c);
 				const std::size_t ci = vi % static_cast<std::size_t>(c);
 				const float x = r.x + mx + static_cast<float>(ci) * (colW + spx);
-				const float y = r.y + my;
-				float yy = y;
-				for (std::size_t i = 0; i < ri; ++i) yy += rowH[i] + spy;
-				drawWidget(w, Rect{x, yy, colW, rowH[ri]});
+				drawWidget(w, Rect{x, rowY[ri], colW, rowH[ri]});
 				++vi;
 			};
 			(one(child), ...);
@@ -459,6 +501,7 @@ struct Grid {
 			return c.template at<Rest...>();
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ 自动换行 ============
@@ -478,9 +521,11 @@ struct Wrap {
 		const float spx = detail::spacingX(spacing), spy = detail::spacingY(spacing);
 		const float maxW = avail.w > 0.0f ? std::max(0.0f, avail.w - mx * 2.0f) : 1.0e9f;
 
-		auto items = detail::collectItems(children, true, 0.0f);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		const std::size_t n = detail::collectItems(children, true, 0.0f, items);
 		float x = 0.0f, y = 0.0f, rowH = 0.0f, usedW = 0.0f;
-		for (auto& it : items) {
+		for (std::size_t i = 0; i < n; ++i) {
+			const LayoutItem& it = items[i];
 			if (x > 0.0f && x + it.hint > maxW) {
 				y += rowH + spy;
 				x = 0.0f;
@@ -491,7 +536,7 @@ struct Wrap {
 			rowH = std::max(rowH, it.cross);
 			usedW = std::max(usedW, x);
 		}
-		if (rowH > 0.0f || !items.empty()) y += rowH;
+		if (rowH > 0.0f || n != 0) y += rowH;
 		const float w = usedW > spx ? usedW - spx : 0.0f;
 		return Size{w + mx * 2.0f, y + my * 2.0f};
 	}
@@ -505,7 +550,8 @@ struct Wrap {
 		const float innerX = r.x + mx, innerY = r.y + my;
 		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
 
-		auto items = detail::collectItems(children, true, 0.0f);
+		std::array<LayoutItem, sizeof...(Children)> items;
+		detail::collectItems(children, true, 0.0f, items);
 		std::size_t vi = 0;
 		float x = innerX, y = innerY, rowH = 0.0f;
 
@@ -562,6 +608,7 @@ struct Wrap {
 			return c.template at<Rest...>();
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ 覆盖盒 ============
@@ -638,6 +685,7 @@ struct Overlay {
 			return c.template at<Rest...>();
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

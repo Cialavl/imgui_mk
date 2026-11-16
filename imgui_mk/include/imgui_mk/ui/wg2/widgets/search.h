@@ -79,6 +79,7 @@ struct SearchCombo {
 			ImGui::EndCombo();
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

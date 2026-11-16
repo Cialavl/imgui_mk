@@ -2,6 +2,23 @@
 
 按“纯编译期静态树 + 动态按需 opt-in”方案新增的控件层。旧的 `Mk::wg` 保持兼容。
 
+## 原生 ImGui 适配补齐
+
+- 数值：`InputScalar / SliderScalar / DragScalar / DragRange / VSliderScalar`，覆盖 ImGui 全部标量类型和 1–N 分量；输入支持 format/flags/callback，onChange 仅在绑定值实际变化时触发。
+- 文本：`InputText` 支持 placeholder/flags/字符回调；`InputTextString` 使用原生 CallbackResize 支持任意长度 `std::string`。
+- 作用域：`ComboBox / ListBoxScope / WindowMenuBar / RichTooltip` 均可承载静态子控件。
+- 选择：`MultiSelectModel` 接入原生 BeginMultiSelect，`VirtualList` / `DataTable` 支持键盘、Ctrl/Shift、Ctrl+A、Clipper 和排序后选择保持。
+- 状态：`itemStateOf / wasEdited / wasActivated / wasDeactivatedAfterEdit / isVisibleInClip` 提供逐帧原生 item 状态。
+- 原子：`InvisibleButton / ArrowButton / TextLink / TextLinkOpenURL / TextDisabled / Bullet / ColorButton / Value`。
+- 显示：`PlotHistogram`，PlotLines/PlotHistogram 支持值域/offset/overlay/stride；ImageButton 支持 UV/背景/tint。
+- 表格：通用 `Table` 支持任意行内容、列 flags/宽度/显隐、斜表头、自定义表头、冻结行列和行高；TextTable/FnTable 增加 flags 与控件型单元格。
+- 页签：静态/动态 TabBar 支持 bar/item flags、`TabItemButton`、主动关闭通知。
+- 弹窗：Popup/Modal 支持 window/open flags 与模态关闭指针；新增 `contextMenuVoid`。
+- 布局辅助：`Group / ClipRect / AlignTextToFramePadding / NewLine / Spacing`，以及 Selectable/Tree/Collapsing/Combo/ListBox 的原生参数。
+- 颜色：ColorEdit/Picker 支持 flags，ColorPicker4 支持参考色，新增 ColorButton 与 `setColorEditOptions`。
+
+**范围说明**：不封装 `imgui_internal.h`、旧 Columns API、后端接口、Demo/Metrics/ID Stack 调试窗口和 `LogTo*` 日志捕获；这些属于调试或底层宿主接口，应用可直接调用原生 ImGui。
+
 ## 已完成的第一阶段
 
 - `font.h`
@@ -9,7 +26,10 @@
 - `core.h`
   - `FixedString` 编译期 ID：`Button<Id("save")>`
   - 控件状态 `Chrome`（`visible / enabled / stretch / size overrides / style`）：
-    由引擎按「类型 + 地址」登记，统一经 `widgetChrome()` 读取；控件本身不携带状态成员
+    **内嵌**在控件里的 `ChromeSlot` 成员（`ChromeSlot chromeSlot{}`，组合而非继承），
+    生命周期/拷贝/移动随控件对象；热字段内联、冷字段按需分配（`Chrome` 96B）。
+    统一经 `widgetChrome()` 读取；未内嵌槽位的第三方控件自动回落到旧「类型 + 地址」登记表（兼容）。
+    自定义控件想获得生命周期修复：加一行 `ChromeSlot chromeSlot{};` 成员即可（无需宏/继承）。
   - `WidgetStyle`：每控件样式覆盖（文字/底色/悬停/按下/边框/圆角/边框粗细/内边距/间距/字体）
   - 布局基础类型与渲染深度保护
 - `widget.h`
@@ -83,6 +103,13 @@
   - `setTranslation / tr`：key → 文本表，未命中回退 key
 - `motion.h`
   - `easeOutCubic / easeInOutCubic / Motion / Transition`：缓动、帧率无关趋近、定时过渡
+- `canvas.h`（新增）
+  - `Canvas`：ImDrawList 的封装（矩形/圆/线/文字/多色矩形/路径/裁剪/UTF-8 自动换行文本），应用层不再直接碰 ImDrawList
+  - `metrics` 补充：`textSizeAt(字号, 文本)` / `time / deltaTime / mouseWheel / framerate` /
+    `cursorScreenPos / setCursorScreenPos / windowHovered / mouseHoveringRect / scrollHereY / tooltip / clipboard`
+  - `Hit / hitTest`：自绘控件的命中测试（替代 InvisibleButton + IsItemHovered/IsItemActive）
+  - `Col / WinFlag / Key`：主题色、窗口标志、快捷键的 mkui 常量；`color / toVec4 / withAlpha / mix`
+  - `windowSetSize / windowSetPos / windowAppearing / mainViewportCenter / closePopup`、`addShortcut(window, Key, ...)`
 - `widgets/dragdrop.h`
   - `dragSource / dropTarget`：类型安全的拖拽源与接收目标（`payloadType<T>()` 生成负载签名）
 - `widgets/dialogs.h`

@@ -25,6 +25,7 @@ namespace Mk {
 		}
 		static void run() {
 			auto& engine = RegistrationWindow();
+			[[maybe_unused]] RunScope running(engine);   // run() 期间新注册的窗口先进 m_Pending，每轮渲染后合并
 			while (!engine.m_Windows.empty()) {
 				// 轮询前兜底：若当前 ImGui 上下文为空（如调用方在循环外手动 close 过窗口），
 				// 切到任一存活窗口，避免下面 glfwPollEvents 派发消息时
@@ -32,7 +33,9 @@ namespace Mk {
 				if (ImGui::GetCurrentContext() == nullptr) {
 					switchToLiveContext(engine);
 				}
-				glfwPollEvents();
+				// 隐藏/最小化窗口不产生新帧：全部如此时改为带超时等待事件，避免空转吃满 CPU
+				if (needsEventPoll(engine)) glfwPollEvents();
+				else glfwWaitEventsTimeout(0.1);
 				for (auto it = engine.m_Windows.begin(); it != engine.m_Windows.end(); ) {
 					if ((*it)->shouldClose()) {
 						// 真正关闭：销毁 GLFW 窗口与 ImGui 上下文（调用方持有的句柄同步失效）
@@ -50,12 +53,17 @@ namespace Mk {
 						++it;
 					}
 				}
+				// 本轮渲染结束后再合并循环内新建的窗口：避免遍历 m_Windows 期间 push_back 使迭代器失效
+				engine.flushPending();
 			}
 		}
 		// 注册窗口：引擎与调用方共享窗口状态（shared_ptr），调用方无需 release，
-		// 且初始化之后源对象仍可继续使用
+		// 且初始化之后源对象仍可继续使用。
+		// run() 期间（含窗口帧内回调里）新建的窗口先入 m_Pending，每轮渲染结束后合并；
+		// run() 之外注册仍然立即可见
 		void Registration(std::shared_ptr<ImplT> hand) {
-			m_Windows.push_back(std::move(hand));
+			if (m_RunDepth > 0) m_Pending.push_back(std::move(hand));
+			else m_Windows.push_back(std::move(hand));
 		}
 
 		// ===== 共享状态注册表（应用默认注册一次，全部窗口/页面经引擎取用 = 数据联动）=====
@@ -78,7 +86,7 @@ namespace Mk {
 		static Mk::EventBus& Events() { return RegistrationWindow().bus(); }   // 组件侧便捷入口
 
 		template<class E>
-		void on(std::function<void(const E&)> fn) { m_Bus.on<E>(std::move(fn)); }
+		Mk::EventSubscription on(std::function<void(const E&)> fn) { return m_Bus.on<E>(std::move(fn)); }
 		template<class E>
 		void emit(const E& e) { m_Bus.emit<E>(e); }
 
@@ -120,7 +128,45 @@ namespace Mk {
 			}
 		}
 
+		// 本轮是否需要用 glfwPollEvents 主动轮询：有待关闭窗口（需及时清理）或
+		// 有可见且未最小化的窗口（会产生新帧）时为 true；全部隐藏/最小化时改为等待事件。
+		// 假窗口类型（headless 测试：无 visible/minimized 契约，如 LoopWindow/MinimalWindow）
+		// 编译期恒为 true，保持原「每轮 poll」语义
+		static bool needsEventPoll(const mkui& engine) {
+			if constexpr (requires(ImplT& impl) { impl.visible(); impl.minimized(); }) {
+				for (const auto& w : engine.m_Windows) {
+					if (w->shouldClose()) return true;
+					if (w->visible() && !w->minimized()) return true;
+				}
+				return false;
+			}
+			else {
+				return true;
+			}
+		}
+
+		// 合并 run() 期间新注册的窗口（在每轮窗口循环之后）
+		void flushPending() {
+			if (m_Pending.empty()) return;
+			for (auto& w : m_Pending) m_Windows.push_back(std::move(w));
+			m_Pending.clear();
+		}
+
+		// run() 作用域：异常退出也能复位嵌套深度（否则后续注册会被永久挂起到 m_Pending），
+		// 最外层 run() 退出时把挂起的注册并入 m_Windows，避免窗口丢失
+		struct RunScope {
+			explicit RunScope(mkui& engine) : m_Engine(engine) { ++engine.m_RunDepth; }
+			~RunScope() {
+				if (--m_Engine.m_RunDepth == 0) m_Engine.flushPending();
+			}
+			RunScope(const RunScope&) = delete;
+			RunScope& operator=(const RunScope&) = delete;
+			mkui& m_Engine;
+		};
+
 		std::vector<std::shared_ptr<ImplT>> m_Windows;
+		std::vector<std::shared_ptr<ImplT>> m_Pending;   // run() 期间注册，每轮渲染后合并进 m_Windows
+		int m_RunDepth = 0;                              // run() 嵌套深度（>0 时 Registration 先入 m_Pending）
 		std::unordered_map<std::type_index, std::shared_ptr<void>> m_States;
 		Mk::EventBus m_Bus;
 	};

@@ -18,6 +18,7 @@ struct ContentArea {
 	Book book;
 	// 演示页数据：30 页与注册表（归内容区）
 	DemoPages pages;
+	Mk::wg2::ChromeSlot chromeSlot{};   // 内嵌状态槽（app 组件也走方案 A）
 
 	// 控件树初始化：页导航快捷键归内容区自己（页簿在本层）
 	void setup(Mk::UiContext& ctx) {

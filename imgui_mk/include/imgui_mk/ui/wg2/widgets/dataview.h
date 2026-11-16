@@ -6,6 +6,7 @@
 #include <cctype>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -63,7 +64,8 @@ struct VirtualList {
 	const char* const* items = nullptr;      // 静态行文本（与 text 二选一）
 	std::function<std::string(int)> text;    // 行文本回调
 	int* selected = nullptr;                 // 选中行（可空）
-	SelectionModel* selection = nullptr;     // 多选模型（优先于 selected）
+	SelectionModel* selection = nullptr;     // 旧鼠标多选模型（优先于 selected）
+	MultiSelectModel* multiSelect = nullptr; // 原生多选（最高优先级）
 	std::function<void(int)> onSelect;       // 单击
 	std::function<void(int)> onActivate;     // 双击
 	int scrollTo = -1;                       // >=0：本帧滚动到该行（一次性）
@@ -83,17 +85,26 @@ struct VirtualList {
 		ImGui::SetCursorPos(ImVec2(r.x, r.y));
 		const ImGuiChildFlags childFlags = border ? ImGuiChildFlags_Border : 0;
 		if (ImGui::BeginChild(cid, ImVec2(r.w, r.h), childFlags, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+			ImGuiMultiSelectIO* ms = multiSelect ? multiSelect->begin(rowCount) : nullptr;
 			ImGuiListClipper clipper;
 			clipper.Begin(rowCount, rh);
+			if (ms && ms->RangeSrcItem != -1)
+				clipper.IncludeItemByIndex(static_cast<int>(ms->RangeSrcItem));
+			// 目标行在可见区外时 clipper 不会提交它，下面的 SetScrollHereY 永远轮不到：
+			// 提交前先把目标行纳入本帧范围，Step 出来后即可滚动定位（本帧末尾清位）
+			if (scrollTo >= 0 && scrollTo < rowCount) clipper.IncludeItemByIndex(scrollTo);
 			while (clipper.Step()) {
 				for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
 					const std::string label = text ? text(i)
 						: (items && i >= 0 && i < rowCount ? std::string(items[i]) : std::string());
-					const bool sel = selection ? selection->contains(i) : (selected && *selected == i);
+					const bool sel = multiSelect ? multiSelect->contains(i)
+						: (selection ? selection->contains(i) : (selected && *selected == i));
+					if (multiSelect) multiSelect->item(i);
 					ImGui::PushID(i);
 					if (ImGui::Selectable(label.c_str(), sel,
 							ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0.0f, rh))) {
-						if (selection) selection->click(i, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
+						if (multiSelect) { /* 原生 Begin/EndMultiSelect 负责写入 */ }
+						else if (selection) selection->click(i, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
 						else if (selected) *selected = i;
 						if (onSelect) onSelect(i);
 						if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && onActivate) onActivate(i);
@@ -102,10 +113,12 @@ struct VirtualList {
 					ImGui::PopID();
 				}
 			}
+			if (multiSelect) multiSelect->end();
 		}
 		ImGui::EndChild();
 		scrollTo = -1;
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ 数据表格 ============
@@ -118,9 +131,12 @@ struct DataTable {
 	int rowCount = 0;
 	std::function<std::string(int row, int col)> cell;   // 单元格文本
 	int* selected = nullptr;                             // 选中行（可空）
-	SelectionModel* selection = nullptr;                 // 多选模型（优先于 selected）
+	SelectionModel* selection = nullptr;                 // 旧鼠标多选模型（优先于 selected）
+	MultiSelectModel* multiSelect = nullptr;             // 原生多选（最高优先级）
 	std::function<void(int)> onActivate;                 // 双击
 	float height = 0.0f;                                 // <=0：按可用高度（有上限）
+	float rowHeight = 0.0f;                              // <=0：按字高 + 行距
+	ImGuiTableFlags extraFlags = 0;
 	bool zebra = true;
 
 	Size hint(const Size& avail) const {
@@ -140,6 +156,7 @@ struct DataTable {
 		ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable
 			| ImGuiTableFlags_Reorderable | ImGuiTableFlags_Sortable | ImGuiTableFlags_ScrollY;
 		if (zebra) flags |= ImGuiTableFlags_RowBg;
+		flags |= extraFlags;
 		const char* tid = idname.empty() ? id.data : idname.c_str();
 		ImGui::SetCursorPos(ImVec2(r.x, r.y));
 		const int cols = static_cast<int>(headers.size());
@@ -158,23 +175,39 @@ struct DataTable {
 			specs->SpecsDirty = false;
 		}
 
-		const float line = ImGui::GetTextLineHeightWithSpacing();
+		ImGuiMultiSelectIO* ms = nullptr;
+		if (multiSelect) {
+			// 请求里的索引是当前显示行；持久选择键是排序后的原始行号。
+			multiSelect->selection.UserData = this;
+			multiSelect->selection.AdapterIndexToStorageId = [](ImGuiSelectionBasicStorage* self, int index) -> ImGuiID {
+				const auto* table = static_cast<const DataTable*>(self->UserData);
+				return static_cast<ImGuiID>(table->order[static_cast<std::size_t>(index)]);
+			};
+			ms = multiSelect->begin(rowCount);
+		}
+
+		const float line = rowHeight > 0.0f ? rowHeight : ImGui::GetTextLineHeightWithSpacing();
 		ImGuiListClipper clipper;
 		clipper.Begin(rowCount, line);
+		if (ms && ms->RangeSrcItem != -1)
+			clipper.IncludeItemByIndex(static_cast<int>(ms->RangeSrcItem));
 		while (clipper.Step()) {
 			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
 				const int row = order[static_cast<std::size_t>(i)];
 				ImGui::TableNextRow();
-				const bool sel = selection ? selection->contains(row) : (selected && *selected == row);
+				const bool sel = multiSelect ? multiSelect->contains(i)
+					: (selection ? selection->contains(row) : (selected && *selected == row));
 				for (int c = 0; c < cols; ++c) {
 					ImGui::TableSetColumnIndex(c);
 					const std::string val = cell(row, c);
 					if (c == 0) {
+						if (multiSelect) multiSelect->item(i);
 						ImGui::PushID(row);
 						if (ImGui::Selectable(val.c_str(), sel,
 								ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick,
 								ImVec2(0.0f, line))) {
-							if (selection) selection->click(row, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
+							if (multiSelect) { /* 原生 Begin/EndMultiSelect 负责写入 */ }
+							else if (selection) selection->click(row, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
 							else if (selected) *selected = row;
 							if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && onActivate) onActivate(row);
 						}
@@ -186,6 +219,7 @@ struct DataTable {
 				}
 			}
 		}
+		if (multiSelect) multiSelect->end();
 		ImGui::EndTable();
 	}
 
@@ -199,19 +233,26 @@ struct DataTable {
 
 	void rebuildOrder(const ImGuiTableSortSpecs* specs) {
 		ensureOrder();
-		if (!specs || specs->SpecsCount == 0) return;
+		if (!specs || specs->SpecsCount == 0 || !cell) return;
 		const ImGuiTableColumnSortSpecs& spec = specs->Specs[0];
 		const int col = static_cast<int>(spec.ColumnUserID) - 1;
 		if (col < 0 || col >= static_cast<int>(headers.size())) return;
 		const bool asc = spec.SortDirection != ImGuiSortDirection_Descending;
-		std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-			const std::string va = cell(a, col);
-			const std::string vb = cell(b, col);
-			return asc ? detail::cellLess(va, vb) : detail::cellLess(vb, va);
+		// key 一次性抽取：旧实现比较器里调 cell()，2*n*log n 次 std::function 调用 + string 分配。
+		// 这里每行只取一次，比较阶段只读缓存；stable_sort 让同 key 保持当前显示顺序（与旧行为一致）。
+		std::vector<std::pair<std::string, int>> keys;
+		keys.reserve(order.size());
+		for (const int row : order) keys.emplace_back(cell(row, col), row);
+		std::stable_sort(keys.begin(), keys.end(), [asc](const auto& a, const auto& b) {
+			return asc ? detail::cellLess(a.first, b.first) : detail::cellLess(b.first, a.first);
 		});
+		for (std::size_t i = 0; i < keys.size(); ++i) {
+			order[i] = keys[i].second;
+		}
 	}
 
 	std::vector<int> order;
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

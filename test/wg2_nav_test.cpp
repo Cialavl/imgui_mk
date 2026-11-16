@@ -86,7 +86,7 @@ TEST(Wg2Nav, PageBookRegistersPages) {
 	EXPECT_EQ(book.current, 0);
 
 	// 组合即布局：HBox 切片，导航固定 em 宽度、宿主 stretch 吃掉剩余
-	EXPECT_FLOAT_EQ(widgetChrome(book.nav()).size.fixedWEm, PageBook<Id("book")>::kNavWidthEm);
+	EXPECT_FLOAT_EQ(sizeOf(book.nav()).fixedWEm, PageBook<Id("book")>::kNavWidthEm);
 	EXPECT_FLOAT_EQ(widgetChrome(book.host()).stretch, 1.0f);
 }
 

@@ -110,3 +110,38 @@ TEST(Wg2Component, SizeHelperSettersApplyToLayout) {
 		EXPECT_FLOAT_EQ(row.at<Id("wide")>().last.w, 30.0f);
 	});
 }
+
+// 交叉轴尺寸覆盖：VBox 子项固定宽、HBox 子项固定高（此前被完全忽略）
+TEST(Wg2Component, CrossAxisSizeOverrides) {
+	Harness h;
+
+	VBox<Id("v"), RectProbe<Id("fixedW")>> box;
+	box.marginX = 0.0f;
+	box.marginY = 0.0f;
+	box.spacing = 0.0f;
+	auto& fixed = box.at<Id("fixedW")>();
+	fixed.w = 10.0f;
+	fixed.h = 10.0f;
+	sizeOf(fixed).fixedW = 40.0f;   // 只固定交叉轴宽度
+
+	HBox<Id("h"), RectProbe<Id("fixedH")>> row;
+	row.marginX = 0.0f;
+	row.marginY = 0.0f;
+	row.spacing = 0.0f;
+	auto& fixedH = row.at<Id("fixedH")>();
+	fixedH.w = 10.0f;
+	fixedH.h = 10.0f;
+	sizeOf(fixedH).fixedH = 8.0f;   // 只固定交叉轴高度
+
+	h.inFrame([&] {
+		layout(box, Rect{0.0f, 0.0f, 100.0f, 20.0f});
+		EXPECT_FLOAT_EQ(fixed.last.w, 40.0f);      // 固定宽生效
+		EXPECT_FLOAT_EQ(fixed.last.x, 30.0f);      // 居中
+		EXPECT_FLOAT_EQ(fixed.last.h, 20.0f);      // 主轴仍铺满
+
+		layout(row, Rect{0.0f, 40.0f, 100.0f, 20.0f});
+		EXPECT_FLOAT_EQ(fixedH.last.h, 8.0f);      // 固定高生效
+		EXPECT_FLOAT_EQ(fixedH.last.y, 46.0f);     // 垂直居中
+		EXPECT_FLOAT_EQ(fixedH.last.w, 100.0f);    // 主轴仍铺满
+	});
+}

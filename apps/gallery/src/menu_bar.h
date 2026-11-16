@@ -36,6 +36,8 @@ struct MenuBar {
 	auto overlays() { return std::tie(about); }
 
 	bool darkActive = true;   // 供主题菜单勾选态
+	Mk::wg2::ChromeSlot chromeSlot{};   // 内嵌状态槽（app 组件也走方案 A）
+	Mk::EventSubscription m_ThemeSub;   // 主题订阅句柄（析构自动退订）
 
 	// 控件树初始化（框架沿树自动调用）：菜单只依赖上下文（事件通道 + 主窗口）
 	void setup(Mk::UiContext& ctx) {
@@ -75,7 +77,7 @@ struct MenuBar {
 		aboutItem.onClick = [this] { about.open = true; };   // 菜单只投递打开请求
 
 		// 主题变化时更新勾选态（菜单自己跟踪，不依赖应用壳）
-		bus.on<Mk::ThemeChanged>([this](const Mk::ThemeChanged& e) {
+		m_ThemeSub = bus.on<Mk::ThemeChanged>([this](const Mk::ThemeChanged& e) {
 			darkActive = e.theme.windowBg.x < 0.5f;
 		});
 

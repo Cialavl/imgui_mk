@@ -72,6 +72,7 @@ struct SectionHead {
 			Mk::wg2::TextWrapped<Mk::wg2::Id("headDesc")>>,
 		Mk::wg2::Rule<Mk::wg2::Id("headRule")>>;
 	Root root;
+	Mk::wg2::ChromeSlot chromeSlot{};   // 内嵌状态槽（app 组件也走方案 A）
 
 	// hint/policy 由框架转发给 root；draw 保留（先填标题/描述再布局）
 
@@ -106,6 +107,7 @@ return ImVec2(0.55f * em, 0.75f * em);
 			Mk::wg2::SmallButton<Mk::wg2::Id("copyBtn")>>,
 		Mk::wg2::ChildRegion<Mk::wg2::Id("codeRegion")>>;
 	Root root;
+	Mk::wg2::ChromeSlot chromeSlot{};   // 内嵌状态槽（app 组件也走方案 A）
 
 	Mk::wg2::Size hint(const Mk::wg2::Size& avail) const {
 		// 高度 = 复制行 + 代码区（行数 × 行高 + 内边距）
@@ -161,6 +163,7 @@ static constexpr auto id = Id;
 
 std::function<void(const Mk::wg2::Rect&)> render;
 std::function<Mk::wg2::Size(const Mk::wg2::Size&)> measure;
+Mk::wg2::ChromeSlot chromeSlot{};   // 内嵌状态槽（app 组件也走方案 A）
 
 Mk::wg2::Size hint(const Mk::wg2::Size& avail) const {
 		if (measure) {

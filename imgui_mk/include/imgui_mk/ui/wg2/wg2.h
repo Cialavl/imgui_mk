@@ -23,8 +23,10 @@
 #include <imgui_mk/ui/wg2/widgets/chart.h>
 #include <imgui_mk/ui/wg2/widgets/richtext.h>
 #include <imgui_mk/ui/wg2/widgets/dock.h>
+#include <imgui_mk/ui/wg2/widgets/scopes.h>
 #include <imgui_mk/ui/wg2/i18n.h>
 #include <imgui_mk/ui/wg2/motion.h>
+#include <imgui_mk/ui/wg2/canvas.h>   // 画布/度量/交互补充层
 
 // Mk::wg2 —— 纯编译期静态控件体系。
 //

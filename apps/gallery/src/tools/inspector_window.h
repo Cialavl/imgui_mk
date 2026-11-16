@@ -64,6 +64,9 @@ struct InspectorWindow {
 
 	InsUi ui;                             // Inspector 界面树（buildIns 装配）
 	std::unique_ptr<Mk::window> win;      // 子窗口（父窗口经 mountChild 亦持有共享引用）
+	Mk::wg2::ChromeSlot chromeSlot{};    // 内嵌状态槽（app 组件也走方案 A）
+	Mk::EventSubscription m_ThemeSub;    // 引擎事件订阅（句柄析构自动退订）
+	Mk::EventSubscription m_ToggleSub;
 
 	InspectorWindow() = default;          // 窗口在 setup() 里创建（主窗口要先存在）
 
@@ -85,8 +88,10 @@ struct InspectorWindow {
 		win->setCentralWidget(ui.root);   // 静态直挂：窗口每帧自动布局
 		// 订阅引擎事件：主题 / 显隐都由本组件处理
 		auto& engine = Mk::mkui<Mk::window>::RegistrationWindow();
-		engine.on<Mk::ThemeChanged>([this](const Mk::ThemeChanged& e) { if (win) win->setTheme(e.theme); });
-		engine.on<ToggleInspector>([this](const ToggleInspector&) {
+		m_ThemeSub = engine.on<Mk::ThemeChanged>([this](const Mk::ThemeChanged& e) {
+			if (win) win->setTheme(e.theme);
+		});
+		m_ToggleSub = engine.on<ToggleInspector>([this](const ToggleInspector&) {
 			if (!win) return;
 			if (win->visible()) win->hide(); else win->show();
 		});

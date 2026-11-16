@@ -73,3 +73,217 @@ TEST(Wg2Component, InputWidgetsDrawAndBind) {
 		layout(lb, Rect{10.0f, 520.0f, 260.0f, 70.0f});
 	});
 }
+
+static_assert(detail::imguiDataType<std::int8_t> == ImGuiDataType_S8);
+static_assert(detail::imguiDataType<std::uint8_t> == ImGuiDataType_U8);
+static_assert(detail::imguiDataType<std::int16_t> == ImGuiDataType_S16);
+static_assert(detail::imguiDataType<std::uint16_t> == ImGuiDataType_U16);
+static_assert(detail::imguiDataType<std::int32_t> == ImGuiDataType_S32);
+static_assert(detail::imguiDataType<std::uint32_t> == ImGuiDataType_U32);
+static_assert(detail::imguiDataType<std::int64_t> == ImGuiDataType_S64);
+static_assert(detail::imguiDataType<std::uint64_t> == ImGuiDataType_U64);
+static_assert(detail::imguiDataType<float> == ImGuiDataType_Float);
+static_assert(detail::imguiDataType<double> == ImGuiDataType_Double);
+static_assert(std::same_as<InputInt3<Id("type")>::Value, std::array<int, 3>>);
+static_assert(std::same_as<InputScalar<Id("type"), double>::Value, double>);
+static_assert(StaticWidget<SliderFloat4<Id("slider")>>);
+static_assert(StaticWidget<DragIntRange2<Id("range")>>);
+static_assert(StaticWidget<VSliderFloat<Id("vertical")>>);
+
+TEST(Wg2Component, ScalarNumericVariantsDrawAndBind) {
+	Harness h;
+	std::array<int, 2> i2{1, 2};
+	std::array<int, 3> i3{1, 2, 3};
+	std::array<int, 4> i4{1, 2, 3, 4};
+	std::array<float, 2> f2{0.1f, 0.2f};
+	std::array<float, 3> f3{0.1f, 0.2f, 0.3f};
+	std::array<float, 4> f4{0.1f, 0.2f, 0.3f, 0.4f};
+	int intVal = 3;
+	float floatVal = 0.5f;
+	float rangeF0 = 1.0f, rangeF1 = 3.0f;
+	int rangeI0 = 2, rangeI1 = 8;
+
+	InputInt3<Id("ii3")> ii3; ii3.value = &i3;
+	InputInt4<Id("ii4")> ii4; ii4.value = &i4;
+	InputFloat3<Id("ff3")> ff3; ff3.value = &f3;
+	InputFloat4<Id("ff4")> ff4; ff4.value = &f4;
+	SliderFloat2<Id("sf2")> sf2; sf2.value = &f2;
+	SliderFloat3<Id("sf3")> sf3; sf3.value = &f3;
+	SliderFloat4<Id("sf4")> sf4; sf4.value = &f4;
+	SliderInt2<Id("si2")> si2; si2.value = &i2;
+	SliderInt3<Id("si3")> si3; si3.value = &i3;
+	SliderInt4<Id("si4")> si4; si4.value = &i4;
+	DragFloat2<Id("df2")> df2; df2.value = &f2;
+	DragFloat3<Id("df3")> df3; df3.value = &f3;
+	DragFloat4<Id("df4")> df4; df4.value = &f4;
+	DragInt2<Id("di2v")> di2; di2.value = &i2;
+	DragInt3<Id("di3v")> di3; di3.value = &i3;
+	DragInt4<Id("di4v")> di4; di4.value = &i4;
+	DragFloatRange2<Id("drf")> drf;
+	drf.currentMin = &rangeF0; drf.currentMax = &rangeF1;
+	DragIntRange2<Id("dri")> dri;
+	dri.currentMin = &rangeI0; dri.currentMax = &rangeI1;
+	VSliderFloat<Id("vsf")> vsf; vsf.value = &floatVal;
+	VSliderInt<Id("vsi")> vsi; vsi.value = &intVal;
+
+	h.inFrame([&] {
+		const Rect row{10.0f, 10.0f, 300.0f, 24.0f};
+		layout(ii3, row); layout(ii4, row);
+		layout(ff3, row); layout(ff4, row);
+		layout(sf2, row); layout(sf3, row); layout(sf4, row);
+		layout(si2, row); layout(si3, row); layout(si4, row);
+		layout(df2, row); layout(df3, row); layout(df4, row);
+		layout(di2, row); layout(di3, row); layout(di4, row);
+		layout(drf, row); layout(dri, row);
+		layout(vsf, Rect{10.0f, 45.0f, 40.0f, 120.0f});
+		layout(vsi, Rect{60.0f, 45.0f, 40.0f, 120.0f});
+
+		auto drawScalar = [&]<class T>(T& scalar) {
+			InputScalar<Id("generic"), T> w;
+			w.value = &scalar;
+			w.flags = ImGuiInputTextFlags_CharsDecimal;
+			layout(w, row);
+			EXPECT_EQ(w.step >= T{}, true);
+		};
+		std::int8_t s8 = 1; std::uint8_t u8 = 2;
+		std::int16_t s16 = 3; std::uint16_t u16 = 4;
+		std::int32_t s32 = 5; std::uint32_t u32 = 6;
+		std::int64_t s64 = 7; std::uint64_t u64 = 8;
+		float f32 = 0.5f; double f64 = 1.5;
+		drawScalar(s8); drawScalar(u8); drawScalar(s16); drawScalar(u16);
+		drawScalar(s32); drawScalar(u32); drawScalar(s64); drawScalar(u64);
+		drawScalar(f32); drawScalar(f64);
+	});
+}
+
+TEST(Wg2Component, InputScalarStepInvokesOnChange) {
+	Harness h;
+	int value = 4;
+	int calls = 0;
+	int observed = 0;
+	InputInt<Id("step")> input;
+	input.value = &value;
+	input.format = "%04d";
+	input.onChange = [&](const int& current) {
+		++calls;
+		observed = current;
+	};
+	const Rect bounds{20.0f, 20.0f, 200.0f, 24.0f};
+	auto body = [&] { layout(input, bounds); };
+
+	float plusX = 0.0f, centerY = 0.0f;
+	h.inFrame([&] {
+		body();
+		plusX = bounds.x + bounds.w - ImGui::GetFrameHeight() * 0.5f;
+		centerY = bounds.y + ImGui::GetFrameHeight() * 0.5f;
+	});
+	h.click(plusX, centerY, body);
+
+	EXPECT_EQ(value, 5);
+	EXPECT_EQ(calls, 1);
+	EXPECT_EQ(observed, 5);
+}
+
+TEST(Wg2Component, InputScalarDoesNotNotifyWhenSaturationKeepsValue) {
+	Harness h;
+	int value = std::numeric_limits<int>::max();
+	int calls = 0;
+	InputInt<Id("saturated")> input;
+	input.value = &value;
+	input.onChange = [&](const int&) { ++calls; };
+	const Rect bounds{20.0f, 20.0f, 200.0f, 24.0f};
+	auto body = [&] { layout(input, bounds); };
+
+	float plusX = 0.0f, centerY = 0.0f;
+	h.inFrame([&] {
+		body();
+		plusX = bounds.x + bounds.w - ImGui::GetFrameHeight() * 0.5f;
+		centerY = bounds.y + ImGui::GetFrameHeight() * 0.5f;
+	});
+	h.click(plusX, centerY, body);
+
+	EXPECT_EQ(value, std::numeric_limits<int>::max());
+	EXPECT_EQ(calls, 0);
+}
+
+TEST(Wg2Component, InputTextSupportsHintFlagsCallbackAndChange) {
+	Harness h;
+	InputText<Id("fixed-features"), 16> input;
+	input.placeholder = "filtered";
+	input.flags = ImGuiInputTextFlags_CharsNoBlank | ImGuiInputTextFlags_CallbackCharFilter;
+	input.callback = [](ImGuiInputTextCallbackData* data) {
+		return data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter && data->EventChar == '!';
+	};
+	int changes = 0;
+	std::string observed;
+	input.onChange = [&](const std::string& value) { ++changes; observed = value; };
+	auto body = [&] { layout(input, Rect{20.0f, 20.0f, 240.0f, 26.0f}); };
+
+	h.click(40.0f, 30.0f, body);
+	h.typeText("A!B");
+	h.inFrame(body);
+
+	EXPECT_STREQ(input.c_str(), "AB");
+	EXPECT_EQ(changes, 1);
+	EXPECT_EQ(observed, "AB");
+}
+
+TEST(Wg2Component, InputTextStringGrowsBeyondInitialCapacity) {
+	Harness h;
+	InputTextString<Id("dynamic-text")> input;
+	input.placeholder = "long text";
+	int changes = 0;
+	input.onChange = [&](const std::string&) { ++changes; };
+	auto body = [&] { layout(input, Rect{20.0f, 20.0f, 240.0f, 26.0f}); };
+	const std::string longText(160, 'x');
+
+	h.click(40.0f, 30.0f, body);
+	h.typeText(longText.c_str());
+	h.inFrame(body);
+
+	EXPECT_EQ(input.text, longText);
+	EXPECT_EQ(changes, 1);
+}
+
+TEST(Wg2Component, MultilineInputSupportsCallbackAndChange) {
+	Harness h;
+	InputTextMultiline<Id("multiline-features"), 16> input;
+	input.flags = ImGuiInputTextFlags_CallbackCharFilter;
+	input.callback = [](ImGuiInputTextCallbackData* data) {
+		return data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter && data->EventChar == '!';
+	};
+	int changes = 0;
+	input.onChange = [&](const std::string&) { ++changes; };
+	auto body = [&] { layout(input, Rect{20.0f, 20.0f, 240.0f, 80.0f}); };
+
+	h.click(40.0f, 30.0f, body);
+	h.typeText("C!D");
+	h.inFrame(body);
+
+	EXPECT_STREQ(input.c_str(), "CD");
+	EXPECT_EQ(changes, 1);
+}
+
+TEST(Wg2Component, ListBoxHintUsesDefaultVisibleRows) {
+	Harness h;
+	std::array<const char*, 100> items;
+	items.fill("row");
+	int selected = 0;
+	ListBox<Id("many-items")> list;
+	list.name = "many";
+	list.items = items.data();
+	list.count = static_cast<int>(items.size());
+	list.current = &selected;
+
+	h.inFrame([&] {
+		const float line = ImGui::GetTextLineHeightWithSpacing();
+		const float framePad = ImGui::GetStyle().FramePadding.y * 2.0f;
+		// 100 项不再按 100 行算：与 ImGui::ListBox 一致，缺省只显示 7 行（+0.25 行滚动缝）
+		const Size s = list.hint(Size{200.0f, 0.0f});
+		EXPECT_LT(s.h, line * 20.0f);
+		EXPECT_NEAR(s.h, line * 7.25f + framePad, 1.0f);
+		layout(list, Rect{10.0f, 10.0f, 220.0f, 100.0f});
+		list.heightInItems = 3;   // 显式行数参与 hint
+		EXPECT_NEAR(list.hint(Size{200.0f, 0.0f}).h, line * 3.25f + framePad, 1.0f);
+	});
+}

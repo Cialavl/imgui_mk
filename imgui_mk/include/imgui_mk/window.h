@@ -5,6 +5,7 @@
 #include <imgui_mk/ui/wg2/widget.h>
 #include <imgui_mk/ui/wg2/core.h>
 #include <imgui_mk/ui/wg2/font.h>
+#include <imgui_mk/ui/wg2/texture.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -94,17 +95,17 @@ namespace Mk {
 			float m_BaseFontSize = 0.0f;              // 设计字号（构造字号 / 构造时窗口 contentScale）
 			float m_ContentScale = 1.0f;              // 当前窗口所在显示器缩放（跨屏时由回调更新）
 			float m_RefW = 0.0f, m_RefH = 0.0f;       // 构造时窗口尺寸：尺寸比例基准（该尺寸下比例 = 1.0）
-			float m_LastBakedSize = 0.0f;             // 实际烘焙字号（重烘焙比对基准）
+			float m_LastBakedSize = 0.0f;             // 实际烘焙字号（图集位图尺寸；只在 DPI/显式请求时变）
+			float m_TargetFontSize = 0.0f;            // 当前生效字号（= 烘焙字号 × io.FontGlobalScale）
 			float m_PendingScale = 0.0f;              // >0：contentScale 回调置位，帧内安全处理
 			float m_PendingRescale = -1.0f;             // >0：请求重烘焙（帧内安全时机执行）
-			int m_LastW = 0, m_LastH = 0;             // 上一帧窗口尺寸（判断是否仍在拖动）
-			double m_LastSizeChangeT = 0.0;           // 最近一次尺寸变化时刻（glfwGetTime 秒）
 			bool m_ForceRescale = false;              // 跨屏 DPI 变化：跳过稳定等待立即重烘焙
 			bool m_AutoScaleFont = false;             // 自适应总开关（跨屏 DPI + 尺寸比例）
 			wg2::Theme m_PendingTheme;                  // 待应用主题（引擎广播 requestTheme 置位）
 			bool m_ThemePending = false;
 			unsigned long long m_FrameIndex = 0;   // 已渲染帧数（1 起）
 			std::function<bool(float)> m_FontLoader;  // 字号 → 装入字体图集；空 = 默认 CJK 链
+			bool m_Vsync = true;                      // 垂直同步开关（默认开；setVsync 可运行时切换）
 
 			~Impl() {
 				close();
@@ -192,10 +193,20 @@ namespace Mk {
 				m_ThemePending = true;
 			}
 
+			// 当前窗口尺寸比例：构造尺寸 = 1.0，夹在 0.70~1.60（宽而矮的窗口取较小者，不会放大到溢出）
+			float sizeRatio(int w, int h) const {
+				const float ratioW = m_RefW > 0.0f ? static_cast<float>(w) / m_RefW : 1.0f;
+				const float ratioH = m_RefH > 0.0f ? static_cast<float>(h) / m_RefH : 1.0f;
+				return std::clamp(std::min(ratioW, ratioH), 0.70f, 1.60f);
+			}
+
 			// 重烘焙字体图集并按新字号重应用主题（几何随字号自动等比）。
 			// 须在 GL 上下文 + ImGui 上下文均为本窗口时调用（render 顶部满足）。
-			// 注意：全量 CJK 图集重烘焙有约 0.3~0.5s 一次性卡顿（防抖 + 5% 滞回已把频率降到最低）
-			void doRescale(float fontSize) {
+			// rebaseBase：显式请求（rescale/setFontLoader/addAuxFont）为 true——把新字号记为设计
+			//   字号基线，避免下一帧 processAdaptiveScaling 按旧基线回滚；尺寸/DPI 自适应路径为
+			//   false——target 本来就是从基线推导出来的，反写基线会让比例反复自乘（无限重烘焙）。
+			// 只在 DPI 变化 / 显式 rescale 时调用；窗口尺寸比例变化走 applyFontScaleAt（不重建图集）。
+			void doRescale(float fontSize, bool rebaseBase = false) {
 				if(!m_Handle || !m_ImGuiContext) return;
 				glfwMakeContextCurrent(m_Handle);
 				ImGui::SetCurrentContext(m_ImGuiContext);
@@ -217,19 +228,39 @@ namespace Mk {
 				ImGui_ImplOpenGL3_DestroyFontsTexture();
 				m_Theme.fontSize = fontSize;
 				m_LastBakedSize = fontSize;
+				m_TargetFontSize = fontSize;
+				io.FontGlobalScale = 1.0f;   // 图集已按目标字号烘焙，不再额外缩放
+				// 显式重烘焙 = 新的设计字号基线：按 contentScale × 当前尺寸比例归一，
+				// 使下一帧 processAdaptiveScaling 的 target 恰为 fontSize（保持 DPI 语义）；
+				// 若只除以 contentScale，比例 ≠ 1 时 target 会被比例再乘一次而反复重烘焙
+				if(rebaseBase) {
+					int w = 0, h = 0;
+					glfwGetWindowSize(m_Handle, &w, &h);
+					const float denom = m_ContentScale * sizeRatio(w, h);
+					if(denom > 0.0f) m_BaseFontSize = fontSize / denom;
+				}
 				m_PendingRescale = -1.0f;
 				wg2::applyTheme(m_ImGuiContext, m_Theme);
 			}
 
+			// 尺寸比例变化：不重建字体图集，只改 io.FontGlobalScale（NewFrame 会按它重算字号）。
+			// 拖拽窗口时逐帧平滑缩放，无 ~100ms 图集重建卡顿；代价是极端比例下文字略糊。
+			void applyFontScaleAt(float target) {
+				if(target <= 0.0f || m_LastBakedSize <= 0.0f) return;
+				if(std::fabs(target - m_TargetFontSize) < 0.01f) return;
+				m_TargetFontSize = target;
+				ImGui::GetIO().FontGlobalScale = target / m_LastBakedSize;
+				m_Theme.fontSize = target;   // 几何（内边距/间距/圆角）随生效字号联动
+				wg2::applyTheme(m_ImGuiContext, m_Theme);
+			}
+
 			// 帧内自适应处理（render 顶部，上下文已安全切到本窗口）：
-			//   B 跨屏/系统 DPI：回调置 m_PendingScale → 窗口尺寸按比例同步 + 立即重烘焙（不等稳定）
+			//   B 跨屏/系统 DPI：回调置 m_PendingScale → 窗口尺寸按比例同步 + 重烘焙（DPI 变化必须换图集）
 			//   C 尺寸比例：比例 = min(宽/构造宽, 高/构造高)——取小者，宽而矮的窗口不会把字号放大到溢出；
-			//      目标字号 = 设计字号 × 比例 × contentScale。
-			//      重烘焙代价高（全量 CJK 图集 0.3~0.5s），因此：拖动中不重烘焙（尺寸稳定 200ms 才允许），
-			//      且变化 < 5% 不重烘焙（滞回），避免边界抖动导致反复重建图集。
+			//      目标字号 = 设计字号 × 比例 × contentScale；只改 FontGlobalScale，不再重建图集。
 			void processAdaptiveScaling() {
 				if(m_PendingRescale > 0.0f) {
-					doRescale(m_PendingRescale);
+					doRescale(m_PendingRescale, true);   // 显式请求：同时重建字号基线
 				}
 				if(m_PendingScale > 0.0f) {
 					const float k = m_PendingScale / m_ContentScale;
@@ -244,23 +275,14 @@ namespace Mk {
 
 				int w = 0, h = 0;
 				glfwGetWindowSize(m_Handle, &w, &h);
-				if(w != m_LastW || h != m_LastH) {
-					m_LastW = w;
-					m_LastH = h;
-					m_LastSizeChangeT = glfwGetTime();
-				}
-
-				const float ratioW = m_RefW > 0.0f ? static_cast<float>(w) / m_RefW : 1.0f;
-				const float ratioH = m_RefH > 0.0f ? static_cast<float>(h) / m_RefH : 1.0f;
-				const float ratio = std::clamp(std::min(ratioW, ratioH), 0.70f, 1.60f);
-				const float target = m_BaseFontSize * ratio * m_ContentScale;
-
-				const bool settled = (glfwGetTime() - m_LastSizeChangeT) > 0.20;
-				const bool changed = m_LastBakedSize <= 0.0f
-					|| std::fabs(target - m_LastBakedSize) > m_LastBakedSize * 0.05f;
-				if(settled || m_ForceRescale) {
-					if(changed) doRescale(target);
+				const float target = m_BaseFontSize * sizeRatio(w, h) * m_ContentScale;
+				if(m_ForceRescale) {
+					// DPI 变化：图集必须按新像素密度重建（一次性代价）
+					doRescale(target);
 					m_ForceRescale = false;
+				}
+				else {
+					applyFontScaleAt(target);
 				}
 			}
 
@@ -278,6 +300,11 @@ namespace Mk {
 				glfwMakeContextCurrent(m_Handle);
 				if(m_ImGuiContext) {
 					ImGui::SetCurrentContext(m_ImGuiContext);
+
+					// 窗口级资源回收：默认纹理（GL 对象，需当前 GL 上下文）与
+					// 等宽字体 provider（可能捕获了本窗口/主窗口对象，销毁上下文前按 context 清掉）
+					wg2::releaseDefaultTexture(m_ImGuiContext);
+					wg2::clearMonoFontProvider(m_ImGuiContext);
 
 					// 清理顺序很关键：ImGui 的 GLFW 后端在 Windows 上把 WndProc 钩子装到每个窗口上，
 					// 钩子会读取“当前上下文”的后端数据（GetBackendData），且对空指针无保护。
@@ -300,6 +327,8 @@ namespace Mk {
 
 			void render() {
 				if(!m_Handle) return;
+				// 隐藏/最小化窗口不空转：无新帧可产生（引擎据此在全部无帧时等待事件）
+				if(!visible() || minimized()) return;
 
 				glfwMakeContextCurrent(m_Handle);
 				ImGui::SetCurrentContext(m_ImGuiContext);
@@ -311,7 +340,7 @@ namespace Mk {
 				processAdaptiveScaling();   // B/C 字号自适应（重烘焙须在 NewFrame 前）
 				if(m_ThemePending) {   // 引擎广播的延迟换肤：本帧上下文即本窗口，安全应用
 					m_Theme = m_PendingTheme;
-					m_Theme.fontSize = m_LastBakedSize;
+					m_Theme.fontSize = m_TargetFontSize;
 					wg2::applyTheme(m_ImGuiContext, m_Theme);
 					m_ThemePending = false;
 				}
@@ -358,17 +387,16 @@ namespace Mk {
 
 
 				// 布局由窗口自动驱动（控件树与窗口交互；应用侧零布局调用）
-				// 外边距语义：默认 = 窗口样式 WindowPadding（主题/字号联动）；padX/padY 为增量（Qt setCentralWidget）
+				// 坐标约定：传给控件树的 Rect 是窗口局部坐标（与 contentRect() 一致；内容区起点 + pad 增量）
 				if(m_CentralFn) {
-const ImVec2 avail = ImGui::GetContentRegionAvail();
-const ImVec2 wp = ImGui::GetStyle().WindowPadding;
-const float x = wp.x + m_CentralPadX;
-const float y = wp.y + m_CentralPadY;
-const float w = std::max(0.0f, avail.x - m_CentralPadX * 2.0f);
-const float h = std::max(0.0f, avail.y - m_CentralPadY * 2.0f);
-m_CentralFn(wg2::Rect{x, y, w, h});
-}
-ImGui::End();
+					const ImVec2 p = ImGui::GetCursorPos();
+					const ImVec2 avail = ImGui::GetContentRegionAvail();
+					m_CentralFn(wg2::Rect{
+						p.x + m_CentralPadX, p.y + m_CentralPadY,
+						std::max(0.0f, avail.x - m_CentralPadX * 2.0f),
+						std::max(0.0f, avail.y - m_CentralPadY * 2.0f)});
+				}
+				ImGui::End();
 
 				ImGui::Render();
 				ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -378,6 +406,14 @@ ImGui::End();
 			// 无句柄（已关闭）或收到关闭请求都视为应移出引擎
 			bool shouldClose() const {
 				return !m_Handle || glfwWindowShouldClose(m_Handle);
+			}
+
+			// 窗口可见性 / 最小化状态（GLFW 属性）：引擎据此判断本轮是否有新帧可产生
+			bool visible() const {
+				return m_Handle != nullptr && glfwGetWindowAttrib(m_Handle, GLFW_VISIBLE) != 0;
+			}
+			bool minimized() const {
+				return m_Handle != nullptr && glfwGetWindowAttrib(m_Handle, GLFW_ICONIFIED) != 0;
 			}
 
 			static void MouseButtonCallback(GLFWwindow* win, int button, int action, int mods) {
@@ -457,6 +493,9 @@ ImGui::End();
 			Impl& impl = *m_Impl;
 
 			impl.m_Handle = Rendererengine<opengl, int>::init(title, width, height);
+			// 建窗失败（GLFW/GLAD 初始化失败）：保持空句柄，跳过全部 GLFW/ImGui 初始化与引擎注册，
+			// 由调用方用 valid() 判断并安全早退（MainWindow 的 run()/show() 已处理）
+			if(!impl.m_Handle) return;
 			glfwSetWindowUserPointer(impl.m_Handle, &impl);
 			glfwMakeContextCurrent(impl.m_Handle);
 
@@ -491,8 +530,7 @@ ImGui::End();
 			}
 			impl.m_BaseFontSize = theme.fontSize / impl.m_ContentScale;
 			impl.m_LastBakedSize = theme.fontSize;
-			impl.m_LastW = static_cast<int>(impl.m_RefW);
-			impl.m_LastH = static_cast<int>(impl.m_RefH);
+			impl.m_TargetFontSize = theme.fontSize;
 
 			// 应用默认主题（几何随 fontSize 等比），可用 setTheme 换肤
 			wg2::applyTheme(impl.m_ImGuiContext, theme);
@@ -500,6 +538,9 @@ ImGui::End();
 			// 初始化ImGui的OpenGL3后端
 			ImGui_ImplGlfw_InitForOpenGL(impl.m_Handle, true);
 			ImGui_ImplOpenGL3_Init("#version 130");
+
+			// 默认开启垂直同步（防撕裂、限制渲染帧率）；可 setVsync 运行时切换
+			glfwSwapInterval(impl.m_Vsync ? 1 : 0);
 
 			glfwSetMouseButtonCallback(impl.m_Handle, Impl::MouseButtonCallback);
 			glfwSetScrollCallback(impl.m_Handle, Impl::ScrollCallback);
@@ -511,6 +552,13 @@ ImGui::End();
 
 			// 创建窗口后自动注册到全局引擎（引擎与调用方共享窗口状态）
 			Mk::mkui<window>::RegistrationWindow().Registration(m_Impl);
+		}
+
+		// 补注册进指定引擎：WindowT 为派生类时，MainWindow<WindowT> 的引擎是 mkui<WindowT>，
+		// 而构造函数只注册了 mkui<Mk::window>（兼容旧入口），由此补一次（是否重复由调用方用 if constexpr 判断）
+		template<typename Engine>
+		void registerTo(Engine& engine) const {
+			if(m_Impl) engine.Registration(m_Impl);
 		}
 
 		// 源对象仍然可用：所有操作委托给共享状态
@@ -566,13 +614,14 @@ ImGui::End();
 		if (m_Impl) m_Impl->m_DropFn = std::forward<F>(fn);
 	}
 
-	// 当前帧中央布局矩形（内容区 − pad 增量；须在帧内调用，手动布局应用按需取）
+	// 当前帧中央布局矩形（窗口局部坐标：内容区起点 + pad 增量；须在帧内调用，手动布局应用按需取）。
+	// 与每帧传给控件树的 Rect 同一约定（窗口局部坐标，非屏幕坐标；确需屏幕坐标时再经 GetCursorScreenPos 换算）
 	wg2::Rect contentRect() const {
 		if(!m_Impl) return {};
+		const ImVec2 p = ImGui::GetCursorPos();
 		const ImVec2 avail = ImGui::GetContentRegionAvail();
-		const ImVec2 wp = ImGui::GetStyle().WindowPadding;
 		return wg2::Rect{
-			wp.x + m_Impl->m_CentralPadX, wp.y + m_Impl->m_CentralPadY,
+			p.x + m_Impl->m_CentralPadX, p.y + m_Impl->m_CentralPadY,
 			std::max(0.0f, avail.x - m_Impl->m_CentralPadX * 2.0f),
 			std::max(0.0f, avail.y - m_Impl->m_CentralPadY * 2.0f)};
 	}
@@ -583,13 +632,13 @@ ImGui::End();
 		void setTheme(const wg2::Theme& theme) {
 			if(m_Impl && m_Impl->m_Handle) {
 				m_Impl->m_Theme = theme;
-				m_Impl->m_Theme.fontSize = m_Impl->m_LastBakedSize;
+				m_Impl->m_Theme.fontSize = m_Impl->m_TargetFontSize;
 				wg2::applyTheme(m_Impl->m_ImGuiContext, m_Impl->m_Theme);
 			}
 		}
 
 		// 当前烘焙字号（自适应比例/重缩放后的实际值）；除以设计字号即当前 UI 缩放
-		float fontSize() const { return m_Impl && m_Impl->m_Handle ? m_Impl->m_LastBakedSize : 0.0f; }
+		float fontSize() const { return m_Impl && m_Impl->m_Handle ? m_Impl->m_TargetFontSize : 0.0f; }
 
 		// 已渲染帧数（1 起）：动画/计数类显示直接拉取，无需外部计数器
 		unsigned long long frameIndex() const { return m_Impl ? m_Impl->m_FrameIndex : 0; }
@@ -620,7 +669,7 @@ ImGui::End();
 		void setFontLoader(std::function<bool(float)> loader) {
 			if(m_Impl && loader) {
 				m_Impl->m_FontLoader = std::move(loader);
-				m_Impl->requestRescale(m_Impl->m_LastBakedSize);
+				m_Impl->requestRescale(m_Impl->m_TargetFontSize);
 			}
 		}
 
@@ -635,7 +684,7 @@ ImGui::End();
 		void addAuxFont(float scale, ImFont** out = nullptr) {
 			if(m_Impl) {
 				m_Impl->m_AuxFonts.push_back({scale, out});
-				m_Impl->requestRescale(m_Impl->m_LastBakedSize);
+				m_Impl->requestRescale(m_Impl->m_TargetFontSize);
 			}
 		}
 
@@ -670,8 +719,13 @@ ImGui::End();
 
 		// 窗口当前是否可见（隐藏后 show() 可恢复）
 		bool visible() const {
-			if(auto* h = getHandle()) return glfwGetWindowAttrib(h, GLFW_VISIBLE) != 0;
-			return false;
+			return m_Impl && m_Impl->visible();
+		}
+
+		// 建窗是否成功（GLFW/GLAD 初始化失败或已 close() 时为 false：
+		// false 时所有窗口 API 安全空转、窗口不注册进引擎，应用应跳过 UI 启动流程）
+		bool valid() const {
+			return m_Impl && m_Impl->m_Handle != nullptr;
 		}
 
 		// 请求关闭（不立即销毁）：下一轮引擎循环才真正关闭并清理，帧内调用安全
@@ -723,6 +777,16 @@ ImGui::End();
 		void render() {
 			if(m_Impl) {
 				m_Impl->render();
+			}
+		}
+
+		// 垂直同步开关（默认开）：记录状态并立即对当前 GL 上下文生效，可运行时调用
+		void setVsync(bool on) {
+			if(!m_Impl) return;
+			m_Impl->m_Vsync = on;
+			if(m_Impl->m_Handle) {
+				glfwMakeContextCurrent(m_Impl->m_Handle);
+				glfwSwapInterval(on ? 1 : 0);
 			}
 		}
 

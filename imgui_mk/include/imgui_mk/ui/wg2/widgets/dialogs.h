@@ -56,6 +56,7 @@ struct ConfirmDialog {
 		}
 		ImGui::EndPopup();
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ Toast（右下角堆叠，自动过期） ============
@@ -87,15 +88,17 @@ struct ToastHost {
 		advance(ImGui::GetIO().DeltaTime);
 		if (items.empty()) return;
 		ImDrawList* dl = ImGui::GetWindowDrawList();
+		// 布局 Rect 是窗口局部坐标；DrawList 用屏幕坐标，先取 Rect 原点的屏幕位置
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const float pad = 10.0f;
-		float y = r.y + r.h - pad;
+		float y = origin.y + r.h - pad;
 		for (auto it = items.rbegin(); it != items.rend(); ++it) {
 			const float remain = it->ttl - it->life;
 			const float alpha = std::min(1.0f, remain / 0.4f);   // 最后 0.4s 淡出
-			const ImVec2 ts = ImGui::CalcTextSize(it->text.c_str());
+			const ImVec2 ts = detail::cachedTextSize(it->text);
 			const float w = ts.x + pad * 2.0f;
 			const float h = ts.y + pad;
-			const ImVec2 p0(r.x + r.w - w - pad, y - h);
+			const ImVec2 p0(origin.x + r.w - w - pad, y - h);
 			const ImVec2 p1(p0.x + w, y);
 			dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_PopupBg, alpha), 6.0f);
 			dl->AddRect(p0, p1, ImGui::GetColorU32(ImGuiCol_Border, alpha), 6.0f);
@@ -104,6 +107,7 @@ struct ToastHost {
 			y -= h + 6.0f;
 		}
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ 加载指示器（不确定进度） ============
@@ -120,7 +124,9 @@ struct Spinner {
 
 	void draw(const Rect& r) {
 		ImDrawList* dl = ImGui::GetWindowDrawList();
-		const ImVec2 c(r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+		// 布局 Rect 是窗口局部坐标；DrawList 用屏幕坐标
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const ImVec2 c(origin.x + r.w * 0.5f, origin.y + r.h * 0.5f);
 		const ImU32 col = color ? color : ImGui::GetColorU32(ImGuiCol_Text);
 		const float t = static_cast<float>(ImGui::GetTime());
 		const float a0 = std::fmod(t * 6.0f, 6.2831853f);
@@ -132,6 +138,7 @@ struct Spinner {
 		}
 		dl->PathStroke(col, 0, thickness);
 	}
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 } // namespace Mk::wg2

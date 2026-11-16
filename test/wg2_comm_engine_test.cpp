@@ -137,7 +137,7 @@ TEST(Wg2Comm, EngineEventBusDispatchesTypedEvents) {
 
 	int got = -1;
 	int calls = 0;
-	engine.on<PingEvent>([&](const PingEvent& e) {
+	auto subMain = engine.on<PingEvent>([&](const PingEvent& e) {
 		got = e.value;
 		++calls;
 	});
@@ -151,11 +151,39 @@ TEST(Wg2Comm, EngineEventBusDispatchesTypedEvents) {
 
 	// 多个订阅者都会被调用；后注册的也生效
 	int a = 0, b = 0;
-	engine.on<PingEvent>([&](const PingEvent&) { ++a; });
-	engine.on<PingEvent>([&](const PingEvent&) { ++b; });
+	auto subA = engine.on<PingEvent>([&](const PingEvent&) { ++a; });
+	auto subB = engine.on<PingEvent>([&](const PingEvent&) { ++b; });
 	engine.emit(PingEvent{7});
 	EXPECT_EQ(a, 1);
 	EXPECT_EQ(b, 1);
 	EXPECT_EQ(got, 7);
 	EXPECT_EQ(calls, 2);
+}
+// 订阅生命周期：RAII 句柄析构/重置即退订，避免回调进已销毁组件
+TEST(Wg2Comm, EventSubscriptionUnsubscribes) {
+	Mk::EventBus bus;
+	int calls = 0;
+
+	auto sub = bus.on<PingEvent>([&](const PingEvent&) { ++calls; });
+	bus.emit(PingEvent{1});
+	EXPECT_EQ(calls, 1);
+
+	sub.reset();
+	bus.emit(PingEvent{2});
+	EXPECT_EQ(calls, 1);
+
+	{
+		auto scoped = bus.on<PingEvent>([&](const PingEvent&) { calls += 10; });
+		bus.emit(PingEvent{3});
+		EXPECT_EQ(calls, 11);
+	}
+	bus.emit(PingEvent{4});
+	EXPECT_EQ(calls, 11);   // 作用域退出自动退订
+
+	auto subA = bus.on<PingEvent>([&](const PingEvent&) { ++calls; });
+	auto subB = std::move(subA);   // 移动句柄：所有权转移，仍只退订一次
+	EXPECT_FALSE(subA.valid());
+	EXPECT_TRUE(subB.valid());
+	bus.emit(PingEvent{5});
+	EXPECT_EQ(calls, 12);
 }

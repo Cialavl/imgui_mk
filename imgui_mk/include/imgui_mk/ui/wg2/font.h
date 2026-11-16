@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <functional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -15,9 +16,11 @@
 namespace Mk::wg2 {
 
 namespace detail {
-inline std::function<ImFont*()>& monoProvider() {
-	static std::function<ImFont*()> fn;
-	return fn;
+// 等宽字体 provider 按 ImGui 上下文登记：每个窗口有自己的字体图集，
+// 跨上下文的 ImFont* 非法；窗口关闭时按 context 清理，避免 provider 捕获已销毁对象。
+inline std::unordered_map<ImGuiContext*, std::function<ImFont*()>>& monoProviders() {
+	static std::unordered_map<ImGuiContext*, std::function<ImFont*()>> map;
+	return map;
 }
 } // namespace detail
 
@@ -27,22 +30,32 @@ inline ImFont* defaultFont() {
 	return ImGui::GetIO().FontDefault;
 }
 
-// 注册等宽字体提供者（全局一份：应用只有一套代码字体）
+// 注册等宽字体提供者（登记到当前 ImGui 上下文；每个窗口各自一份字体图集）
 inline void setMonoFontProvider(std::function<ImFont*()> fn) {
-	detail::monoProvider() = std::move(fn);
+	if (ImGuiContext* ctx = ImGui::GetCurrentContext()) {
+		detail::monoProviders()[ctx] = std::move(fn);
+	}
 }
 
-// 等宽字体：provider 未注册或还没烘焙出句柄时回退默认界面字体
+// 等宽字体：当前上下文未注册 provider / 还没烘焙出句柄时回退默认界面字体
 inline ImFont* monoFont() {
-	auto& fn = detail::monoProvider();
-	if (fn) {
-		if (ImFont* f = fn()) return f;
+	if (ImGuiContext* ctx = ImGui::GetCurrentContext()) {
+		auto& map = detail::monoProviders();
+		const auto it = map.find(ctx);
+		if (it != map.end() && it->second) {
+			if (ImFont* f = it->second()) return f;
+		}
 	}
 	return defaultFont();
 }
 
-// 清空 provider（重建应用 / 测试夹具）
-inline void clearFonts() { detail::monoProvider() = nullptr; }
+// 清空全部 provider（重建应用 / 测试夹具）
+inline void clearFonts() { detail::monoProviders().clear(); }
+
+// 窗口关闭时清理该上下文的 provider（须在销毁 ImGui 上下文前调用）
+inline void clearMonoFontProvider(ImGuiContext* ctx) {
+	if (ctx) detail::monoProviders().erase(ctx);
+}
 
 namespace detail {
 inline std::vector<ImWchar>& extraGlyphPairs() {

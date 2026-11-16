@@ -125,3 +125,52 @@ TEST(Wg2Layout, OffsetShiftsByEmAndIndentShiftsByPixels) {
 		EXPECT_FLOAT_EQ(ind.at<Id("ip")>().last.x, 26.0f);
 	});
 }
+
+TEST(Wg2Layout, TabHintSumsVerticallyStackedChildren) {
+	Harness h;
+	Tab<Id("stack-tab"), Label<Id("line1")>, Label<Id("line2")>> tab;
+	auto& line1 = tab.at<Id("line1")>();
+	auto& line2 = tab.at<Id("line2")>();
+	line1.text = "first";
+	line2.text = "second";
+
+	h.inFrame([&] {
+		const Size row1 = line1.hint(Size{200.0f, 0.0f});
+		const Size row2 = line2.hint(Size{200.0f, 0.0f});
+		const Size s = tab.hint(Size{200.0f, 0.0f});
+		// Tab 内容纵向堆叠（draw 里 y += s.h）：高度必须求和（旧实现取 max，只报一行高）
+		EXPECT_GE(s.h, row1.h + row2.h - 0.5f);
+		EXPECT_LE(s.h, row1.h + row2.h + 0.5f);   // 与 draw 严格一致：不额外加间距
+		EXPECT_FLOAT_EQ(s.w, std::max(row1.w, row2.w));
+	});
+}
+
+TEST(Wg2Layout, CollapsingAndTreeHintsFollowOpenState) {
+	Harness h;
+	Collapsing<Id("coll"), RectProbe<Id("cp")>> coll;
+	coll.title = "Group";
+	coll.defaultOpen = true;
+	coll.at<Id("cp")>().h = 10.0f;
+	Tree<Id("tree"), RectProbe<Id("tp")>> tree;
+	tree.title = "Node";
+	tree.defaultOpen = true;
+	tree.at<Id("tp")>().h = 10.0f;
+	h.inFrame([&] {
+		// 表头高度依赖当前字体（帧外无当前字体，GetFrameHeight 只有 padding），必须在帧内算
+		const float header = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+		layout(coll, Rect{0.0f, 0.0f, 200.0f, 80.0f});
+		layout(tree, Rect{0.0f, 100.0f, 200.0f, 80.0f});
+		EXPECT_NEAR(coll.hint(Size{200.0f, 0.0f}).h, header + 10.0f, 0.5f);   // 展开：表头 + 内容
+		EXPECT_NEAR(tree.hint(Size{200.0f, 0.0f}).h, header + 10.0f, 0.5f);
+	});
+
+	h.inFrame([&] {
+		const float header = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+		ImGui::SetNextItemOpen(false);   // 收起（状态由 ImGui 树节点保存）
+		layout(coll, Rect{0.0f, 0.0f, 200.0f, 80.0f});
+		ImGui::SetNextItemOpen(false);
+		layout(tree, Rect{0.0f, 100.0f, 200.0f, 80.0f});
+		EXPECT_NEAR(coll.hint(Size{200.0f, 0.0f}).h, header, 0.5f);   // 收起后只含表头行
+		EXPECT_NEAR(tree.hint(Size{200.0f, 0.0f}).h, header, 0.5f);
+	});
+}

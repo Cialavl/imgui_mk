@@ -8,6 +8,7 @@
 #include <imgui_mk/ui/wg2/tree.h>
 #include <functional>
 #include <memory>
+#include <vector>
 #include <type_traits>
 #include <utility>
 
@@ -24,9 +25,14 @@ namespace Mk {
 		// 默认尺寸：设计尺寸 × 显示器缩放，再限制到工作区比例（传 0 用默认值）
 		MainWindow(const char* title = "mkui", int width = 0, int height = 0)
 			: m_Window(title, width > 0 ? width : defaultWidth(), height > 0 ? height : defaultHeight()) {
+			registerToTypedEngine();   // WindowT 派生类：补注册进 mkui<WindowT>
 			applyDefaults();        // 框架默认窗口能力：字号自适应 / 等宽字体 / 主题跟随
 			registerStateIfAny();   // S 指定时：创建及注册一步完成
 		}
+
+		// 建窗是否成功（GLFW/GLAD 初始化失败时为 false：run()/show() 等转发安全早退）
+		bool valid() const { return m_Window.valid(); }
+
 		// 共享状态取用（转发引擎注册表；类型键多槽，未注册抛异常）
 		template<typename T>
 		T& state() { return Mk::mkui<WindowT>::RegistrationWindow().template state<T>(); }
@@ -42,6 +48,7 @@ namespace Mk {
 		// 框架负责：root 的父节点 = 本窗口 → 树的 setup/ready → 中央视图挂载。
 		template <class Composite>
 		void setContent(Composite& ui) {
+			if (!valid()) return;   // 建窗失败：没有 GL/ImGui 上下文可挂，跳过装配（组件 setup 不执行）
 			Mk::UiContext& ctx = m_UiContext;
 			ctx.window = &m_Window;
 			ctx.bus = &Mk::mkui<WindowT>::Events();
@@ -53,12 +60,15 @@ namespace Mk {
 			setCentralWidget(ui.root);
 		}
 
-		// 跑引擎主循环（窗口已创建、内容已挂载）
-		void run() { Mk::mkui<WindowT>::run(); }
+		// 跑引擎主循环（窗口已创建、内容已挂载；建窗失败时直接返回）
+		void run() {
+			if (!valid()) return;
+			Mk::mkui<WindowT>::run();
+		}
 
-		// 显示窗口（转发到内部窗口的 show）
+		// 显示窗口（转发到内部窗口的 show；建窗失败时无操作）
 		void show() {
-			m_Window.show();
+			if (valid()) m_Window.show();
 		}
 
 		// 隐藏窗口（转发到内部窗口的 hide）
@@ -90,11 +100,14 @@ namespace Mk {
 		// 子窗口挂载到本窗口：父关随关、子 X 隐藏（子窗口生命周期随父）
 		void mountChild(Mk::window& child) { m_Window.mountChild(child); }
 
-		// 切换窗口主题（转发到内部窗口的 setTheme）
+		// 切换窗口主题（转发到内部窗口的 setTheme；广播走本模板的引擎类型，不硬编码 Mk::window）
 		void setTheme(const Mk::wg2::Theme& theme) {
-			Mk::mkui<Mk::window>::Events().emit(Mk::ThemeChanged{theme});   // 框架统一广播
+			Mk::mkui<WindowT>::Events().emit(Mk::ThemeChanged{theme});   // 框架统一广播
 			m_Window.setTheme(theme);
 		}
+
+		// 垂直同步开关（转发；默认开）
+		void setVsync(bool on) { m_Window.setVsync(on); }
 
 		// —— 字号自适应（全量转发 window.h API：应用层无需 getWindow() 绕行）——
 		void setFontLoader(std::function<bool(float)> loader) { m_Window.setFontLoader(std::move(loader)); }
@@ -159,14 +172,25 @@ namespace Mk {
 			return h;
 		}
 
+		// WindowT 为派生类时：窗口基类构造只注册进 mkui<Mk::window>（兼容旧入口），
+		// 而本模板的 run()/state()/Events() 走 mkui<WindowT>，故再注册到该类型引擎；
+		// 默认 WindowT = Mk::window 时两者是同一引擎，用 if constexpr 跳过避免重复注册
+		void registerToTypedEngine() {
+			if constexpr (!std::is_same_v<WindowT, Mk::window>) {
+				if (valid()) m_Window.registerTo(Mk::mkui<WindowT>::RegistrationWindow());
+			}
+		}
+
 		// 框架默认窗口能力（应用可随后覆盖）
 		void applyDefaults() {
 			m_Window.setAutoScaleFont(true);
 			m_Window.addAuxFont(0.85f);   // 等宽代码字体（×0.85 随字号联动）
 			Mk::wg2::setMonoFontProvider([this] { return m_Window.auxFont(); });
-			Mk::mkui<WindowT>::Events().on<Mk::ThemeChanged>([this](const Mk::ThemeChanged& e) {
-				m_Window.setTheme(e.theme);
-			});
+			// 订阅句柄随 MainWindow 析构自动退订（避免引擎总线回调进已销毁对象）
+			m_EventSubs.push_back(Mk::mkui<WindowT>::Events().on<Mk::ThemeChanged>(
+				[this](const Mk::ThemeChanged& e) {
+					m_Window.setTheme(e.theme);
+				}));
 		}
 
 		void registerStateIfAny() {
@@ -179,6 +203,7 @@ namespace Mk {
 		WindowT m_Window;
 		std::shared_ptr<S> m_State;   // S=void 时为空，不参与状态注册
 		Mk::UiContext m_UiContext;    // 控件树上下文（setContent 时填充，随窗口存活）
+		std::vector<Mk::EventSubscription> m_EventSubs;   // 本窗口的订阅句柄（析构自动退订）
 	};
 
 	// ============ 框架主窗口（进程内一份，启动即由框架创建并配置）============
@@ -199,7 +224,7 @@ namespace Mk {
 	void runUi(Composite& ui) {
 		auto& main = mainWindow<WindowT>();
 		main.setContent(ui);
-		Mk::mkui<WindowT>::run();
+		main.run();   // 走 MainWindow::run：建窗失败时安全早退
 	}
 
 }
