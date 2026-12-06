@@ -24,6 +24,8 @@ dock.dockPanel(props, dock.leafOf(viewport), DockEdge::Right);
 		Mk::wg2::Size hint(const Mk::wg2::Size& avail) const {
 			return Mk::wg2::Size{avail.w > 0.0f ? avail.w : 720.0f, 420.0f};
 		}
+		Mk::wg2::ChromeSlot chromeSlot{};   // 内嵌状态槽（进树的节点必须有）
+
 		void draw(const Mk::wg2::Rect& r) {
 			const float w = std::min(r.w > 0.0f ? r.w : 720.0f, 900.0f);
 			const float h = std::min(r.h > 0.0f ? r.h : 420.0f, 420.0f);

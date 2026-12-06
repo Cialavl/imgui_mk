@@ -91,7 +91,7 @@ struct NavTree {
 		// 侧栏：比内容区略深一档的底色 + 内边距，形成清晰的层级
 		ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
-		const bool open = ImGui::BeginChild("wg2_navtree", ImVec2(r.w, r.h), ImGuiChildFlags_Border);
+		const bool open = ImGui::BeginChild("wg2_navtree", ImVec2(r.w, r.h), ImGuiChildFlags_Borders);
 		if (open) {
 			ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0f));
 			int leaf = 0;

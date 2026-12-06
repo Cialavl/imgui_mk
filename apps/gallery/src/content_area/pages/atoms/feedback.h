@@ -39,9 +39,12 @@ root.at<ui::Id("plot")>().name = "波形历史";
 // 曲线自己算：不依赖外部缓冲，也就不需要每帧填数据
 	root.at<ui::Id("plot")>().valuesFn = [this]() -> const std::vector<float>& {
 		static std::vector<float> buf(240);
-		const auto f = (win ? win->frameIndex() : 0ull);
+		// 动画内容必须显式续帧：事件驱动渲染下没有输入就不会出帧，波形会停住。
+		// 相位用真实时间（metrics::time()）而不是帧号：限帧/掉帧时波形速度依然稳定。
+		Mk::wg2::requestFrame();
+		const float t = Mk::wg2::metrics::time();
 		for (std::size_t i = 0; i < buf.size(); ++i)
-			buf[i] = 0.5f + 0.4f * std::sin(static_cast<float>(i + f) * 0.08f);
+			buf[i] = 0.5f + 0.4f * std::sin((static_cast<float>(i) + t * 40.0f) * 0.08f);
 		return buf;
 	};
 root.at<ui::Id("section")>().name = "分隔标题";

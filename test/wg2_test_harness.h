@@ -10,7 +10,6 @@ namespace wg2test {
 
 struct Harness {
 	Harness() {
-		Mk::wg2::clearChrome();   // 引擎状态按控件地址登记：每例从干净状态开始
 		Mk::wg2::clearTextures(); // 默认纹理按 ImGui 上下文登记
 		Mk::wg2::clearFonts();    // 等宽字体 provider
 		ImGui::CreateContext();
@@ -23,12 +22,14 @@ struct Harness {
 		cfg.SizePixels = 16.0f;
 		io.Fonts->AddFontDefault(&cfg);
 		io.Fonts->Build();
+		// ImGui 1.92：绘制命令引用 ImTextureData，必须由后端写入有效 TexID；
+		// 离线夹具没有后端，这里直接给一个伪 id（等价于"图集已上传"）。
+		io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
 		Mk::wg2::applyTheme(ImGui::GetCurrentContext(), Mk::wg2::Theme::dark());
 	}
 
 	~Harness() {
 		if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
-		Mk::wg2::clearChrome();   // 栈控件的地址会复用：退出时清掉登记
 	}
 
 	Harness(const Harness&) = delete;
@@ -113,6 +114,21 @@ struct RectProbe {
 	Mk::wg2::Size hint(const Mk::wg2::Size&) const { return Mk::wg2::Size{w, h}; }
 	Mk::wg2::Policy policy() const { return Mk::wg2::Policy{}; }
 	void draw(const Mk::wg2::Rect& r) { last = r; ++drawCount; }
+	Mk::wg2::ChromeSlot chromeSlot{};
+};
+
+// 绘制时刻钩子（测试专用夹具）：控件画到自己时执行 fn，用来模拟“在 draw 里改容器”的渲染期场景。
+// 库不在树里提供这类节点 —— 组合面只放控件，每帧逻辑走 window::onFrame()。
+template <Mk::wg2::FixedString Id>
+struct FnProbe {
+	static constexpr auto id = Id;
+
+	std::function<void()> fn;
+
+	Mk::wg2::Size hint(const Mk::wg2::Size&) const { return Mk::wg2::Size{0.0f, 0.0f}; }
+	Mk::wg2::Policy policy() const { return Mk::wg2::Policy{}; }
+	void draw(const Mk::wg2::Rect&) { if (fn) fn(); }
+	Mk::wg2::ChromeSlot chromeSlot{};
 };
 
 
@@ -136,6 +152,7 @@ struct CaptureProbe {
 	Mk::wg2::Size hint(const Mk::wg2::Size&) const { return Mk::wg2::Size{w, h}; }
 	Mk::wg2::Policy policy() const { return Mk::wg2::Policy{}; }
 	void draw(const Mk::wg2::Rect& r) { if (out) *out = r; }
+	Mk::wg2::ChromeSlot chromeSlot{};
 };
 
 // ============ 引擎层假窗口（不创建 GLFW/GL）============

@@ -1,5 +1,7 @@
 #pragma once
 #include "events.h"
+#include <chrono>
+#include <thread>
 #include <imgui_mk/windowRendereren.h>
 #include <functional>
 #include <memory>
@@ -26,6 +28,7 @@ namespace Mk {
 		static void run() {
 			auto& engine = RegistrationWindow();
 			[[maybe_unused]] RunScope running(engine);   // run() 期间新注册的窗口先进 m_Pending，每轮渲染后合并
+			double lastFrame = glfwGetTime();            // 帧率上限的节拍基准
 			while (!engine.m_Windows.empty()) {
 				// 轮询前兜底：若当前 ImGui 上下文为空（如调用方在循环外手动 close 过窗口），
 				// 切到任一存活窗口，避免下面 glfwPollEvents 派发消息时
@@ -55,6 +58,45 @@ namespace Mk {
 				}
 				// 本轮渲染结束后再合并循环内新建的窗口：避免遍历 m_Windows 期间 push_back 使迭代器失效
 				engine.flushPending();
+
+				// —— 帧率上限：渲染完再等，不增加输入延迟 ——
+				// vsync 在窗口化合成 / 混合显卡 / 驱动设置下可能不生效（实测 swap 立即返回），
+				// 此时不设上限的循环会空转到几千 fps、白烧一个核。上限默认取主显示器刷新率。
+				// 等待用 glfwWaitEventsTimeout：睡的同时继续收事件（事件队列不丢，输入延迟不变）。
+				const double interval = frameIntervalSeconds(engine);
+				if (interval > 0.0 && needsEventPoll(engine)) {
+					const double target = lastFrame + interval;
+					double now = glfwGetTime();
+					if (now < target) {
+						// 先等事件：睡的同时继续收事件，输入延迟不变
+						glfwWaitEventsTimeout(target - now);
+						now = glfwGetTime();
+						if (now < target) {
+							// 事件等待粒度是毫秒级且可能提前返回：剩余时间用 sleep 补齐，避免空转
+							std::this_thread::sleep_for(std::chrono::duration<double>(target - now));
+							now = glfwGetTime();
+						}
+					}
+					lastFrame = now;
+				}
+				else {
+					lastFrame = glfwGetTime();
+				}
+			}
+		}
+
+		// 目标帧间隔（秒）：取首个窗口的配置（<= 0 表示不限速）。
+		// 最小契约 Impl 没有该能力 → 0（测试里的假窗口保持原来的"每轮渲染"语义）
+		static double frameIntervalSeconds(const mkui& engine) {
+			if constexpr (requires(const ImplT& impl) { impl.frameLimitSeconds(); }) {
+				for (const auto& w : engine.m_Windows) {
+					const double s = w->frameLimitSeconds();
+					if (s > 0.0) return s;
+				}
+				return 0.0;
+			}
+			else {
+				return 0.0;
 			}
 		}
 		// 注册窗口：引擎与调用方共享窗口状态（shared_ptr），调用方无需 release，
@@ -104,11 +146,11 @@ namespace Mk {
 				for(auto& w : m_Windows) w->requestRescale(std::forward<A>(a)...);
 			}
 		}
-		// 首个存活窗口的实际烘焙字号（无窗口或最小契约 Impl 返回 0）
+		// 首个存活窗口的当前生效字号（无窗口或最小契约 Impl 返回 0）
 		float fontSize() const {
-			if constexpr (requires(ImplT& i) { i.m_Handle; i.m_LastBakedSize; }) {
+			if constexpr (requires(ImplT& i) { i.m_Handle; i.m_TargetFontSize; }) {
 				for(const auto& w : m_Windows) {
-					if(w->m_Handle) return w->m_LastBakedSize;
+					if(w->m_Handle) return w->m_TargetFontSize;
 				}
 			}
 			return 0.0f;
@@ -128,21 +170,30 @@ namespace Mk {
 			}
 		}
 
-		// 本轮是否需要用 glfwPollEvents 主动轮询：有待关闭窗口（需及时清理）或
-		// 有可见且未最小化的窗口（会产生新帧）时为 true；全部隐藏/最小化时改为等待事件。
-		// 假窗口类型（headless 测试：无 visible/minimized 契约，如 LoopWindow/MinimalWindow）
+		// 本轮是否需要用 glfwPollEvents 主动轮询：
+		//   有待关闭窗口（需及时清理）、或有「需要新帧」的可见窗口时为 true；
+		//   全部窗口空闲时改为带超时等待事件 —— 空闲窗口不构建、不提交、不 swap，
+		//   多窗口下不再每轮各抢一个 vblank（vsync 串行化是帧率被除以窗口数的根源）。
+		// 假窗口类型（headless 测试：无 visible/minimized/needsFrame 契约，如 LoopWindow/MinimalWindow）
 		// 编译期恒为 true，保持原「每轮 poll」语义
 		static bool needsEventPoll(const mkui& engine) {
 			if constexpr (requires(ImplT& impl) { impl.visible(); impl.minimized(); }) {
 				for (const auto& w : engine.m_Windows) {
 					if (w->shouldClose()) return true;
-					if (w->visible() && !w->minimized()) return true;
+					if (w->visible() && !w->minimized() && windowNeedsFrame(*w)) return true;
 				}
 				return false;
 			}
 			else {
 				return true;
 			}
+		}
+
+		// 窗口是否需要新帧：真实窗口按事件驱动（Impl::needsFrame）；
+		// 最小契约 Impl 没有该能力 → 恒 true（保持测试里「每轮都渲染」的语义）
+		static bool windowNeedsFrame(const ImplT& w) {
+			if constexpr (requires { w.needsFrame(); }) return w.needsFrame();
+			else return true;
 		}
 
 		// 合并 run() 期间新注册的窗口（在每轮窗口循环之后）

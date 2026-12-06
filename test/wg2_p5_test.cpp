@@ -22,12 +22,14 @@ struct StyleProbe {
 		textR = ImGui::GetStyleColorVec4(ImGuiCol_Text).x;
 		spacingY = ImGui::GetStyle().ItemSpacing.y;
 	}
+	ChromeSlot chromeSlot{};
 };
 
 // 组合控件：只声明 root（无协议函数）
 struct StyleComposite {
 	static constexpr auto id = Id("styleComp");
 	StyleProbe root;
+	ChromeSlot chromeSlot{};
 };
 
 } // namespace

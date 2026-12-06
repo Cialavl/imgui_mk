@@ -9,6 +9,7 @@ using namespace Mk::wg2;
 using wg2test::Harness;
 using wg2test::RectProbe;
 using wg2test::CaptureProbe;
+using wg2test::FnProbe;   // 绘制时刻钩子（原 wg2::Update 的测试替身）
 
 TEST(Wg2Comm, RuntimeListExposesTypedChildrenById) {
 	Harness h;
@@ -167,27 +168,13 @@ TEST(Wg2Comm, DynamicContainersAggregateHint) {
 	});
 }
 
-TEST(Wg2Comm, AnyWidgetDestructionRecyclesChrome) {
-	Harness h;
-	const auto baseline = chromeCount();
-	{
-		AnyWidget a = AnyWidget::own(std::make_unique<RectProbe<Id("cleanup")>>());
-		setStretch(a, 2.0f);
-		h.inFrame([&] { layout(a, Rect{0.0f, 0.0f, 80.0f, 40.0f}); });
-		// AnyWidget 内嵌状态槽（不落全局表）；测试探针未内嵌 → 只有内部控件一条
-		EXPECT_EQ(chromeCount(), baseline + 1);
-	}
-	EXPECT_EQ(chromeCount(), baseline);           // 析构后内部控件那条也回收
-}
-
 TEST(Wg2Comm, AnyWidgetMoveCarriesChrome) {
 	Harness h;
 	AnyWidget a = AnyWidget::own(std::make_unique<RectProbe<Id("move")>>());
 	setVisible(a, false);
 
 	AnyWidget b = std::move(a);
-	EXPECT_FALSE(widgetChrome(b).visible);        // 状态随对象迁移（内嵌槽，无需 moveChrome）
-	EXPECT_EQ(chromeCount(), std::size_t{0});     // 内嵌状态不占全局登记表
+	EXPECT_FALSE(widgetChrome(b).visible);        // 状态随对象迁移（内嵌槽随对象 move）
 }
 
 // 方案 A 的核心收益：状态随控件对象生命周期；地址复用不会继承上一个对象的状态
@@ -225,7 +212,7 @@ TEST(Wg2Comm, RuntimeListRemoveInsideDrawIsDeferred) {
 
 	int draws = 0;
 	for (int i = 0; i < 3; ++i) {
-		auto w = std::make_unique<Update<Id("row")>>();
+		auto w = std::make_unique<FnProbe<Id("row")>>();
 		w->fn = [&list, &draws, i] {
 			++draws;
 			if (i == 0) list.removeAt(0);   // 第 0 项在绘制自己时删除自己
@@ -250,7 +237,7 @@ TEST(Wg2Comm, RuntimeListClearInsideDrawIsDeferred) {
 	list.marginX = 0.0f;
 	list.marginY = 0.0f;
 
-	auto w0 = std::make_unique<Update<Id("clear")>>();
+	auto w0 = std::make_unique<FnProbe<Id("clear")>>();
 	w0->fn = [&list] { list.clear(); };
 	list.add(AnyWidget::own(std::move(w0)));
 	auto w1 = std::make_unique<RectProbe<Id("item")>>();
@@ -270,7 +257,7 @@ TEST(Wg2Comm, RuntimeTabsRemoveInsideDrawIsDeferred) {
 	RuntimeTabs<Id("tabs")> tabs;
 	tabs.idname = "dyn-tabs-uaf";
 
-	auto w0 = std::make_unique<Update<Id("close")>>();
+	auto w0 = std::make_unique<FnProbe<Id("close")>>();
 	w0->fn = [&tabs] { tabs.removeAt(0); };   // 当前页签内容里关闭自己
 	AnyWidget a = AnyWidget::own(std::move(w0));
 	a.idname = "t0";
@@ -291,7 +278,7 @@ TEST(Wg2Comm, RuntimeGridRemoveInsideDrawIsDeferred) {
 	grid.marginX = 0.0f;
 	grid.marginY = 0.0f;
 
-	auto w0 = std::make_unique<Update<Id("row")>>();
+	auto w0 = std::make_unique<FnProbe<Id("row")>>();
 	w0->fn = [&grid] { grid.removeAt(0); };
 	grid.add(AnyWidget::own(std::move(w0)));
 	grid.add(AnyWidget::own(std::make_unique<RectProbe<Id("p2")>>()));

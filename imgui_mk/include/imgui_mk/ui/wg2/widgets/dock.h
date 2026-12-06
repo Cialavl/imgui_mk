@@ -204,6 +204,8 @@ public:
 	}
 
 	// —— 绘制 ——
+	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+
 	Size hint(const Size& avail) const {
 		return Size{avail.w > 0.0f ? avail.w : 720.0f, avail.h > 0.0f ? avail.h : 480.0f};
 	}

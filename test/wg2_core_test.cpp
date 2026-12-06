@@ -54,12 +54,13 @@ TEST(Wg2Core, PolicyKindsGateGrowShrinkAndExpand) {
 
 namespace {
 
-// 不带 state 成员的控件：状态由引擎按控件地址登记（widgetChrome）
+// 业务上无状态的控件：引擎状态仍由内嵌槽承载（widgetChrome 直取，无全局表）
 struct StatelessProbe {
 	static constexpr auto id = Id("stateless");
 	Size hint(const Size&) const { return Size{10.0f, 10.0f}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) {}
+	ChromeSlot chromeSlot{};
 };
 
 } // namespace
@@ -79,7 +80,7 @@ TEST(Wg2Core, StatelessWidgetGetsEngineChrome) {
 	EXPECT_FLOAT_EQ(sizeOf(probe).fixedW, 40.0f);
 	EXPECT_FLOAT_EQ(sizeOf(probe).fixedH, 24.0f);
 
-	StatelessProbe other;   // 按控件地址登记：实例之间互不影响
+	StatelessProbe other;   // 状态在各自对象里：实例之间互不影响
 	EXPECT_TRUE(widgetChrome(other).visible);
 	EXPECT_FLOAT_EQ(widgetChrome(other).stretch, 0.0f);
 }
@@ -240,4 +241,341 @@ TEST(Wg2Core, MonoFontProviderIsScopedAndClearable) {
 	clearMonoFontProvider(ImGui::GetCurrentContext());
 	EXPECT_NE(monoFont(), base);   // 回退默认界面字体（测试夹具未设 FontDefault → 空）
 	clearFonts();
+}
+
+// ============ 续帧请求（事件驱动渲染的动画续帧机制）============
+
+// 计数语义：累计后一次性取走并清零，避免同一请求被重复消费
+TEST(Wg2Core, FrameRequestIsCountedAndConsumedOnce) {
+	consumeFrameRequests();                       // 清掉其它用例可能遗留的计数
+	EXPECT_EQ(consumeFrameRequests(), 0);
+
+	requestFrame();
+	requestFrame();
+	EXPECT_EQ(consumeFrameRequests(), 2);         // 累计后一次性取走
+	EXPECT_EQ(consumeFrameRequests(), 0);         // 已清零：不会重复续帧
+}
+
+// ============ 几何缓存（方案 B）============
+
+// 静态文本控件第二帧起回放几何；回放时仍提交 item，所以 hover 与正常绘制一致
+TEST(Wg2Core, GeometryCacheReplaysStaticTextAndKeepsHover) {
+	Harness h;
+	Label<Id("cachedLabel")> label;
+	label.text = "缓存标签";
+	const Rect r{0.0f, 0.0f, 200.0f, 30.0f};
+
+	Mk::wg2::detail::cacheHits() = 0;
+	Mk::wg2::detail::cacheMisses() = 0;
+
+	h.inFrame([&] { layout(label, r); });            // 第 1 帧：录制
+	EXPECT_EQ(Mk::wg2::detail::cacheMisses(), 1u);
+	EXPECT_EQ(Mk::wg2::detail::cacheHits(), 0u);
+
+	h.inFrame([&] { layout(label, r); });            // 第 2 帧：回放
+	EXPECT_EQ(Mk::wg2::detail::cacheHits(), 1u);
+	EXPECT_EQ(Mk::wg2::detail::cacheMisses(), 1u);
+
+	// 回放帧也要有正确的 item 状态（否则 hover / 工具提示 / 点击全失效）
+	h.mouseTo(20.0f, 10.0f);
+	h.inFrame([&] { layout(label, r); });
+	EXPECT_TRUE(itemStateOf(label).hovered);
+	EXPECT_EQ(Mk::wg2::detail::cacheHits(), 2u);
+
+	// 文案变化：签名变了，必须重录
+	label.text = "改过的标签";
+	h.inFrame([&] { layout(label, r); });
+	EXPECT_EQ(Mk::wg2::detail::cacheMisses(), 2u);
+
+	// 尺寸变化：文本可能重排，必须重录
+	h.inFrame([&] { layout(label, Rect{0.0f, 0.0f, 120.0f, 30.0f}); });
+	EXPECT_EQ(Mk::wg2::detail::cacheMisses(), 3u);
+}
+
+// 回放必须与正常绘制逐顶点一致（几何完全等价，才谈得上"无视觉回归"）
+TEST(Wg2Core, GeometryCacheReplayProducesIdenticalVertices) {
+	Harness h;
+	Label<Id("vtxLabel")> label;
+	label.text = "顶点一致";
+	const Rect r{10.0f, 20.0f, 200.0f, 30.0f};
+
+	std::vector<ImDrawVert> recorded;
+	std::vector<ImDrawVert> replayed;
+	std::vector<ImDrawIdx> recordedIdx;
+	std::vector<ImDrawIdx> replayedIdx;
+	h.inFrame([&] {   // 第 1 帧：正常绘制并录制
+		layout(label, r);
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		recorded.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
+		recordedIdx.assign(dl->IdxBuffer.Data, dl->IdxBuffer.Data + dl->IdxBuffer.Size);
+	});
+	h.inFrame([&] {   // 第 2 帧：回放
+		layout(label, r);
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+		replayed.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
+		replayedIdx.assign(dl->IdxBuffer.Data, dl->IdxBuffer.Data + dl->IdxBuffer.Size);
+	});
+	ASSERT_EQ(recorded.size(), replayed.size());
+	ASSERT_FALSE(recorded.empty());
+	for (std::size_t i = 0; i < recorded.size(); ++i) {
+		EXPECT_FLOAT_EQ(recorded[i].pos.x, replayed[i].pos.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(recorded[i].pos.y, replayed[i].pos.y) << "vertex " << i;
+		EXPECT_FLOAT_EQ(recorded[i].uv.x, replayed[i].uv.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(recorded[i].uv.y, replayed[i].uv.y) << "vertex " << i;
+		EXPECT_EQ(recorded[i].col, replayed[i].col) << "vertex " << i;
+	}
+	// 索引缓冲同样必须一致：索引错位不会让顶点比对失败，但画面上字会缺/错
+	ASSERT_EQ(recordedIdx.size(), replayedIdx.size());
+	for (std::size_t i = 0; i < recordedIdx.size(); ++i) {
+		EXPECT_EQ(recordedIdx[i], replayedIdx[i]) << "index " << i;
+	}
+}
+
+// 回放后必须保持 ImGui 的 _VtxCurrentIdx == VtxBuffer.Size 不变量：
+// 破坏它不会让"本控件"顶点出错，但会让同一 draw list 里后续所有控件全部画错。
+TEST(Wg2Core, GeometryCacheKeepsDrawListInvariant) {
+	Harness h;
+	using Root = VBox<Id("invRoot"), Label<Id("invA")>, Label<Id("invB")>, Label<Id("invC")>>;
+	Root root;
+	root.at<Id("invA")>().text = "第一行";
+	root.at<Id("invB")>().text = "第二行";
+	root.at<Id("invC")>().text = "第三行";
+	const Rect r{10.0f, 10.0f, 300.0f, 120.0f};
+	Mk::wg2::detail::cacheHits() = 0;
+
+	for (int i = 0; i < 3; ++i) {   // 第 2/3 帧走回放路径
+		h.inFrame([&] {
+			layout(root, r);
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+			EXPECT_EQ(dl->_VtxCurrentIdx, static_cast<unsigned int>(dl->VtxBuffer.Size))
+				<< "frame " << i;
+			EXPECT_EQ(dl->_IdxWritePtr, dl->IdxBuffer.Data + dl->IdxBuffer.Size)
+				<< "frame " << i;
+		});
+	}
+	EXPECT_EQ(Mk::wg2::detail::cacheHits(), 6u);   // 后两帧各 3 个控件回放
+}
+
+// 运行时增删后，缓存回放帧必须与「强制重新录制帧」逐顶点一致。
+// 做法：连续两帧（缓存已热）后调用 bumpCacheGeneration() 让下一帧全部重绘，
+// 比较两帧的顶点缓冲——不一致说明回放的位置/几何算错了。
+TEST(Wg2Core, GeometryCacheReplayMatchesFreshRedrawAfterRuntimeAdd) {
+	Harness h;
+	RuntimeGrid<Id("rtGrid")> grid;
+	grid.cols = 2;
+	grid.spacing = 6.0f;
+	const Rect r{0.0f, 0.0f, 420.0f, 240.0f};
+
+	auto addTile = [&](int i) {
+		auto label = std::make_unique<Label<Id("rtTile")>>("卡片 " + std::to_string(i));
+		AnyWidget any = AnyWidget::own(std::move(label));
+		any.idname = "tile" + std::to_string(i);
+		grid.add(std::move(any));
+	};
+	auto frame = [&] {
+		std::vector<ImDrawVert> out;
+		h.inFrame([&] {
+			layout(grid, r);
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+			out.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
+			EXPECT_EQ(dl->_VtxCurrentIdx, static_cast<unsigned int>(dl->VtxBuffer.Size));
+		});
+		return out;
+	};
+
+	addTile(1);
+	frame();
+	addTile(2);
+	frame();
+	addTile(3);
+	frame();
+	addTile(4);
+	const std::vector<ImDrawVert> replayed = frame();   // 第 4 帧：全部命中缓存
+
+	Mk::wg2::detail::bumpCacheGeneration();              // 让下一帧全部重新录制
+	const std::vector<ImDrawVert> fresh = frame();
+
+	ASSERT_EQ(replayed.size(), fresh.size());
+	for (std::size_t i = 0; i < replayed.size(); ++i) {
+		EXPECT_FLOAT_EQ(replayed[i].pos.x, fresh[i].pos.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(replayed[i].pos.y, fresh[i].pos.y) << "vertex " << i;
+		EXPECT_EQ(replayed[i].col, fresh[i].col) << "vertex " << i;
+	}
+}
+
+// 复现 gallery「布局·复杂动态」页的上下文：SubWindow（BeginChild+滚动）包住动态容器。
+// 回放帧与强制重录帧的顶点必须一致——这是那页显示错乱的直接判据。
+TEST(Wg2Core, GeometryCacheMatchesFreshRedrawInsideSubWindow) {
+	Harness h;
+	using Zone = SubWindow<Id("zone"), RuntimeGrid<Id("g")>>;
+	Zone zone;
+	zone.height = 160.0f;
+	zone.border = true;
+	zone.child<0>().cols = 2;
+	zone.child<0>().spacing = 6.0f;
+	const Rect r{0.0f, 0.0f, 420.0f, 220.0f};
+
+	auto addTile = [&](int i) {
+		auto label = std::make_unique<Label<Id("tile")>>("卡片 " + std::to_string(i));
+		AnyWidget any = AnyWidget::own(std::move(label));
+		any.idname = "tile" + std::to_string(i);
+		zone.child<0>().add(std::move(any));
+	};
+	auto frame = [&] {
+		std::vector<ImDrawVert> out;
+		h.inFrame([&] {
+			layout(zone, r);
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+			out.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
+		});
+		return out;
+	};
+
+	for (int i = 1; i <= 8; ++i) { addTile(i); frame(); }
+	const std::vector<ImDrawVert> replayed = frame();   // 全部命中
+
+	Mk::wg2::detail::bumpCacheGeneration();
+	const std::vector<ImDrawVert> fresh = frame();
+
+	ASSERT_EQ(replayed.size(), fresh.size());
+	for (std::size_t i = 0; i < replayed.size(); ++i) {
+		EXPECT_FLOAT_EQ(replayed[i].pos.x, fresh[i].pos.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(replayed[i].pos.y, fresh[i].pos.y) << "vertex " << i;
+	}
+}
+
+// 最贴近 gallery 的复现：按钮点击在**帧内** add（走 RuntimeGrid 的 pending 延迟路径），
+// 然后比较「缓存回放帧」与「强制重录帧」的顶点。
+TEST(Wg2Core, GeometryCacheMatchesFreshRedrawWithClickAddedTiles) {
+	Harness h;
+	using Bar  = HBox<Id("bar"), Button<Id("addTile")>>;
+	using Grid = SubWindow<Id("zone"), RuntimeGrid<Id("g")>>;
+	using Row  = HBox<Id("row"), Grid>;
+	using Root = VBox<Id("root"), Label<Id("intro")>, Bar, Row>;
+	Root root;
+	root.at<Id("intro")>().text = "点击加卡片";
+	int tiles = 0;
+	root.at<Id("bar"), Id("addTile")>().label = "网格 +1";
+	root.at<Id("bar"), Id("addTile")>().onClick = [&] {
+		auto label = std::make_unique<Label<Id("tile")>>("卡片 " + std::to_string(++tiles));
+		AnyWidget any = AnyWidget::own(std::move(label));
+		any.idname = "tile" + std::to_string(tiles);
+		root.at<Id("row"), Id("zone")>().child<0>().add(std::move(any));
+	};
+	root.at<Id("row"), Id("zone")>().height = 160.0f;
+	root.at<Id("row"), Id("zone")>().child<0>().cols = 2;
+	const Rect r{0.0f, 0.0f, 520.0f, 400.0f};
+	auto body = [&] { layout(root, r); };
+
+	auto frame = [&] {
+		std::vector<ImDrawVert> out;
+		h.inFrame([&] {
+			body();
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+			out.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
+		});
+		return out;
+	};
+
+	h.inFrame(body);
+	for (int k = 0; k < 6; ++k) {
+		// 按钮位置由布局决定：直接按第一帧记录的位置点
+		const ItemState st = itemStateOf(root.at<Id("bar"), Id("addTile")>());
+		h.click(st.rect.x + st.rect.w * 0.5f, st.rect.y + st.rect.h * 0.5f, body);
+		frame();
+	}
+	const std::vector<ImDrawVert> replayed = frame();
+	Mk::wg2::detail::bumpCacheGeneration();
+	const std::vector<ImDrawVert> fresh = frame();
+
+	ASSERT_EQ(replayed.size(), fresh.size());
+	for (std::size_t i = 0; i < replayed.size(); ++i) {
+		EXPECT_FLOAT_EQ(replayed[i].pos.x, fresh[i].pos.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(replayed[i].pos.y, fresh[i].pos.y) << "vertex " << i;
+	}
+}
+
+// 回放必须维护子窗口的内容尺寸：否则滚动范围缩水，滚下去会被 ImGui 夹回顶部。
+TEST(Wg2Core, GeometryCacheKeepsChildScrollRange) {
+	Harness h;
+	std::vector<std::unique_ptr<Label<Id("row")>>> rows;
+	for (int i = 0; i < 20; ++i) {
+		rows.push_back(std::make_unique<Label<Id("row")>>("行 " + std::to_string(i)));
+	}
+	// GetScrollMaxY() 反映的是「上一帧 EndChild 时算出的内容尺寸」，
+	// 所以每帧先读上一帧结果，再绘制本帧。
+	auto frame = [&](float& scrollMax, float* setScroll = nullptr) {
+		h.inFrame([&] {
+			ImGui::BeginChild("cache-scroll", ImVec2(200.0f, 100.0f), ImGuiChildFlags_Borders);
+			scrollMax = ImGui::GetScrollMaxY();
+			if (setScroll) ImGui::SetScrollY(*setScroll);
+			for (int i = 0; i < 20; ++i) {
+				drawWidget(*rows[static_cast<std::size_t>(i)], Rect{0.0f, static_cast<float>(i) * 18.0f, 180.0f, 16.0f});
+			}
+			ImGui::EndChild();
+		});
+	};
+
+	float ignored = 0.0f;
+	frame(ignored);            // 建内容
+	float recorded = 0.0f;
+	frame(recorded);           // 读「录制帧」撑出的滚动范围
+	float replayed = 0.0f;
+	frame(replayed);           // 读「回放帧」撑出的滚动范围
+	// 内容底边 = 最后一行顶 + 行高；滚动范围必须覆盖到它。
+	// 少了 ItemSize 时，缓存控件不撑内容尺寸，RuntimeGrid 末尾的 SetCursorPos(saved)
+	// 还会把光标复位到顶部 → max 直接塌成 0（表现为「滚下去弹回顶部」）。
+	const float contentBottom = 19.0f * 18.0f + 16.0f;
+	EXPECT_GE(recorded, contentBottom - 100.0f);
+	EXPECT_FLOAT_EQ(replayed, recorded);
+
+	// 滚到中间，再走一帧回放：滚动位置不能被夹回顶部
+	frame(ignored, new float(60.0f));
+	float scrollY = -1.0f;
+	h.inFrame([&] {
+		ImGui::BeginChild("cache-scroll", ImVec2(200.0f, 100.0f), ImGuiChildFlags_Borders);
+		scrollY = ImGui::GetScrollY();
+		for (int i = 0; i < 20; ++i) {
+			drawWidget(*rows[static_cast<std::size_t>(i)], Rect{0.0f, static_cast<float>(i) * 18.0f, 180.0f, 16.0f});
+		}
+		ImGui::EndChild();
+	});
+	EXPECT_GT(scrollY, 0.0f);
+}
+
+// 动态文本（textFn）不参与缓存：内容每帧都可能变，缓存只会白算
+TEST(Wg2Core, GeometryCacheSkipsDynamicText) {
+	Harness h;
+	Label<Id("dynLabel")> label;
+	label.textFn = [] { return std::string("动态"); };
+	const Rect r{0.0f, 0.0f, 200.0f, 30.0f};
+
+	Mk::wg2::detail::cacheHits() = 0;
+	Mk::wg2::detail::cacheMisses() = 0;
+	h.inFrame([&] { layout(label, r); });
+	h.inFrame([&] { layout(label, r); });
+	EXPECT_EQ(Mk::wg2::detail::cacheHits(), 0u);
+	EXPECT_EQ(Mk::wg2::detail::cacheMisses(), 0u);   // 没有签名 → 走普通绘制路径，不计数
+}
+
+// Spinner 是持续动画：每帧绘制都必须请求续帧，否则事件驱动下会停在半圈
+TEST(Wg2Core, SpinnerRequestsContinuationFrame) {
+	Harness h;
+	Spinner<Id("spin")> spinner;
+	consumeFrameRequests();
+	h.inFrame([&] { layout(spinner, Rect{0.0f, 0.0f, 40.0f, 40.0f}); });
+	EXPECT_GT(consumeFrameRequests(), 0);
+}
+
+// Toast 在存活期间需要持续出帧（过期/淡出），清空后不再请求
+TEST(Wg2Core, ToastRequestsFramesOnlyWhileAlive) {
+	Harness h;
+	ToastHost toasts;
+	consumeFrameRequests();
+	h.inFrame([&] { layout(toasts, Rect{0.0f, 0.0f, 400.0f, 300.0f}); });
+	EXPECT_EQ(consumeFrameRequests(), 0);         // 没有 Toast：不请求
+
+	toasts.toast("hello", 3.0f);
+	h.inFrame([&] { layout(toasts, Rect{0.0f, 0.0f, 400.0f, 300.0f}); });
+	EXPECT_GT(consumeFrameRequests(), 0);         // 有 Toast：请求续帧
 }

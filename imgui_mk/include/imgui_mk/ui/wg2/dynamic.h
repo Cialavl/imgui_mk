@@ -71,13 +71,7 @@ public:
 		a.drawFn_ = [](void* p, const Rect& r) {
 			drawWidget(*static_cast<W*>(p), r);
 		};
-		a.destroyFn_ = [](void* p) {
-			// 内层控件若未内嵌状态槽（旧式第三方控件），析构前回收其全局登记项
-			if constexpr (!detail::HasChromeSlot<W>) {
-				detail::eraseChrome(p, &typeid(W));
-			}
-			delete static_cast<W*>(p);
-		};
+		a.destroyFn_ = [](void* p) { delete static_cast<W*>(p); };   // 状态随对象析构
 		return a;
 	}
 

@@ -77,7 +77,7 @@ struct LineChart {
 			// 一条折线一次提交（旧实现每两点一次 AddLine）；大点集按像素列降采样，只保留每列 min/max 峰值
 			buildPolyline(s, a, b, lo, hi);
 			if (lineVertices.size() >= 2) {
-				dl->AddPolyline(lineVertices.data(), static_cast<int>(lineVertices.size()), col, 0, 1.5f);
+				dl->AddPolyline(lineVertices.data(), static_cast<int>(lineVertices.size()), col, 1.5f);   // 1.92：AddPolyline 参数序改为 (col, thickness, flags)
 			}
 		}
 

@@ -87,6 +87,7 @@ struct ToastHost {
 	void draw(const Rect& r) {
 		advance(ImGui::GetIO().DeltaTime);
 		if (items.empty()) return;
+		requestFrame();   // 过期/淡出期间持续出帧（事件驱动下不会自动重绘）
 		ImDrawList* dl = ImGui::GetWindowDrawList();
 		// 布局 Rect 是窗口局部坐标；DrawList 用屏幕坐标，先取 Rect 原点的屏幕位置
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -123,6 +124,7 @@ struct Spinner {
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
+		requestFrame();   // 旋转动画：需要持续出帧
 		ImDrawList* dl = ImGui::GetWindowDrawList();
 		// 布局 Rect 是窗口局部坐标；DrawList 用屏幕坐标
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -136,7 +138,7 @@ struct Spinner {
 			const float a = a0 + static_cast<float>(i) / kSeg * 3.6f;
 			dl->PathLineTo(ImVec2(c.x + std::cos(a) * radius, c.y + std::sin(a) * radius));
 		}
-		dl->PathStroke(col, 0, thickness);
+		dl->PathStroke(col, thickness);   // 1.92：PathStroke 改为 (col, thickness, flags)
 	}
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };

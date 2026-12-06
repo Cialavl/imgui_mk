@@ -16,9 +16,12 @@ sub.height = 80.0f;)";
 
 inline constexpr std::string_view kTabBar = R"(Mk::wg2::TabBar<Id("tabs"),
     Mk::wg2::Tab<Id("p1"), Label<Id("t1")>>,
-    Mk::wg2::Tab<Id("p2"), Label<Id("t2")>>
+    Mk::wg2::Tab<Id("p2"), Label<Id("t2")>>,
+    Mk::wg2::TabItemButton<Id("add")>   // 只占页签条的按钮，不占内容区
 > tabs;
-tabs.at<Id("p1")>().title = "页一";)";
+tabs.at<Id("p1")>().title = "页一";      // 页签名
+tabs.at<Id("add")>().title = "+";   // flags & ImGuiTabItemFlags_Trailing 可贴条右端
+tabs.select(1);                          // 切页：非当前页由 setVisible 关掉（不参与布局/命中）)";
 
 inline constexpr std::string_view kTable = R"(Mk::wg2::TextTable<Id("tt")> tt;   // 数据驱动
 tt.headers = kHeaders; tt.headerCount = 3; tt.rows = &rows;

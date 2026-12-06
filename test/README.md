@@ -25,6 +25,7 @@
 | `wg2_components_decorator_test.cpp` | 1 |  |
 | `wg2_components_menu_popup_test.cpp` | 2 |  |
 | `wg2_components_table_test.cpp` | 2 |  |
+| `wg2_popup_tab_test.cpp` | 10 | 弹窗/页签：模态关闭指针、按钮页签条（点击切页、当前页可见性、关闭通知、同名页签隔离、前导/尾巴按钮、关闭钮、覆盖项一致性）、运行时页签 |
 | `wg2_components_text_ellipsis_test.cpp` | 2 |  |
 
 ## 第二层：布局组合
@@ -34,7 +35,7 @@
 | `wg2_layout_vbox_test.cpp` | 5 |  |
 | `wg2_layout_hbox_test.cpp` | 3 |  |
 | `wg2_layout_grid_wrap_test.cpp` | 4 |  |
-| `wg2_layout_nested_test.cpp` | 5 |  |
+| `wg2_layout_nested_test.cpp` | 9 | 嵌套容器（SubWindow 内边距、TabBar 页签条行高/内容行位置/填满型内容高度、Collapsing/Tree 缩进、Offset/Indent）；含 TabBar 放在侧边导航旁窄列的坐标回归 |
 
 ## 第三层：消息循环
 
@@ -88,4 +89,4 @@ llvm-profdata merge -sparse cov\*.profraw -o cov\wg2.profdata
 llvm-cov report out\build\cov\test\unit_tests.exe -instr-profile=cov\wg2.profdata -sources imgui_mk\include\imgui_mk\ui\wg2
 ```
 
-**已知不可离线覆盖**（需真实 GL/窗口/用户交互）：`texture.h`、`window.h` 的真实窗口与 DPI 重烘焙、`FileDialog` 打开后的交互、`mkui::run()` 的真实窗口循环（用假窗口类型覆盖了调度逻辑）。
+**已知不可离线覆盖**（需真实 GL/窗口/用户交互）：`texture.h`、`window.h` 的真实窗口与 DPI 字号自适应、`FileDialog` 打开后的交互、`mkui::run()` 的真实窗口循环（用假窗口类型覆盖了调度逻辑）。

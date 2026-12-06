@@ -32,7 +32,17 @@ static LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
 } // namespace
 
 int main() {
-	// 字形子集：常用汉字 + gallery 实际用字（换字号重建快、又不会缺字）
+	// 构建标识：排查「跑的是不是旧 exe」时看这一行（Debug/Release、编译时间）
+	std::printf("[gallery] build %s %s (%s)\n", __DATE__, __TIME__,
+#ifdef NDEBUG
+		"Release"
+#else
+		"Debug"
+#endif
+	);
+	std::fflush(stdout);
+
+	// 字形范围：常用汉字 + gallery 实际用字（1.92 按需加载，这里只做预载提示）
 	Mk::wg2::setExtraGlyphs(gallery::kUiGlyphs);
 
 	// 全局主题必须在窗口创建前设置（框架默认主题，进程级）

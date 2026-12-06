@@ -57,6 +57,7 @@ struct TextWrapped {
 		ImGui::TextUnformatted(text.c_str());
 		ImGui::PopTextWrapPos();
 	}
+	std::uint64_t cacheSignature() const { return detail::hashText(text); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
@@ -76,6 +77,7 @@ struct BulletText {
 	void draw(const Rect&) {
 		ImGui::BulletText("%s", text.c_str());
 	}
+	std::uint64_t cacheSignature() const { return detail::hashText(text); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
@@ -108,6 +110,10 @@ struct LabelText {
 		ImGui::TextUnformatted(value.c_str());
 		ImGui::SameLine(0.0f, 8.0f);
 		ImGui::TextDisabled("%s", name.c_str());
+	}
+	std::uint64_t cacheSignature() const {
+		if (valueFn) return 0;   // 动态值：缓存必然 miss
+		return detail::hashText(name) * 31ull ^ detail::hashText(value);
 	}
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
@@ -153,6 +159,7 @@ struct SeparatorText {
 	void draw(const Rect&) {
 		ImGui::SeparatorText(name.c_str());
 	}
+	std::uint64_t cacheSignature() const { return detail::hashText(name); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
@@ -211,7 +218,7 @@ struct Image {
 		else dl->AddImage(t, a, b, uv0, uv1, col);
 		if (border > 0.0f) {
 			dl->AddRect(a, b, borderColor ? borderColor : ImGui::GetColorU32(ImGuiCol_Border),
-				rounding, 0, border);
+				rounding, border);   // 1.92：AddRect 参数序改为 (rounding, thickness, flags)
 		}
 	}
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）

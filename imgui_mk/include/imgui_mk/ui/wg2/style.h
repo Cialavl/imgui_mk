@@ -1,5 +1,6 @@
 #pragma once
 #include <imgui_mk/windowRendereren.h>
+#include <imgui_mk/ui/wg2/core.h>   // detail::bumpCacheGeneration（换肤使几何缓存失效）
 #include <utility>
 
 // Mk::wg2 主题模块：Theme 纯值类型（颜色 + 几何），预设与链式派生。
@@ -10,7 +11,7 @@
 //
 // 几何中的 itemSpacing 即全局控件间距：VBox/HBox 的 spacing < 0（默认）
 // 本就回落到 ImGui style，因此主题一改、所有容器间距跟随，无需逐处配置。
-// 几何随 fontSize 等比联动（见 Theme 字段与 applyTheme）；字体位图本身在窗口创建时按 fontSize 烘焙，setTheme 运行时切换不重建图集。
+// 几何随 fontSize 等比联动（见 Theme 字段与 applyTheme）；ImGui 1.92 动态图集按请求字号即时栅格化，换肤/换字号都不重建图集。
 
 namespace Mk::wg2 {
 
@@ -35,6 +36,7 @@ namespace Mk::wg2 {
 		ImVec4 accent{0.298f, 0.561f, 0.980f, 1.00f};      // 主色：滑块柄/进度/选中强调
 		ImVec4 accentHover{0.380f, 0.643f, 1.00f, 1.00f};
 		ImVec4 accentActive{0.243f, 0.478f, 0.902f, 1.00f};
+		ImVec4 textLink{0.298f, 0.561f, 0.980f, 1.00f};     // 文本链接色（TextLink 控件）
 		ImVec4 border{0.235f, 0.255f, 0.294f, 0.65f};
 
 		// —— 几何 ——
@@ -116,6 +118,8 @@ namespace Mk::wg2 {
 	// ============ 应用：写入当前 ImGui 上下文 ============
 
 	inline void applyTheme(ImGuiContext* ctx, const Theme& t) {
+		// 换肤会让所有已录制的几何作废（颜色烘焙在顶点里）
+		detail::bumpCacheGeneration();
 		ImGuiContext* prev = ImGui::GetCurrentContext();   // 保存调用方上下文：跨窗口调用（其他窗口帧内）不污染
 		ImGui::SetCurrentContext(ctx);
 		ImGuiStyle& s = ImGui::GetStyle();
@@ -193,6 +197,7 @@ namespace Mk::wg2 {
 		c[ImGuiCol_TableBorderStrong] = t.border;
 		c[ImGuiCol_TableBorderLight] = ImVec4(t.border.x, t.border.y, t.border.z, t.border.w * 0.5f);
 		c[ImGuiCol_TextSelectedBg] = ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.35f);
+		c[ImGuiCol_TextLink] = t.textLink;
 		c[ImGuiCol_DragDropTarget] = t.accent;
 		c[ImGuiCol_NavCursor] = t.accent;
 		c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.10f, 0.10f, 0.12f, 0.55f);
@@ -219,6 +224,7 @@ namespace Mk::wg2 {
 			ImGui::PushStyleColor(ImGuiCol_FrameBg, t.frameBg);
 			ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, t.frameBgHover);
 			ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t.frameBgActive);
+			ImGui::PushStyleColor(ImGuiCol_TextLink, t.textLink);
 			ImGui::PushStyleColor(ImGuiCol_TextSelectedBg,
 				ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.35f));
 			ImGui::PushStyleColor(ImGuiCol_Button, t.button);

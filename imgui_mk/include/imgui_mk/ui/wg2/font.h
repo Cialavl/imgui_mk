@@ -64,8 +64,9 @@ inline std::vector<ImWchar>& extraGlyphPairs() {
 }
 } // namespace detail
 
-// 应用登记用字：把界面实际用到的码点（成对 [first,last]，0 结尾）加进图集。
-// 在窗口创建 / 换字号前调用一次即可；字形 = 常用汉字 + 这里登记的字符。
+// 应用登记用字：把界面实际用到的码点（成对 [first,last]，0 结尾）记为预载范围。
+// 在窗口创建前调用一次即可。ImGui 1.92 起字形按需加载（任意字符都能显示），
+// 这里登记的范围只作为 legacy 预载提示保留，不再决定"能不能显示"。
 inline void setExtraGlyphs(const ImWchar* ranges) {
 	auto& v = detail::extraGlyphPairs();
 	v.clear();
@@ -76,7 +77,8 @@ inline void setExtraGlyphs(const ImWchar* ranges) {
 	}
 }
 
-// 字体图集字形范围：默认「常用汉字 + 应用用字」；MKUI_FONT_FULL_CJK=1 用全量 CJK（重建慢）
+// 字体图集字形范围：默认「常用汉字 + 应用用字」；MKUI_FONT_FULL_CJK=1 用全量 CJK。
+// 1.92 动态图集不依赖它（按需栅格化），保留给 AddFont 的 legacy 预载参数。
 inline const ImWchar* fontGlyphRanges() {
 	static const bool full = [] {
 		const char* v = std::getenv("MKUI_FONT_FULL_CJK");
