@@ -83,7 +83,7 @@ struct VirtualList {
 		const float rh = rowHeight > 0.0f ? rowHeight : ImGui::GetTextLineHeightWithSpacing();
 		const char* cid = idname.empty() ? id.data : idname.c_str();
 		ImGui::SetCursorPos(ImVec2(r.x, r.y));
-		const ImGuiChildFlags childFlags = border ? ImGuiChildFlags_Border : 0;
+		const ImGuiChildFlags childFlags = border ? ImGuiChildFlags_Borders : 0;
 		if (ImGui::BeginChild(cid, ImVec2(r.w, r.h), childFlags, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
 			ImGuiMultiSelectIO* ms = multiSelect ? multiSelect->begin(rowCount) : nullptr;
 			ImGuiListClipper clipper;

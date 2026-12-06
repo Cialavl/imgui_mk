@@ -21,6 +21,7 @@ struct GateProbe {
 	Policy policy() const { return Policy{}; }
 	bool shouldRender() const { return render; }
 	void draw(const Rect&) { ++draws; }
+	ChromeSlot chromeSlot{};
 };
 
 // 组合控件：纯 struct（无基类、无 hint/policy/draw），只声明 root + overlays()
@@ -29,6 +30,7 @@ struct TestComposite {
 	wg2test::RectProbe<Id("rootProbe")> root;
 	GateProbe overlay;
 	auto overlays() { return std::tie(overlay); }
+	ChromeSlot chromeSlot{};
 };
 
 // 记录绘制时光标位置：验证页签内容画在页签条下方
@@ -38,6 +40,7 @@ struct CursorProbe {
 	Size hint(const Size&) const { return Size{10.0f, 10.0f}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) { if (y) *y = ImGui::GetCursorScreenPos().y; }
+	ChromeSlot chromeSlot{};
 };
 
 } // namespace

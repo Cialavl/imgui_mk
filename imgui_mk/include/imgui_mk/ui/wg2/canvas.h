@@ -93,6 +93,15 @@ inline float mouseWheel() { return ImGui::GetIO().MouseWheel; }
 inline float framerate() { return ImGui::GetIO().Framerate; }
 
 inline Vec2 cursorScreenPos() { return ImGui::GetCursorScreenPos(); }
+inline Vec2 mousePos() { const ImVec2 p = ImGui::GetMousePos(); return Vec2{p.x, p.y}; }
+inline bool mouseDown(int button = 0) { return ImGui::IsMouseDown(button); }
+inline bool mouseClicked(int button = 0) { return ImGui::IsMouseClicked(button); }
+// 子窗口内「当前内容区」的屏幕矩形：Canvas 绘制用屏幕坐标，而 core.h 的 contentRect() 是窗口局部坐标
+inline Rect screenContentRect() {
+	const Vec2 p = ImGui::GetCursorScreenPos();
+	const Vec2 a = ImGui::GetContentRegionAvail();
+	return Rect{p.x, p.y, a.x > 0.0f ? a.x : 0.0f, a.y > 0.0f ? a.y : 0.0f};
+}
 inline void setCursorScreenPos(const Vec2& p) { ImGui::SetCursorScreenPos(p); }
 inline bool windowHovered() { return ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows); }
 inline bool mouseHoveringRect(const Rect& r) {
@@ -161,7 +170,7 @@ public:
 		rectFilled(Vec2{r.x, r.y}, Vec2{r.x + r.w, r.y + r.h}, c, rounding);
 	}
 	void rect(const Vec2& a, const Vec2& b, Color32 c, float rounding = 0.0f, float thickness = 1.0f) {
-		list_->AddRect(a, b, c, rounding, 0, thickness);
+		list_->AddRect(a, b, c, rounding, thickness);   // 1.92：AddRect 参数序改为 (rounding, thickness, flags)
 	}
 	void rect(const Rect& r, Color32 c, float rounding = 0.0f, float thickness = 1.0f) {
 		rect(Vec2{r.x, r.y}, Vec2{r.x + r.w, r.y + r.h}, c, rounding, thickness);
@@ -186,7 +195,7 @@ public:
 	void pathClear() { list_->PathClear(); }
 	void pathLineTo(const Vec2& p) { list_->PathLineTo(p); }
 	void pathStroke(Color32 c, bool closed = false, float thickness = 1.0f) {
-		list_->PathStroke(c, closed ? ImDrawFlags_Closed : 0, thickness);
+		list_->PathStroke(c, thickness, closed ? ImDrawFlags_Closed : 0);   // 1.92：PathStroke 改为 (col, thickness, flags)
 	}
 	void pathFillConvex(Color32 c) { list_->PathFillConvex(c); }
 	void pushClip(const Rect& r) {

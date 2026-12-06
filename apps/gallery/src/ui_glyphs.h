@@ -1,6 +1,6 @@
 #pragma once
 // 自动生成：gallery 界面实际用到的 CJK 字符（取自 apps/gallery/src 源码）。
-// 供 Mk::wg2::setExtraGlyphs 使用：字体图集 = 常用汉字 + 这些字，换字号重建快且不缺字。
+// 供 Mk::wg2::setExtraGlyphs 使用：登记界面用字（1.92 按需加载字形，这里是预载提示，不再决定能否显示）。
 #include <imgui.h>
 
 namespace gallery {

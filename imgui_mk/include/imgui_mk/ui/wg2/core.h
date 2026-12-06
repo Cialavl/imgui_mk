@@ -10,9 +10,9 @@
 #include <optional>
 #include <string>
 #include <type_traits>
-#include <typeinfo>
-#include <unordered_map>
 #include <utility>
+
+#include <imgui_mk/ui/wg2/draw_cache.h>
 
 // Mk::wg2 —— 纯编译期静态控件体系（Node 能力按需 opt-in 到 dynamic.h）。
 //
@@ -156,9 +156,9 @@ struct ItemState {
 	Rect rect{};                 // 屏幕坐标（布局 Rect 是窗口局部坐标，不可混用）
 };
 
-// —— 控件状态：由引擎统一持有 ——
+// —— 控件状态：随控件对象持有（内嵌 ChromeSlot）——
 // 控件只负责 hint/policy/draw；可见性、可用性、布局权重、尺寸覆盖、样式作用域
-// 都在引擎里按控件地址登记，布局与绘制统一经 widgetChrome() 取值。
+// 都由控件内嵌的 ChromeSlot 承载，布局与绘制统一经 widgetChrome() 取值（零查表）。
 // hint 度量缓存（仅 layout() 作用域内启用）：键 = avail + 字体 + 代数
 struct HintCache {
 	Size avail{-1.0f, -1.0f};
@@ -176,6 +176,7 @@ struct ChromeCold {
 	SizeOverrides size;                // setFixedSize / setMinSize / setPrefSize
 	WidgetStyle style;                 // 每控件样式覆盖（drawWidget 压栈应用）
 	const void* parent = nullptr;      // 父节点（挂载它的窗口/组件）
+	CachedGeometry cache;              // 几何缓存（仅声明 cacheSignature() 的控件使用）
 };
 
 struct Chrome {
@@ -230,121 +231,26 @@ struct Chrome {
 
 // 控件内嵌状态槽（组合，不是继承）：控件把引擎状态作为成员持有，
 // 生命周期/拷贝/移动由控件对象本身保证，地址复用、悬垂回调、全局表膨胀从结构上消失。
-// 控件 struct 保持无基类；未内嵌槽位的第三方控件自动回落到全局登记表（兼容旧用法）。
+// 控件 struct 保持无基类；槽是 StaticWidget 的组成部分（见 widget.h），漏写编译不过。
 struct ChromeSlot {
 	Chrome chrome;
 };
 
 namespace detail {
-
-// 控件身份 = 类型 + 地址：容器与其首个子控件地址相同（标准布局首成员规则），必须靠类型区分
-struct ChromeKey {
-	const void* addr;
-	const std::type_info* type;
-	bool operator==(const ChromeKey&) const = default;
-};
-struct ChromeKeyHash {
-	std::size_t operator()(const ChromeKey& k) const noexcept {
-		return std::hash<const void*>{}(k.addr) ^ (std::hash<const std::type_info*>{}(k.type) << 1);
-	}
-};
-
-// 控件状态登记表：按（类型, 地址）索引——静态树对象地址稳定，
-// 容器与其首个子控件地址相同，因此必须靠类型区分。控件应是长生命周期对象；
-// 重建界面树/测试夹具用 clearChrome() 复位。
-inline std::unordered_map<ChromeKey, Chrome, ChromeKeyHash>& chromeStore() {
-	static std::unordered_map<ChromeKey, Chrome, ChromeKeyHash> store;
-	return store;
-}
-
-// —— 查表直连缓存 ——
-// 每控件每帧会被 hint/visible/draw 查询多次，unordered_map 的哈希+节点查找是主要 CPU 成本之一。
-// 这里按 (地址, 类型) 做直接映射缓存（命中直接返回 Chrome*，元素引用在 unordered_map 中稳定）；
-// 任何删除/搬移/清空都会推进 epoch，使旧缓存项整体失效。
-struct ChromeCacheSlot {
-	const void* addr = nullptr;
-	const std::type_info* type = nullptr;
-	Chrome* chrome = nullptr;
-	std::uint64_t epoch = 0;
-};
-inline std::uint64_t& chromeEpoch() {
-	static std::uint64_t epoch = 1;
-	return epoch;
-}
-inline std::array<ChromeCacheSlot, 1024>& chromeCache() {
-	static std::array<ChromeCacheSlot, 1024> cache{};
-	return cache;
-}
-
-inline Chrome& chromeOf(const void* addr, const std::type_info* type) {
-	const std::uint64_t epoch = chromeEpoch();
-	const std::size_t index = (reinterpret_cast<std::uintptr_t>(addr) >> 4
-		^ reinterpret_cast<std::uintptr_t>(type) >> 3) & (chromeCache().size() - 1);
-	ChromeCacheSlot& slot = chromeCache()[index];
-	if (slot.epoch == epoch && slot.addr == addr && slot.type == type) return *slot.chrome;
-
-	auto& store = chromeStore();
-	auto it = store.find(ChromeKey{addr, type});
-	if (it == store.end()) it = store.emplace(ChromeKey{addr, type}, Chrome{}).first;
-	slot = ChromeCacheSlot{addr, type, &it->second, epoch};
-	return it->second;
-}
-
-// 定向删除（控件销毁/擦除状态时用）：推进 epoch 让缓存失效
-inline void eraseChrome(const void* addr, const std::type_info* type) {
-	chromeStore().erase(ChromeKey{addr, type});
-	++chromeEpoch();
-}
-
-// —— 说明：内嵌槽位的控件不再需要 moveChrome（旧实现用于 AnyWidget 搬移时手工迁移登记项，
-// 现在 Chrome 作为成员随对象一起移动/拷贝，天然正确）。
-} // namespace detail
-
-namespace detail {
-// 控件是否内嵌了状态槽（有 chromeSlot 成员）；没有则回落全局登记表
+// 控件是否内嵌了状态槽（有 chromeSlot 成员）—— StaticWidget 要求它，缺了编译不过
 template<class W>
 concept HasChromeSlot = requires(W& w) {
 	{ w.chromeSlot } -> std::convertible_to<ChromeSlot&>;
 };
 } // namespace detail
 
-// 控件状态入口：内嵌槽直接返回成员（零查表），否则问全局登记表（兼容第三方控件）
+// 控件状态入口：内嵌槽直取（零查表）。槽是 StaticWidget 的组成部分，漏写编译不过。
 template<class W>
 inline Chrome& widgetChrome(W&& w) {
 	using T = std::remove_cvref_t<W>;
-	if constexpr (detail::HasChromeSlot<T>) {
-		// hintOf 等 const 路径也要写缓存：控件对象本身非 const，const_cast 安全
-		return const_cast<T&>(w).chromeSlot.chrome;
-	}
-	else {
-		return detail::chromeOf(static_cast<const void*>(&w), &typeid(T));
-	}
+	// hintOf 等 const 路径也要写缓存：控件对象本身非 const，const_cast 安全
+	return const_cast<T&>(w).chromeSlot.chrome;
 }
-
-// 释放控件状态：只有回落全局表的控件需要显式回收；内嵌槽随对象析构
-namespace detail {
-template<class W>
-inline void releaseChrome(W& w) {
-	if constexpr (!HasChromeSlot<std::remove_cvref_t<W>>) {
-		eraseChrome(static_cast<const void*>(&w), &typeid(std::remove_cvref_t<W>));
-	}
-}
-} // namespace detail
-
-// 清空登记表：重建界面树/测试夹具时显式重置
-inline void clearChrome() {
-	detail::chromeStore().clear();
-	++detail::chromeEpoch();
-}
-
-// 定向回收单个控件的登记：控件销毁时用
-template<class W>
-inline void clearChromeFor(W& w) {
-	detail::eraseChrome(static_cast<const void*>(&w), &typeid(std::remove_cvref_t<W>));
-}
-
-// 登记条目数（诊断/测试用）
-inline std::size_t chromeCount() { return detail::chromeStore().size(); }
 
 // 父节点（Qt 式控件树）：挂载时登记
 template<class W>
@@ -374,6 +280,36 @@ struct LayoutItem {
 // ============ 渲染深度：动态容器渲染期增删保护 ============
 
 inline thread_local int g_RenderDepth = 0;
+
+// ============ 续帧请求：动画控件声明「下一帧还要画」 ============
+// 帧调度改为事件驱动后，只有"有变化"的窗口才产出新帧（空闲窗口不构建/不提交/不 swap）。
+// 动画类控件（Toast 淡出、Spinner 旋转、自定义 Motion/Transition）在 draw/hint 里
+// 调用 requestFrame()，窗口帧末统一消费：非零 → 下一帧继续渲染；动画结束不再调用，
+// 帧循环自然停下。thread_local：多窗口各在自己的帧里累计，互不串扰。
+inline thread_local int g_FrameRequests = 0;
+
+inline void requestFrame() { ++g_FrameRequests; }
+
+// ============ 字体代数：跨帧度量缓存的有效性凭据 ============
+// 文本度量（CalcTextSize 结果）只在「字体对象 + 字号」不变时有效。重装字体集
+// （Fonts->ClearFonts() + 重新 Add）会复用 ImFont 地址，仅靠指针无法识别陈旧缓存，
+// 因此由框架在重建时自增代数，度量缓存按 (上下文, 字体, 字号, 代数) 校验。
+namespace detail {
+inline std::uint64_t& fontGeneration() { static std::uint64_t gen = 1; return gen; }
+inline void bumpFontGeneration() { ++fontGeneration(); }
+
+// 几何缓存失效代数：主题切换 / 字体重建 / 全局样式变化时自增，
+// 使所有控件已录制的几何（颜色、字体 UV 已烘焙进顶点）整体作废。
+inline std::uint64_t& cacheGeneration() { static std::uint64_t gen = 1; return gen; }
+inline void bumpCacheGeneration() { ++cacheGeneration(); }
+} // namespace detail
+
+// 窗口帧末消费（框架内部使用）：返回累计请求数并清零
+inline int consumeFrameRequests() {
+	const int n = g_FrameRequests;
+	g_FrameRequests = 0;
+	return n;
+}
 
 namespace detail {
 // 渲染期作用域：异常/提前返回时也能正确回退深度。
@@ -440,10 +376,12 @@ inline Rect contentRect(void) {
 	return Rect{p.x, p.y, av.x > 0.0f ? av.x : 0.0f, av.y > 0.0f ? av.y : 0.0f};
 }
 
-// 字体作用域：构造 PushFont、析构 PopFont（命令式绘制区切字体的唯一入口）
+// 字体作用域：构造 PushFont、析构 PopFont（命令式绘制区切字体的唯一入口）。
+// ImGui 1.92 起 PushFont 必须给基准字号：这里用该字体装入时的基准字号（LegacySize），
+// 全局缩放系数 style.FontScaleMain 仍会乘上去 → 辅助字体随界面字号联动缩放。
 struct FontScope {
 	bool pushed = false;
-	explicit FontScope(ImFont* f) { if (f) { ImGui::PushFont(f); pushed = true; } }
+	explicit FontScope(ImFont* f) { if (f) { ImGui::PushFont(f, f->LegacySize); pushed = true; } }
 	~FontScope() { if (pushed) ImGui::PopFont(); }
 	FontScope(const FontScope&) = delete;
 	FontScope& operator=(const FontScope&) = delete;

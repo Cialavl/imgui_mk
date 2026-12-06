@@ -3,6 +3,8 @@
 #include <array>
 #include <concepts>
 #include <cstdint>
+#include <cstdlib>
+#include <string_view>
 #include <functional>
 #include <tuple>
 #include <type_traits>
@@ -17,8 +19,8 @@
 //   Policy policy() const;
 //   void draw(const Rect& bounds);
 //
-// 状态（可见性 / 可用性 / 尺寸覆盖 / 布局权重 / 样式作用域）不放在控件里：
-// 由引擎按控件地址统一登记，读取入口是 widgetChrome(w)，外部用 setVisible / setFixedSize / setStretch 配置。
+// 状态（可见性 / 可用性 / 尺寸覆盖 / 布局权重 / 样式作用域）不写进业务成员：
+// 由内嵌的 ChromeSlot 承载，读取入口是 widgetChrome(w)，外部用 setVisible / setFixedSize / setStretch 配置。
 //
 // 容器用 drawWidget() 包装子节点，统一处理：
 //   visible 跳过、enabled 禁用、ImGui ID、样式作用域、item 宽度。
@@ -39,7 +41,7 @@ inline void pushWidgetId(const W& w) {
 	ImGui::PushID(static_cast<const void*>(&w));
 }
 
-// 已取得 Chrome 的渲染开关判定：drawWidget 内部复用同一次查表
+// 已取得 Chrome 的渲染开关判定：drawWidget 内部复用同一次取槽
 template<class W>
 inline bool renderableWith(const W& w, const Chrome& st) {
 	if (!st.shown()) return false;
@@ -124,7 +126,8 @@ template<class W>
 concept StaticWidget = requires(const W& w, const Size& avail) {
 	{ hintOf(w, avail) } -> std::convertible_to<Size>;
 	{ policyOf(w) } -> std::convertible_to<Policy>;
-} && (requires(W& mw, const Rect& rr) { mw.draw(rr); } || requires(W& mw) { rootOf(mw); });
+} && (requires(W& mw, const Rect& rr) { mw.draw(rr); } || requires(W& mw) { rootOf(mw); })
+  && detail::HasChromeSlot<std::remove_cvref_t<W>>;   // 状态槽是协议的一部分
 
 namespace detail {
 inline float frameH() { return ImGui::GetFrameHeight(); }
@@ -148,30 +151,44 @@ inline std::size_t utf8CharLen(unsigned char c) {
 	return 1;
 }
 
-// 帧内文本度量缓存：同一文案/字体在同一帧只做一次 CalcTextSize。
-// 控件 hint 会被祖先逐层重复调用（同一标签 3~5 次/帧），这是布局的主要 CPU 成本之一；
-// 缓存键 = 文案哈希 + 字体 + 字号 + 换行宽 + 帧号（帧号挡住字体重建后的陈旧指针）。
+// 文本度量缓存（跨帧）：同一文案/字体/字号/换行宽只做一次 CalcTextSize。
+// 控件 hint 会被祖先逐层重复调用（同一标签 3~5 次/帧），且静态文案跨帧完全不变——
+// 这是布局的主要 CPU 成本之一，所以缓存不再按帧失效。
+// 有效性凭据：ImGui 上下文 + ImFont* + 字号 + 字体代数（图集重建时由框架自增）。
+// 上下文指针用于隔离（测试里每个 Harness 一个上下文，地址可能复用）。
 struct TextMeasureEntry {
 	std::uint64_t hash = 0;
 	std::size_t len = 0;
 	float wrap = -1.0f;
 	const ImFont* font = nullptr;
+	const ImGuiContext* ctx = nullptr;
+	std::uint64_t gen = 0;
 	float fontPx = 0.0f;
-	unsigned frame = 0;
 	bool hideHash = false;
 	ImVec2 size{};
 };
 
-inline std::array<TextMeasureEntry, 1024>& textMeasureCache() {
-	static std::array<TextMeasureEntry, 1024> cache{};
+inline constexpr std::size_t kTextMeasureSlots = 2048;
+
+inline std::array<TextMeasureEntry, kTextMeasureSlots>& textMeasureCache() {
+	static std::array<TextMeasureEntry, kTextMeasureSlots> cache{};
 	return cache;
+}
+
+// 诊断计数（窗口帧统计用）：本帧真正调用 CalcTextSize 的次数
+inline std::uint64_t& textMeasureMisses() { static std::uint64_t n = 0; return n; }
+inline std::uint64_t takeTextMeasureMisses() {
+	const std::uint64_t n = textMeasureMisses();
+	textMeasureMisses() = 0;
+	return n;
 }
 
 inline ImVec2 cachedTextSize(const char* data, std::size_t len,
 	bool hideHash = false, float wrap = -1.0f) {
 	const ImFont* font = ImGui::GetFont();
+	const ImGuiContext* ctx = ImGui::GetCurrentContext();
 	const float fontPx = ImGui::GetFontSize();
-	const unsigned frame = ImGui::GetFrameCount();
+	const std::uint64_t gen = fontGeneration();
 	std::uint64_t h = 1469598103934665603ull;   // FNV-1a
 	for (std::size_t i = 0; i < len; ++i) {
 		h ^= static_cast<unsigned char>(data[i]);
@@ -179,13 +196,15 @@ inline ImVec2 cachedTextSize(const char* data, std::size_t len,
 	}
 	auto& cache = textMeasureCache();
 	TextMeasureEntry& e = cache[(h ^ (reinterpret_cast<std::uintptr_t>(font) >> 4)
-		^ (static_cast<std::uint64_t>(frame) * 2654435761ull)) & 1023];
-	if (e.hash == h && e.len == len && e.frame == frame && e.font == font
-		&& e.fontPx == fontPx && e.wrap == wrap && e.hideHash == hideHash) {
+		^ (reinterpret_cast<std::uintptr_t>(ctx) >> 4)
+		^ (gen * 2654435761ull)) & (kTextMeasureSlots - 1)];
+	if (e.hash == h && e.len == len && e.ctx == ctx && e.font == font
+		&& e.gen == gen && e.fontPx == fontPx && e.wrap == wrap && e.hideHash == hideHash) {
 		return e.size;
 	}
+	++textMeasureMisses();
 	const ImVec2 s = ImGui::CalcTextSize(data, data + len, hideHash, wrap);
-	e = TextMeasureEntry{h, len, wrap, font, fontPx, frame, hideHash, s};
+	e = TextMeasureEntry{h, len, wrap, font, ctx, gen, fontPx, hideHash, s};
 	return s;
 }
 
@@ -197,19 +216,31 @@ inline ImVec2 cachedTextSize(const char* text) {
 	return text ? cachedTextSize(text, std::char_traits<char>::length(text)) : ImVec2{};
 }
 
+// 文本内容哈希（几何缓存签名用）：FNV-1a，返回值保证非 0（0 表示"不参与缓存"）
+inline std::uint64_t hashText(std::string_view text) {
+	std::uint64_t h = 1469598103934665603ull;
+	for (unsigned char c : text) {
+		h ^= c;
+		h *= 1099511628211ull;
+	}
+	return h != 0 ? h : 1;
+}
+
 // 截断文本至指定显示宽（含 "..."）；不超宽则原样返回。只在码点边界切除，
 // 避免半个汉字被 ImGui 当非法 UTF-8 渲染成 '?'。
-// 实现：对「前缀宽度 + 省略号」在码点边界上二分——O(log n) 次 CalcTextSize，
+// 实现：对「前缀宽度 + 省略号」在码点边界上二分——O(log n) 次测量，
 // 不构造中间子串（旧实现逐码点 substr 整段重测，O(n²) + 每步一次分配）。
+// 关键：每次测量都走跨帧度量缓存——导航栏/列表这类「文案和宽度都不变」的场景，
+// 第二帧起二分全程命中缓存（只剩哈希 + 查表），不再重复排版测量。
 inline std::string ellipsize(std::string_view text, float avail) {
 	if (avail <= 0.0f || text.empty()) return std::string(text);
 	const char* data = text.data();
 	const std::size_t size = text.size();
 	auto prefixWidth = [&](std::size_t cut) {
-		return ImGui::CalcTextSize(data, data + cut).x;
+		return cachedTextSize(data, cut).x;
 	};
 	if (prefixWidth(size) <= avail) return std::string(text);
-	const float dotsW = ImGui::CalcTextSize("...").x;
+	const float dotsW = cachedTextSize("...").x;
 	std::size_t lo = 0, hi = size, best = 0;
 	while (lo < hi) {
 		std::size_t mid = lo + (hi - lo + 1) / 2;
@@ -232,7 +263,8 @@ struct StyleScope {
 	bool fontPushed = false;
 
 	explicit StyleScope(const WidgetStyle& s) {
-		if (s.font && *s.font) { ImGui::PushFont(*s.font); fontPushed = true; }
+		// 1.92：PushFont 需要基准字号（该字体装入时的 LegacySize），全局缩放系数仍会乘上去
+		if (s.font && *s.font) { ImGui::PushFont(*s.font, (*s.font)->LegacySize); fontPushed = true; }
 		if (s.text) { ImGui::PushStyleColor(ImGuiCol_Text, *s.text); ++colors; }
 		if (s.background) {
 			ImGui::PushStyleColor(ImGuiCol_Button, *s.background);
@@ -303,6 +335,57 @@ inline void resetItemState(Chrome& st) {
 }
 } // namespace detail
 
+// ============ 几何缓存（方案 B）============
+// 控件可选声明 cacheSignature()：返回内容签名（0 = 不参与缓存）。
+// 内容 / 尺寸 / 样式 / 主题 / 字体都不变时，回放上一次录制的几何，跳过 draw() 里的
+// 排版与顶点生成；同时用 ItemAdd 提交「只有矩形与 ID」的 item，让 hover / 点击 /
+// itemStateOf / 工具提示与正常绘制完全一致（这是跳过 draw() 后唯一必须补的东西）。
+namespace detail {
+
+// 压测/对比开关：MKUI_NO_GEOMETRY_CACHE=1 关闭几何缓存（等价于每帧重绘）
+inline bool geometryCacheEnabled() {
+	static const bool on = std::getenv("MKUI_NO_GEOMETRY_CACHE") == nullptr;
+	return on;
+}
+
+
+// 控件内容签名：没声明 cacheSignature() 的控件不参与缓存
+template<class W>
+inline std::uint64_t widgetCacheSignature(const W& w) {
+	if constexpr (requires { w.cacheSignature(); }) return w.cacheSignature();
+	else return 0;
+}
+
+// 样式覆盖参与签名：WidgetStyle 变了，烘焙进顶点的颜色/圆角/字体就变了
+inline std::uint64_t styleCacheSignature(const WidgetStyle& s) {
+	std::uint64_t h = 1469598103934665603ull;   // FNV-1a
+	auto mix = [&h](std::uint64_t v) { h ^= v; h *= 1099511628211ull; };
+	auto mixColor = [&](const std::optional<ImVec4>& c) {
+		if (!c) { mix(0); return; }
+		mix(1);
+		mix(static_cast<std::uint64_t>(c->x * 255.0f));
+		mix(static_cast<std::uint64_t>(c->y * 255.0f));
+		mix(static_cast<std::uint64_t>(c->z * 255.0f));
+		mix(static_cast<std::uint64_t>(c->w * 255.0f));
+	};
+	mixColor(s.text);
+	mixColor(s.background);
+	mixColor(s.hovered);
+	mixColor(s.active);
+	mixColor(s.border);
+	mix(s.rounding ? static_cast<std::uint64_t>(*s.rounding * 16.0f) + 1 : 0);
+	mix(s.borderSize ? static_cast<std::uint64_t>(*s.borderSize * 16.0f) + 1 : 0);
+	mix(s.font ? reinterpret_cast<std::uintptr_t>(*s.font) : 0);
+	// 父级 PushStyleColor / 主题给出的「有效颜色」也烘焙在顶点里，必须参与签名
+	mix(ImGui::GetColorU32(ImGuiCol_Text));
+	mix(ImGui::GetColorU32(ImGuiCol_TextDisabled));
+	mix(ImGui::GetColorU32(ImGuiCol_Separator));
+	mix(static_cast<std::uint64_t>(ImGui::GetStyle().Alpha * 255.0f));
+	return h;
+}
+
+} // namespace detail
+
 // ============ 统一渲染包装 ============
 
 template<class W>
@@ -329,7 +412,81 @@ inline void drawWidget(W& widget, const Rect& r) {
 
 	detail::StyleScope styleScope(st.styleOrEmpty());
 	if constexpr (requires { widget.draw(r); }) {
-		widget.draw(r);
+		// 缓存条件：启用 + 有尺寸 + 有内容签名（禁用态/流式上下文/一次性控件不缓存）
+		// 只有控件自己声明了 cacheSignature() 才参与缓存：控件签名为 0 表示「不缓存」，
+		// 不能再用样式签名 XOR 出非 0 值（那会让按钮这类交互控件也被缓存、draw 被跳过）。
+		const bool cacheable = st.enabled && r.w > 0.0f && r.h > 0.0f && detail::geometryCacheEnabled();
+		const std::uint64_t wsig = cacheable ? detail::widgetCacheSignature(widget) : 0;
+		const std::uint64_t sig = wsig != 0
+			? (wsig ^ detail::styleCacheSignature(st.styleOrEmpty()))
+			: 0;
+		if (sig != 0) {
+			auto& cache = st.ensureCold().cache;
+			const ImVec2 origin = ImGui::GetCursorScreenPos();
+			if (cache.valid && cache.sig == sig && cache.gen == detail::cacheGeneration()
+				&& cache.size.x == r.w && cache.size.y == r.h
+				&& cache.texStamp == detail::atlasTexStamp()) {   // 1.92：图集重打包后 UV 全变，必须重录
+				// 命中：提交 item（hover/点击/工具提示照常）+ 回放几何
+				++detail::cacheHits();
+				if (detail::geometryCacheDebug()) {
+					std::printf("[cache] HIT  rect=(%.0f,%.0f,%.0f,%.0f) origin=(%.0f,%.0f) cachedOrigin=(%.0f,%.0f) vtx=%d\n",
+						r.x, r.y, r.w, r.h, origin.x, origin.y, cache.origin.x, cache.origin.y,
+						static_cast<int>(cache.vtx.size()));
+					std::fflush(stdout);
+				}
+				const float bb[4] = {origin.x, origin.y, r.w, r.h};
+				detail::submitCachedItem(bb, ImGui::GetID("##wg2cached"));
+				detail::replayCachedGeometry(cache, ImVec2(origin.x - cache.origin.x, origin.y - cache.origin.y));
+			}
+			else {
+				// 未命中：正常绘制并录制（只在「没换纹理/裁剪、确实产生了几何」时录制）
+				++detail::cacheMisses();
+				ImDrawList* dl = ImGui::GetWindowDrawList();
+				if (detail::geometryCacheDebug() && dl->_VtxCurrentIdx != static_cast<unsigned int>(dl->VtxBuffer.Size)) {
+					std::printf("[cache] !! invariant broken BEFORE record: _VtxCurrentIdx=%u VtxSize=%d cmdVtxOffset=%u\n",
+						dl->_VtxCurrentIdx, dl->VtxBuffer.Size, dl->_CmdHeader.VtxOffset);
+					std::fflush(stdout);
+				}
+				const int vtx0 = dl->VtxBuffer.Size;
+				const int idx0 = dl->IdxBuffer.Size;
+				const int cmd0 = dl->CmdBuffer.Size;
+				widget.draw(r);
+				const int vtx1 = dl->VtxBuffer.Size;
+				const int idx1 = dl->IdxBuffer.Size;
+				const int cmd1 = dl->CmdBuffer.Size;
+				if (cmd1 == cmd0 && vtx1 > vtx0 && idx1 > idx0 && dl->CmdBuffer.Size > 0) {
+					cache.vtx.assign(dl->VtxBuffer.Data + vtx0, dl->VtxBuffer.Data + vtx1);
+					// 索引存「相对本控件顶点基址」的偏移：回放时整体平移到新基址。
+					// 直接存绝对索引会在回放时被再加一次基址（画面表现为文字缺字/错位）。
+					cache.idx.resize(static_cast<std::size_t>(idx1 - idx0));
+					for (int k = 0; k < idx1 - idx0; ++k) {
+						cache.idx[static_cast<std::size_t>(k)] =
+							static_cast<ImDrawIdx>(dl->IdxBuffer[idx0 + k] - static_cast<unsigned int>(vtx0));
+					}
+					// 1.92：存纹理引用而不是 TexID——此刻图集可能还没上传，调 GetTexID() 会断言
+					cache.texture = dl->CmdBuffer.back().TexRef;
+					cache.texStamp = detail::atlasTexStamp();
+					cache.origin = origin;
+					cache.size = ImVec2(r.w, r.h);
+					cache.sig = sig;
+					cache.gen = detail::cacheGeneration();
+					cache.valid = true;
+					if (detail::geometryCacheDebug()) {
+						std::printf("[cache] REC  rect=(%.0f,%.0f,%.0f,%.0f) origin=(%.0f,%.0f) vtx=%d idx=%d tex=%llu\n",
+							r.x, r.y, r.w, r.h, origin.x, origin.y,
+							static_cast<int>(cache.vtx.size()), static_cast<int>(cache.idx.size()),
+							static_cast<unsigned long long>(cache.texture._TexID));
+						std::fflush(stdout);
+					}
+				}
+				else {
+					cache.clear();
+				}
+			}
+		}
+		else {
+			widget.draw(r);
+		}
 	}
 	else if constexpr (requires { rootOf(widget); }) {
 		drawWidget(rootOf(widget), r);   // 组合控件：框架画 root
@@ -341,6 +498,8 @@ inline void drawWidget(W& widget, const Rect& r) {
 	detail::captureItemState(st);
 	(void)styleScope;
 
+	// 纯自绘控件没有提交 item：补回 1.91 的「SetCursorPos 扩边界」语义（1.92 会断言）
+	detail::settleCursorBounds();
 	if (!st.enabled) ImGui::EndDisabled();
 	ImGui::PopID();
 }
@@ -368,6 +527,7 @@ inline void drawFlow(W& widget) {
 		drawWidget(rootOf(widget), Rect{0.0f, 0.0f, 0.0f, 0.0f});
 	}
 	detail::captureItemState(st);
+	detail::settleCursorBounds();
 	if (!st.enabled) ImGui::EndDisabled();
 	ImGui::PopID();
 }

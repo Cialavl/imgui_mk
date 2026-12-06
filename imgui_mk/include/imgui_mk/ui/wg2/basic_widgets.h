@@ -48,6 +48,11 @@ struct Label {
 		}
 		if (textColor >= 0) ImGui::PopStyleColor();
 	}
+	// 几何缓存签名：静态文案才有意义（textFn 是每帧拉取的动态文本，缓存必然 miss）
+	std::uint64_t cacheSignature() const {
+		if (textFn) return 0;
+		return detail::hashText(text) ^ (static_cast<std::uint64_t>(textColor + 1) * 2654435761ull);
+	}
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
@@ -191,6 +196,7 @@ struct TextDisabled {
 	Size hint(const Size&) const { const ImVec2 s = detail::cachedTextSize(text); return Size{s.x, s.y}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) { ImGui::TextDisabled("%s", text.c_str()); }
+	std::uint64_t cacheSignature() const { return detail::hashText(text); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
@@ -223,20 +229,6 @@ struct FnWidget {
 		ImGui::SetCursorPos(ImVec2(r.x, r.y));
 		fn();
 	}
-	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
-};
-
-// 每帧驱动控件：不占布局空间，draw 时执行 fn。
-// 放在树的最前面即可"每帧先更新状态、再由后面的控件拉取"——取代窗口级的每帧回调。
-template<FixedString Id>
-struct Update {
-	static constexpr auto id = Id;
-
-	std::function<void()> fn;
-
-	Size hint(const Size&) const { return Size{0.0f, 0.0f}; }
-	Policy policy() const { return Policy{Policy::Fixed, Policy::Fixed}; }
-	void draw(const Rect&) { if (fn) fn(); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 

@@ -81,6 +81,9 @@ TEST(Wg2Layout, TabBarReservesRowAndTabContentBelowIt) {
 		const Rect& c1 = tab1Content.last;
 		EXPECT_GE(c1.y, ImGui::GetFrameHeight() - 1.0f);   // 内容在页签条下方
 		EXPECT_LE(c1.y + c1.h, 80.0f + 1.0f);
+		// 内容宽 = 控件矩形宽（不是窗口可用宽）：旧实现取窗口工作区右缘，放进窄容器会跨列
+		EXPECT_FLOAT_EQ(c1.x, 0.0f);
+		EXPECT_FLOAT_EQ(c1.w, 200.0f);
 	});
 }
 
@@ -172,5 +175,52 @@ TEST(Wg2Layout, CollapsingAndTreeHintsFollowOpenState) {
 		layout(tree, Rect{0.0f, 100.0f, 200.0f, 80.0f});
 		EXPECT_NEAR(coll.hint(Size{200.0f, 0.0f}).h, header, 0.5f);   // 收起后只含表头行
 		EXPECT_NEAR(tree.hint(Size{200.0f, 0.0f}).h, header, 0.5f);
+	});
+}
+
+// 回归：TabBar 放进比窗口窄的列（侧边导航右侧的内容列）时，内容必须留在本列内。
+// 旧实现用 ImGui 原生页签栏：栏右缘取窗口工作区右缘（WorkRect.Max.x），与页面布局不同坐标空间，
+// 内容会跨到侧边导航列上 / 右侧被裁（显示不全）。
+TEST(Wg2Layout, TabBarContentStaysInItsColumnNextToSideNav) {
+	Harness h;
+	HBox<Id("row"),
+		RectProbe<Id("nav")>,
+		TabBar<Id("col-tabs"),
+			Tab<Id("col-t1"), RectProbe<Id("col-c1")>>,
+			Tab<Id("col-t2"), RectProbe<Id("col-c2")>>>
+	> row;
+	sizeOf(row.at<Id("nav")>()).fixedW = 150.0f;   // 侧边导航固定宽
+	row.at<Id("col-tabs"), Id("col-t1")>().title = "One";
+	row.at<Id("col-tabs"), Id("col-t1"), Id("col-c1")>().h = 10.0f;
+	row.at<Id("col-tabs"), Id("col-t2")>().title = "Two";
+	row.at<Id("col-tabs"), Id("col-t2"), Id("col-c2")>().h = 10.0f;
+
+	h.inFrame([&] {
+		layout(row, Rect{0.0f, 0.0f, 500.0f, 120.0f});   // 窗口 800 宽，TabBar 只占剩下的一列
+		const Rect& nav = row.at<Id("nav")>().last;
+		const Rect& c1 = row.at<Id("col-tabs"), Id("col-t1"), Id("col-c1")>().last;
+		EXPECT_NEAR(nav.w, 150.0f, 0.5f);
+		EXPECT_GE(c1.x, nav.w);                  // 不压到导航列上
+		EXPECT_LE(c1.x + c1.w, 500.0f);          // 不超出整行
+		EXPECT_LT(c1.w, 500.0f - 150.0f);        // 只有一列宽，不是整窗宽
+		EXPECT_GE(c1.y, ImGui::GetFrameHeight() - 1.0f);   // 内容在页签条下方
+	});
+}
+
+// avail.h 有值时，TabBar 把它扣掉条与间距后下传内容：填满型内容（ChildRegion 等）不会量成 0 高
+TEST(Wg2Layout, TabBarContentHeightForwardsAvailToFillWidgets) {
+	Harness h;
+	TabBar<Id("fill-tabs"), Tab<Id("fill-page"), ChildRegion<Id("fill-region")>>> tabs;
+	tabs.at<Id("fill-page")>().title = "Fill";
+
+	h.inFrame([&] {
+		const float bar = ImGui::GetFrameHeight();
+		const float gap = ImGui::GetStyle().ItemSpacing.y;
+		const Size s = tabs.hint(Size{200.0f, 120.0f});
+		EXPECT_NEAR(s.h, 120.0f, 0.5f);      // 填满：总量恰好等于可用高
+		EXPECT_NEAR(s.w, 200.0f, 0.5f);
+		const Size natural = tabs.hint(Size{200.0f, 0.0f});
+		EXPECT_NEAR(natural.h, bar + gap, 0.5f);   // 无可用高：只剩页签条（VBox 纵向量高就是这样）
+		layout(tabs, Rect{0.0f, 0.0f, 200.0f, 120.0f});
 	});
 }

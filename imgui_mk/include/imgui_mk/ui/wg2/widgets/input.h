@@ -216,6 +216,7 @@ struct InputScalar {
 	T step = (N == 1 && std::is_integral_v<T>) ? T{1} : T{};
 	T stepFast = (N == 1 && std::is_integral_v<T>) ? T{100} : T{};
 	std::string format;             // 空 = 使用 ImGui 对应类型的默认格式
+	bool hideValue = false;   // true = 不显示数值文本（ImGui format 传空串）
 	ImGuiInputTextFlags flags = 0;
 	std::function<void(const Value&)> onChange;
 
@@ -224,7 +225,7 @@ struct InputScalar {
 	void draw(const Rect& r) {
 		if (!value) return;
 		ImGui::SetNextItemWidth(detail::frameWidthFor(r.w, name.c_str()));
-		const char* fmt = format.empty() ? nullptr : format.c_str();
+		const char* fmt = hideValue ? "" : (format.empty() ? nullptr : format.c_str());
 		if constexpr (N == 1 && std::same_as<T, std::int32_t>) {
 			if (!fmt && (flags & ImGuiInputTextFlags_CharsHexadecimal)) fmt = "%08X";
 		}
@@ -260,6 +261,7 @@ struct SliderScalar {
 	T mn = T{};
 	T mx = std::is_floating_point_v<T> ? T{1} : T{100};
 	std::string format;
+	bool hideValue = false;   // true = 不显示数值文本（ImGui format 传空串）
 	ImGuiSliderFlags flags = 0;
 	std::function<void(const Value&)> onChange;
 
@@ -271,7 +273,7 @@ struct SliderScalar {
 	void draw(const Rect& r) {
 		if (!value) return;
 		ImGui::SetNextItemWidth(detail::frameWidthFor(r.w, name.c_str()));
-		const char* fmt = format.empty() ? nullptr : format.c_str();
+		const char* fmt = hideValue ? "" : (format.empty() ? nullptr : format.c_str());
 		Value previous{};
 		if (onChange) previous = *value;
 		bool changed = false;
@@ -303,6 +305,7 @@ struct DragScalar {
 	T mn = T{};
 	T mx = std::is_floating_point_v<T> ? T{10} : static_cast<T>(sizeof(T) == 1 ? 100 : 1000);
 	std::string format;
+	bool hideValue = false;   // true = 不显示数值文本（ImGui format 传空串）
 	ImGuiSliderFlags flags = 0;
 	std::function<void(const Value&)> onChange;
 
@@ -311,7 +314,7 @@ struct DragScalar {
 	void draw(const Rect& r) {
 		if (!value) return;
 		ImGui::SetNextItemWidth(detail::frameWidthFor(r.w, name.c_str()));
-		const char* fmt = format.empty() ? nullptr : format.c_str();
+		const char* fmt = hideValue ? "" : (format.empty() ? nullptr : format.c_str());
 		Value previous{};
 		if (onChange) previous = *value;
 		bool changed = false;
@@ -343,6 +346,7 @@ struct DragRange {
 	T mn = T{};
 	T mx = std::is_floating_point_v<T> ? T{10} : static_cast<T>(sizeof(T) == 1 ? 100 : 1000);
 	std::string format;
+	bool hideValue = false;   // true = 不显示数值文本（ImGui format 传空串）
 	std::string formatMax;
 	ImGuiSliderFlags flags = 0;
 	std::function<void(const T&, const T&)> onChange;
@@ -352,7 +356,7 @@ struct DragRange {
 	void draw(const Rect& r) {
 		if (!currentMin || !currentMax) return;
 		ImGui::SetNextItemWidth(detail::frameWidthFor(r.w, name.c_str()));
-		const char* fmt = format.empty() ? nullptr : format.c_str();
+		const char* fmt = hideValue ? "" : (format.empty() ? nullptr : format.c_str());
 		const char* fmtMax = formatMax.empty() ? nullptr : formatMax.c_str();
 		T previousMin{}, previousMax{};
 		if (onChange) { previousMin = *currentMin; previousMax = *currentMax; }
@@ -380,6 +384,7 @@ struct VSliderScalar {
 	T mn = T{};
 	T mx = std::is_floating_point_v<T> ? T{1} : T{100};
 	std::string format;
+	bool hideValue = false;   // true = 不显示数值文本（ImGui format 传空串）
 	ImGuiSliderFlags flags = 0;
 	std::function<void(const T&)> onChange;
 
@@ -388,7 +393,7 @@ struct VSliderScalar {
 	void draw(const Rect& r) {
 		if (!value) return;
 		const ImVec2 sz{r.w > 0.0f ? r.w : size.x, r.h > 0.0f ? r.h : size.y};
-		const char* fmt = format.empty() ? nullptr : format.c_str();
+		const char* fmt = hideValue ? "" : (format.empty() ? nullptr : format.c_str());
 		const T previous = onChange ? *value : T{};
 		const bool changed = ImGui::VSliderScalar(name.c_str(), sz, detail::imguiDataType<T>, value,
 			&mn, &mx, fmt, flags);
@@ -404,6 +409,7 @@ struct SliderAngle {
 	float* valueRad = nullptr;
 	float degMin = -360.0f, degMax = 360.0f;
 	std::string format;
+	bool hideValue = false;   // true = 不显示数值文本（ImGui format 传空串）
 	ImGuiSliderFlags flags = 0;
 	std::function<void(float)> onChange;
 

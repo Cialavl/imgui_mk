@@ -38,7 +38,7 @@ namespace Mk {
 		T& state() { return Mk::mkui<WindowT>::RegistrationWindow().template state<T>(); }
 		template<typename T>
 		const T& state() const { return Mk::mkui<WindowT>::RegistrationWindow().template state<T>(); }		// wg2 中央内容挂载：每帧把内容区 bounds 回调给应用层执行 layout()。
-		// 视图挂载（Qt setCentralWidget 语义）：窗口每帧自动布局；每帧逻辑用 wg2::Update 控件承载。
+		// 视图挂载（Qt setCentralWidget 语义）：窗口每帧自动布局；每帧逻辑用 onFrame 承载（树里只放控件）。
 		void setCentralWidget(Mk::wg2::StaticWidget auto& root, float padX = 0.0f, float padY = 0.0f) {
 			m_Window.setCentralWidget(root, padX, padY);
 		}
@@ -80,6 +80,9 @@ namespace Mk {
 		unsigned long long frameIndex() const { return m_Window.frameIndex(); }
 
 		// 窗口状态持久化（转发）
+		// 关闭前回调（窗口销毁前调用一次；布局持久化用）
+		void onClose(std::function<void()> fn) { m_Window.onClose(std::move(fn)); }
+
 		bool saveLayout(const std::string& path) const { return m_Window.saveLayout(path); }
 		bool loadLayout(const std::string& path) { return m_Window.loadLayout(path); }
 
@@ -109,6 +112,13 @@ namespace Mk {
 		// 垂直同步开关（转发；默认开）
 		void setVsync(bool on) { m_Window.setVsync(on); }
 
+		// 帧率上限（转发；<= 0 不限制，默认 = 主显示器刷新率）
+		void setFrameLimit(float fps) { m_Window.setFrameLimit(fps); }
+
+		// 连续渲染开关（转发；默认关 = 按需出帧）
+		void setContinuousRendering(bool on) { m_Window.setContinuousRendering(on); }
+		float frameLimit() const { return m_Window.frameLimit(); }
+
 		// —— 字号自适应（全量转发 window.h API：应用层无需 getWindow() 绕行）——
 		void setFontLoader(std::function<bool(float)> loader) { m_Window.setFontLoader(std::move(loader)); }
 		void addAuxFont(float scale, ImFont** out = nullptr) { m_Window.addAuxFont(scale, out); }
@@ -126,6 +136,10 @@ namespace Mk {
 		void watchFileDialog(Dlg& dlg, std::function<void(std::string)> onDone) {
 			m_Window.watchFileDialog(dlg, std::move(onDone));
 		}
+
+
+		// 每帧逻辑（转发）：user UI 之前分发，布局拿到的就是本帧状态
+		void onFrame(std::function<void()> fn) { m_Window.onFrame(std::move(fn)); }
 
 		// GLFW 窗口句柄（关闭后为 nullptr）
 		GLFWwindow* getHandle() const {

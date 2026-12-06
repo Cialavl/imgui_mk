@@ -57,7 +57,7 @@ TEST(Wg2Component, StaticTabBarSupportsButtonsFlagsAndCloseRequest) {
 
 	tabs.closeRequest = "Main";
 	h.inFrame([&] { layout(tabs, Rect{0.0f, 0.0f, 240.0f, 100.0f}); });
-	EXPECT_TRUE(tabs.closeRequest.empty());   // 已在 BeginTabBar 后消费
+	EXPECT_TRUE(tabs.closeRequest.empty());   // 已在 TabBar 绘制时消费
 }
 
 TEST(Wg2Component, RuntimeTabsSupportPerItemFlagsAndCloseNotification) {
@@ -113,4 +113,189 @@ TEST(Wg2Component, StaticTabBarKeepsTabsWithSameTitleApart) {
 	EXPECT_GE(twoBody.drawCount - twoBefore, 1);
 	EXPECT_EQ(oneBody.drawCount - oneBefore, 0);
 	two.flags = 0;
+}
+
+// 按钮页签条：点标题按钮切页（不再依赖 ImGui 原生页签的选中逻辑）
+TEST(Wg2Component, StaticTabBarButtonStripSwitchesPageOnClick) {
+	Harness h;
+	TabBar<Id("strip-tabs"),
+		Tab<Id("strip-a"), RectProbe<Id("strip-a-body")>>,
+		Tab<Id("strip-b"), RectProbe<Id("strip-b-body")>>>
+		tabs;
+	tabs.at<Id("strip-a")>().title = "One";
+	tabs.at<Id("strip-b")>().title = "Two";
+	auto& bodyA = tabs.at<Id("strip-a"), Id("strip-a-body")>();
+	auto& bodyB = tabs.at<Id("strip-b"), Id("strip-b-body")>();
+	bodyA.h = 8.0f;
+	bodyB.h = 8.0f;
+
+	const Rect bar{10.0f, 10.0f, 240.0f, 100.0f};
+	auto frame = [&] { layout(tabs, bar); };
+	float clickX = 0.0f, clickY = 0.0f;
+	h.inFrame([&] {   // 字体度量只在帧内可用：条宽/条高在帧内算好
+		layout(tabs, bar);
+		clickX = bar.x + tabs.headerWidth(0) + ImGui::GetStyle().ItemSpacing.x
+			+ tabs.headerWidth(1) * 0.5f;
+		clickY = bar.y + ImGui::GetFrameHeight() * 0.5f;
+	});
+	EXPECT_EQ(tabs.active, 0);
+	EXPECT_EQ(bodyB.drawCount, 0);
+
+	h.click(clickX, clickY, frame);
+	EXPECT_EQ(tabs.active, 1);
+	EXPECT_GE(bodyB.drawCount, 1);
+}
+
+// 内容区用引擎可见性开合：非当前页 setVisible(false)——不参与布局/命中/绘制
+TEST(Wg2Component, StaticTabBarTogglesPageVisibilityByActivePage) {
+	Harness h;
+	TabBar<Id("vis-tabs"),
+		Tab<Id("vis-a"), RectProbe<Id("vis-a-body")>>,
+		Tab<Id("vis-b"), RectProbe<Id("vis-b-body")>>>
+		tabs;
+	tabs.at<Id("vis-a")>().title = "A";
+	tabs.at<Id("vis-b")>().title = "B";
+	auto& tabA = tabs.at<Id("vis-a")>();
+	auto& tabB = tabs.at<Id("vis-b")>();
+	auto& bodyA = tabs.at<Id("vis-a"), Id("vis-a-body")>();
+	auto& bodyB = tabs.at<Id("vis-b"), Id("vis-b-body")>();
+	bodyA.h = 8.0f;
+	bodyB.h = 8.0f;
+
+	h.inFrame([&] { layout(tabs, Rect{0.0f, 0.0f, 240.0f, 100.0f}); });
+	EXPECT_TRUE(widgetChrome(tabA).visible);
+	EXPECT_FALSE(widgetChrome(tabB).visible);
+	const int aBefore = bodyA.drawCount;
+
+	tabs.select(1);
+	h.inFrame([&] { layout(tabs, Rect{0.0f, 0.0f, 240.0f, 100.0f}); });
+	EXPECT_FALSE(widgetChrome(tabA).visible);
+	EXPECT_TRUE(widgetChrome(tabB).visible);
+	EXPECT_EQ(bodyA.drawCount, aBefore);   // 隐藏页不再绘制
+	EXPECT_GE(bodyB.drawCount, 1);
+}
+
+// 可关闭页签：closeRequest 命中标题且页签带 open 指针 ⇒ 置 false，并回落到未关闭页
+TEST(Wg2Component, StaticTabBarClosesPageThroughOpenPointer) {
+	Harness h;
+	bool openA = true;
+	bool openB = true;
+	TabBar<Id("close-tabs"),
+		Tab<Id("close-a"), RectProbe<Id("close-a-body")>>,
+		Tab<Id("close-b"), RectProbe<Id("close-b-body")>>>
+		tabs;
+	tabs.at<Id("close-a")>().title = "A";
+	tabs.at<Id("close-a")>().open = &openA;
+	tabs.at<Id("close-b")>().title = "B";
+	tabs.at<Id("close-b")>().open = &openB;
+	auto& bodyA = tabs.at<Id("close-a"), Id("close-a-body")>();
+	auto& bodyB = tabs.at<Id("close-b"), Id("close-b-body")>();
+	bodyA.h = 8.0f;
+	bodyB.h = 8.0f;
+
+	auto frame = [&] { layout(tabs, Rect{0.0f, 0.0f, 240.0f, 100.0f}); };
+	h.inFrame(frame);
+	EXPECT_EQ(tabs.active, 0);
+
+	tabs.closeRequest = "A";
+	h.inFrame(frame);
+	EXPECT_FALSE(openA);
+	EXPECT_EQ(tabs.active, 1);   // 当前页被关 ⇒ 落到第一个未关闭页
+	EXPECT_GE(bodyB.drawCount, 1);
+}
+
+// 条上按钮：前导/尾巴两种位置，onClick 生效且不计入页序号
+TEST(Wg2Component, StaticTabBarStripButtonsFireWithoutChangingPageIndices) {
+	Harness h;
+	TabBar<Id("btn-tabs"),
+		TabItemButton<Id("lead-add")>,
+		Tab<Id("btn-a"), RectProbe<Id("btn-a-body")>>,
+		Tab<Id("btn-b"), RectProbe<Id("btn-b-body")>>,
+		TabItemButton<Id("trail-add")>>
+		tabs;
+	tabs.at<Id("lead-add")>().title = "<";
+	tabs.at<Id("btn-a")>().title = "A";
+	tabs.at<Id("btn-b")>().title = "B";
+	tabs.at<Id("trail-add")>().title = "+";
+	tabs.at<Id("trail-add")>().flags = ImGuiTabItemFlags_Trailing;   // 贴条右端
+	int clicks = 0;
+	tabs.at<Id("lead-add")>().onClick = [&] { ++clicks; };
+	tabs.at<Id("trail-add")>().onClick = [&] { ++clicks; };
+	EXPECT_EQ(tabs.pageCount(), 2);   // 条上按钮不占页序号
+
+	const Rect bar{10.0f, 10.0f, 240.0f, 100.0f};
+	auto frame = [&] { layout(tabs, bar); };
+	float leadX = 0.0f, trailX = 0.0f, clickY = 0.0f;
+	h.inFrame([&] {
+		layout(tabs, bar);
+		const float padX = ImGui::GetStyle().FramePadding.x;
+		leadX = bar.x + detail::tabHeaderWidth("<", padX) * 0.5f;
+		trailX = bar.x + bar.w - detail::tabHeaderWidth("+", padX) * 0.5f;   // 尾巴按钮贴右端
+		clickY = bar.y + ImGui::GetFrameHeight() * 0.5f;
+	});
+	h.click(leadX, clickY, frame);
+	EXPECT_EQ(clicks, 1);
+	h.click(trailX, clickY, frame);
+	EXPECT_EQ(clicks, 2);
+	EXPECT_EQ(tabs.active, 0);        // 条上按钮不切页
+}
+
+// 关闭按钮：靠页签 ID 隔离——同名标题下只关自己那颗
+TEST(Wg2Component, StaticTabBarCloseButtonClosesOnlyItsOwnPage) {
+	Harness h;
+	bool openA = true;
+	bool openB = true;
+	TabBar<Id("x-tabs"),
+		Tab<Id("x-a"), RectProbe<Id("x-a-body")>>,
+		Tab<Id("x-b"), RectProbe<Id("x-b-body")>>>
+		tabs;
+	tabs.at<Id("x-a")>().title = "Same";
+	tabs.at<Id("x-a")>().open = &openA;
+	tabs.at<Id("x-b")>().title = "Same";
+	tabs.at<Id("x-b")>().open = &openB;
+	auto& bodyB = tabs.at<Id("x-b"), Id("x-b-body")>();
+	bodyB.h = 8.0f;
+
+	const Rect bar{10.0f, 10.0f, 240.0f, 100.0f};
+	auto frame = [&] { layout(tabs, bar); };
+	float closeX = 0.0f, clickY = 0.0f;
+	h.inFrame([&] {
+		layout(tabs, bar);
+		const float padX = ImGui::GetStyle().FramePadding.x;
+		const float hwA = detail::tabHeaderWidth("Same", padX) + ImGui::GetFrameHeight();   // 标题 + 关闭钮
+		closeX = bar.x + hwA - ImGui::GetFrameHeight() * 0.5f;
+		clickY = bar.y + ImGui::GetFrameHeight() * 0.5f;
+	});
+	h.click(closeX, clickY, frame);
+	EXPECT_FALSE(openA);
+	EXPECT_TRUE(openB);   // 同名页签的关闭钮没有串到第二颗
+	h.inFrame(frame);
+	EXPECT_EQ(tabs.active, 1);   // 当前页被关，回落到未关闭页
+	EXPECT_GE(bodyB.drawCount, 1);
+}
+
+// 覆盖项一致性：barHeight/spacing/padding 改的是「hint 与 draw 同一份几何」
+TEST(Wg2Component, StaticTabBarOverridesKeepHintAndDrawInSync) {
+	Harness h;
+	TabBar<Id("ov-tabs"), Tab<Id("ov-a"), RectProbe<Id("ov-body")>>> tabs;
+	tabs.at<Id("ov-a")>().title = "A";
+	tabs.at<Id("ov-a"), Id("ov-body")>().h = 10.0f;
+	tabs.barHeight = 30.0f;
+	tabs.spacing = 7.0f;
+	tabs.padding = ImVec2(10.0f, 5.0f);
+
+	h.inFrame([&] {
+		EXPECT_NEAR(tabs.hint(Size{200.0f, 0.0f}).h, 30.0f + 7.0f + 10.0f, 0.01f);
+		layout(tabs, Rect{5.0f, 6.0f, 200.0f, 100.0f});
+		const Rect& body = tabs.at<Id("ov-a"), Id("ov-body")>().last;
+		EXPECT_FLOAT_EQ(body.y, 6.0f + 30.0f + 7.0f);   // 条高 + 间距
+		EXPECT_FLOAT_EQ(body.x, 5.0f);
+		EXPECT_FLOAT_EQ(body.w, 200.0f);
+	});
+
+	tabs.barHeight = 0.0f;   // 条高改由 padding.y 推导：字号 + 2*padding.y（X/Y 对称）
+	h.inFrame([&] {
+		const float bar = ImGui::GetFontSize() + 5.0f * 2.0f;
+		EXPECT_NEAR(tabs.hint(Size{200.0f, 0.0f}).h, bar + 7.0f + 10.0f, 0.01f);
+	});
 }

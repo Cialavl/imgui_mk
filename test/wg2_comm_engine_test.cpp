@@ -95,7 +95,7 @@ TEST(Wg2Comm, BroadcastReachesEveryRegisteredWindow) {
 	EXPECT_FLOAT_EQ(w1->lastScale, 27.0f);
 	EXPECT_FLOAT_EQ(w2->lastScale, 27.0f);
 
-	// 假 Impl 没有 m_Handle/m_LastBakedSize → 编译期走 0 分支
+	// 假 Impl 没有 m_Handle/m_TargetFontSize → 编译期走 0 分支
 	EXPECT_FLOAT_EQ(engine.fontSize(), 0.0f);
 }
 
