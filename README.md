@@ -11,6 +11,7 @@ C++23 GUI 库：封装 ImGui + GLFW + OpenGL，Windows 优先。唯一的控件�
 | `imgui_mk/` | 库（头部为主）：`window.h/mkui.h/Mainwindow.h` + `ui/`（wg 体系四头：wg.h / wg_controls.h / wg_style.h / wg_file.h）+ `string_mk/` |
 | `apps/gallery/` | 控件画廊（wg 全量展示，双窗口 + 文件对话框 + 主题） |
 | `test/` | GUI 示例（test/test2/test3 + test16..20 wg 验证）+ gtest 单元测试 |
+| `tutorials/` | 教学课程（13 课 + 2 附录），独立 CMake 工程，经 `find_package(mkui)` 使用已安装的包 |
 
 ## 构建
 
@@ -38,6 +39,19 @@ GLFW 默认由源码编译（静态）。`imgui/`、`glad/` 树内 vendored。
 cmake --install out/build/x64-Release --prefix C:/Cpp_Libs/mt/Release/mkui
 ```
 
-输出 `include/` + `lib/{imgui_mk,imgui,glad}.lib` + `lib/cmake/mkui/`；
+输出 `include/` + `lib/{imgui_mk,imgui,glad}.lib` + `lib/cmake/mkui/` + `docs/`；
 消费方 `set(CMAKE_PREFIX_PATH "C:/Cpp_Libs/mt/Release/mkui")` 后 `find_package(mkui REQUIRED)`，
 目标 `Mk::mkui`（/MT 静态运行库，glfw3 由消费方环境提供）。
+
+文档随包安装到 `<prefix>/docs/`：
+
+```
+docs/README.md             lib.README（本文件）
+docs/tutorials/            教学课程（README + lessons/*.md，13 课 + 2 附录）
+docs/test/README.md        测试体系说明
+docs/wg2/README.md         wg2 控件层说明
+docs/gallery/README.md     画廊应用说明（apps/ 就位时）
+```
+
+只要库、不要文档：`-DMKUI_INSTALL_DOCS=OFF`；也可单独装/更新文档
+`cmake --install <build-dir> --component docs --prefix <prefix>`。
