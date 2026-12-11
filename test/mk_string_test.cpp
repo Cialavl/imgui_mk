@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
-#include <string_mk/mk_string.h>
-#include <cstring>
-#include <utility>
+
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // mk::string<N> 固定容量字符串的基础行为
 TEST(MkString, DefaultConstructor) {
@@ -110,7 +113,7 @@ TEST(MkString, ElementAccess) {
 	s[0] = 'X';
 	EXPECT_EQ(s.std_str(), "Xbc");
 
-	// 可写 data()（ImGui InputText 场景）+ assign 重设
+	// 可写 data()（文本输入控件场景）+ assign 重设
 	std::memcpy(s.data(), "new", 3);
 	s.assign("replaced");
 	EXPECT_EQ(s.std_str(), "replaced");

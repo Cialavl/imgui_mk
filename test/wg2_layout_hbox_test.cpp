@@ -1,6 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第二层 · HBox：列排布不溢出、收缩、hint 聚合
 

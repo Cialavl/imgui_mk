@@ -1,8 +1,10 @@
+module;
 #include <gtest/gtest.h>
-#include "wg2_test_harness.h"
-#include <array>
-#include <string>
-#include <vector>
+
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 using wg2test::Harness;
@@ -11,10 +13,10 @@ TEST(Wg2Component, ExtendedButtonsAndLinksRespondToClicks) {
 	Harness h;
 	int invisibleClicks = 0, arrowClicks = 0, linkClicks = 0;
 	InvisibleButton<Id("invisible")> invisible;
-	invisible.size = ImVec2(80.0f, 24.0f);
+	invisible.size = Vec2(80.0f, 24.0f);
 	invisible.onClick = [&] { ++invisibleClicks; };
 	ArrowButton<Id("arrow")> arrow;
-	arrow.direction = ImGuiDir_Down;
+	arrow.direction = Dir::Down;
 	arrow.onClick = [&] { ++arrowClicks; };
 	TextLink<Id("link")> link;
 	link.label = "Open details";
@@ -68,11 +70,11 @@ TEST(Wg2Component, ExtendedDisplayHelpersDrawWithNativeOptions) {
 		Value<Id("value-float"), float> vf; vf.prefix = "float"; vf.value = 0.5f; vf.floatFormat = "%.2f"; layout(vf, Rect{20.0f, 325.0f, 120.0f, 20.0f});
 
 		ImageButton<Id("image-full")> image;
-		image.size = ImVec2(32.0f, 32.0f);
-		image.uv0 = ImVec2(0.25f, 0.25f);
-		image.uv1 = ImVec2(0.75f, 0.75f);
-		image.background = ImVec4(0.1f, 0.1f, 0.1f, 1.0f);
-		image.tint = ImVec4(1.0f, 0.9f, 0.8f, 1.0f);
+		image.size = Vec2(32.0f, 32.0f);
+		image.uv0 = Vec2(0.25f, 0.25f);
+		image.uv1 = Vec2(0.75f, 0.75f);
+		image.background = Vec4(0.1f, 0.1f, 0.1f, 1.0f);
+		image.tint = Vec4(1.0f, 0.9f, 0.8f, 1.0f);
 		layout(image, Rect{20.0f, 360.0f, 32.0f, 32.0f});
 	});
 }
@@ -81,9 +83,9 @@ TEST(Wg2Component, ColorButtonAndExtendedColorOptionsDraw) {
 	Harness h;
 	int clicks = 0;
 	ColorButton<Id("color-button")> button;
-	button.color = ImVec4(0.2f, 0.4f, 0.8f, 0.5f);
-	button.flags = ImGuiColorEditFlags_AlphaPreviewHalf;
-	button.size = ImVec2(48.0f, 24.0f);
+	button.color = Vec4(0.2f, 0.4f, 0.8f, 0.5f);
+	button.flags = coloreditflags::AlphaPreviewHalf;
+	button.size = Vec2(48.0f, 24.0f);
 	button.onClick = [&] { ++clicks; };
 	auto body = [&] { layout(button, Rect{20.0f, 20.0f, 48.0f, 24.0f}); };
 	h.click(30.0f, 30.0f, body);
@@ -92,15 +94,15 @@ TEST(Wg2Component, ColorButtonAndExtendedColorOptionsDraw) {
 	std::array<float, 3> rgb{0.1f, 0.2f, 0.3f};
 	std::array<float, 4> rgba{0.1f, 0.2f, 0.3f, 0.4f};
 	h.inFrame([&] {
-		setColorEditOptions(ImGuiColorEditFlags_DisplayRGB);
+		setColorEditOptions(coloreditflags::DisplayRGB);
 		ColorEdit3<Id("color-edit-full")> edit;
 		edit.color = &rgb;
-		edit.flags = ImGuiColorEditFlags_DisplayRGB;
+		edit.flags = coloreditflags::DisplayRGB;
 		layout(edit, Rect{20.0f, 60.0f, 260.0f, 24.0f});
 		ColorPicker4<Id("color-picker-full")> picker;
 		picker.color = &rgba;
 		picker.refColor = &rgba;
-		picker.flags = ImGuiColorEditFlags_DisplayRGB;
+		picker.flags = coloreditflags::DisplayRGB;
 		layout(picker, Rect{20.0f, 100.0f, 260.0f, 320.0f});
 	});
 }

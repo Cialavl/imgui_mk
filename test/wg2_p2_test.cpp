@@ -1,10 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-
-#include <imgui_mk/ui/wg2/wg2.h>
-
-#include <string>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 
@@ -12,16 +12,15 @@ using namespace Mk::wg2;
 
 TEST(Wg2P2, DensityScalesSpacing) {
 	wg2test::Harness h;
-	ImGuiContext* ctx = ImGui::GetCurrentContext();
 
-	applyTheme(ctx, Theme::dark().withDensity(1.0f));
-	const ImVec2 base = ImGui::GetStyle().FramePadding;
+	applyTheme(Theme::dark().withDensity(1.0f));
+	const Vec2 base = Mk::wg2::backend::Style().framePadding;
 
-	applyTheme(ctx, Theme::dark().withDensity(0.5f));
-	EXPECT_LT(ImGui::GetStyle().FramePadding.y, base.y);
+	applyTheme(Theme::dark().withDensity(0.5f));
+	EXPECT_LT(Mk::wg2::backend::Style().framePadding.y, base.y);
 
-	applyTheme(ctx, Theme::dark().withDensity(2.0f));
-	EXPECT_GT(ImGui::GetStyle().FramePadding.y, base.y);
+	applyTheme(Theme::dark().withDensity(2.0f));
+	EXPECT_GT(Mk::wg2::backend::Style().framePadding.y, base.y);
 }
 
 TEST(Wg2P2, ThemeTokensExposeRoles) {

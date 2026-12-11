@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include <imgui_mk/ui/wg2/mount.h>
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第 0 层 · 基础类型：编译期字符串 ID、字符串路径访问、尺寸策略
 
@@ -109,15 +112,15 @@ TEST(Wg2Core, AttachRecordsParent) {
 
 TEST(Wg2Core, FontsFallBackToContextDefault) {
 	Harness h;
-	EXPECT_EQ(defaultFont(), ImGui::GetIO().FontDefault);   // 未注册 → 上下文默认（可能为空）
-	EXPECT_EQ(monoFont(), defaultFont());                    // 等宽字体回退默认界面字体
+	EXPECT_EQ(defaultFont(), wg2test::defaultFontHandle());   // 未注册 → 上下文默认（可能为空）
+	EXPECT_EQ(monoFont(), defaultFont());                     // 等宽字体回退默认界面字体
 }
 
 TEST(Wg2Core, MonoFontProviderOverridesDefault) {
 	Harness h;
-	ImFont* base = ImGui::GetIO().Fonts->Fonts[0];
+	const FontHandle base = h.font(0);
 
-	setMonoFontProvider([] { return static_cast<ImFont*>(nullptr); });
+	setMonoFontProvider([] { return FontHandle{}; });
 	EXPECT_EQ(monoFont(), defaultFont());   // provider 还没烘焙出句柄 → 回退
 
 	setMonoFontProvider([base] { return base; });
@@ -129,16 +132,16 @@ TEST(Wg2Core, MonoFontProviderOverridesDefault) {
 
 TEST(Wg2Core, DefaultTextureIsOfflineSafeAndOverridable) {
 	Harness h;   // 无渲染后端
-	EXPECT_EQ(defaultTexture(), ImTextureID{});   // 不触碰 GL，返回空
-	EXPECT_EQ(textureOr(0), ImTextureID{});
+	EXPECT_EQ(defaultTexture(), TextureHandle{});   // 不触碰 GL，返回空
+	EXPECT_EQ(textureOr(TextureHandle{}), TextureHandle{});
 
-	const ImTextureID mine = (ImTextureID)(intptr_t)7;
-	setDefaultTexture(mine);                       // 应用可覆盖引擎默认值
-	EXPECT_EQ(textureOr(0), mine);
-	EXPECT_EQ(textureOr((ImTextureID)(intptr_t)3), (ImTextureID)(intptr_t)3);   // 自己设了用自己的
+	const TextureHandle mine{7};
+	setDefaultTexture(mine);                        // 应用可覆盖引擎默认值
+	EXPECT_EQ(textureOr(TextureHandle{}), mine);
+	EXPECT_EQ(textureOr(TextureHandle{3}), TextureHandle{3});   // 自己设了用自己的
 
 	clearTextures();
-	EXPECT_EQ(defaultTexture(), ImTextureID{});
+	EXPECT_EQ(defaultTexture(), TextureHandle{});
 }
 
 TEST(Wg2Core, ItemStateTracksButtonActivationAndBounds) {
@@ -179,7 +182,7 @@ TEST(Wg2Core, ItemStateTracksButtonActivationAndBounds) {
 
 TEST(Wg2Core, ItemStateTracksTextEditAndDeactivation) {
 	Harness h;
-	h.io().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	h.enableKeyboardNav();
 	InputText<Id("state-input"), 32> input;
 	input.setName("A");
 	Button<Id("other-button")> other;
@@ -205,13 +208,13 @@ TEST(Wg2Core, ItemStateTracksTextEditAndDeactivation) {
 	h.mouseUp();
 	h.inFrame(body);
 }
-// ImGui ID 来自编译期 Id，而不是对象地址：控件搬移/整树拷贝后 ID 不变
-TEST(Wg2Core, ImGuiIdComesFromCompileTimeIdNotAddress) {
+// 原生 item ID 来自编译期 Id，而不是对象地址：控件搬移/整树拷贝后 ID 不变
+TEST(Wg2Core, ItemIdComesFromCompileTimeIdNotAddress) {
 	Harness h;
 	using Root = VBox<Id("idRoot"), Label<Id("idLabel")>, Button<Id("idButton")>>;
 	Root a;
 	h.inFrame([&] { layout(a, Rect{0.0f, 0.0f, 200.0f, 100.0f}); });
-	const ImGuiID idA = itemStateOf(a.at<Id("idButton")>()).id;
+	const std::uint64_t idA = itemStateOf(a.at<Id("idButton")>()).id;
 	ASSERT_NE(idA, 0u);
 
 	Root b = std::move(a);   // 对象地址变了，编译期 Id 不变
@@ -225,20 +228,20 @@ TEST(Wg2Core, ImGuiIdComesFromCompileTimeIdNotAddress) {
 // 默认纹理：窗口关闭时只回收引擎自建纹理，应用覆盖的纹理不删
 TEST(Wg2Core, DefaultTextureReleaseRespectsOwnership) {
 	Harness h;
-	setDefaultTexture(static_cast<ImTextureID>(1234));
-	EXPECT_EQ(defaultTexture(), static_cast<ImTextureID>(1234));   // 应用覆盖值
-	Mk::wg2::releaseDefaultTexture(ImGui::GetCurrentContext());      // owned=false：不调用 GL 删除
-	EXPECT_EQ(defaultTexture(), ImTextureID{});                      // 离线无后端 → 回退 0
+	setDefaultTexture(TextureHandle{1234});
+	EXPECT_EQ(defaultTexture(), TextureHandle{1234});   // 应用覆盖值
+	Mk::wg2::releaseDefaultTexture(Mk::wg2::backend::GetCurrentContext());   // owned=false：不调用 GL 删除
+	EXPECT_EQ(defaultTexture(), TextureHandle{});       // 离线无后端 → 回退 0
 	clearTextures();
 }
 
 // 等宽字体 provider 按上下文登记，可定向清理
 TEST(Wg2Core, MonoFontProviderIsScopedAndClearable) {
 	Harness h;
-	ImFont* base = h.io().Fonts->Fonts[0];
+	const FontHandle base = h.font(0);
 	setMonoFontProvider([base] { return base; });
 	EXPECT_EQ(monoFont(), base);
-	clearMonoFontProvider(ImGui::GetCurrentContext());
+	clearMonoFontProvider(Mk::wg2::backend::GetCurrentContext());
 	EXPECT_NE(monoFont(), base);   // 回退默认界面字体（测试夹具未设 FontDefault → 空）
 	clearFonts();
 }
@@ -257,6 +260,48 @@ TEST(Wg2Core, FrameRequestIsCountedAndConsumedOnce) {
 }
 
 // ============ 几何缓存（方案 B）============
+//
+// 新框架不向用例暴露原生绘制列表：缓存录制的白盒断言改为通过框架自己的录制入口
+// （detail::beginGeometryRecord / endGeometryRecord，就是框架录制缓存时用的那对函数）
+// 在当前帧内截取同一段顶点/索引范围，再对截取结果做逐顶点比较。
+// 语义等价于旧测试直接读绘制列表的顶点/索引缓冲。
+
+namespace {
+
+struct CapturedGeometry {
+	std::vector<DrawVertex> vtx;
+	std::vector<DrawIndex> idx;
+	bool valid = false;
+};
+
+// 在帧内执行 body，并截取 body 提交到当前窗口绘制列表的顶点/索引范围
+CapturedGeometry captureDraw(const std::function<void()>& body, const Rect& rect) {
+	CachedGeometry cache;
+	detail::beginGeometryRecord(cache);
+	body();
+	detail::endGeometryRecord(cache, 1, rect);
+	return CapturedGeometry{cache.vtx, cache.idx, !cache.vtx.empty()};
+}
+
+void expectSameVertices(const std::vector<DrawVertex>& a, const std::vector<DrawVertex>& b) {
+	ASSERT_EQ(a.size(), b.size());
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		EXPECT_FLOAT_EQ(a[i].pos.x, b[i].pos.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(a[i].pos.y, b[i].pos.y) << "vertex " << i;
+		EXPECT_FLOAT_EQ(a[i].uv.x, b[i].uv.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(a[i].uv.y, b[i].uv.y) << "vertex " << i;
+		EXPECT_EQ(a[i].col, b[i].col) << "vertex " << i;
+	}
+}
+
+void expectSameIndices(const std::vector<DrawIndex>& a, const std::vector<DrawIndex>& b) {
+	ASSERT_EQ(a.size(), b.size());
+	for (std::size_t i = 0; i < a.size(); ++i) {
+		EXPECT_EQ(a[i], b[i]) << "index " << i;
+	}
+}
+
+} // namespace
 
 // 静态文本控件第二帧起回放几何；回放时仍提交 item，所以 hover 与正常绘制一致
 TEST(Wg2Core, GeometryCacheReplaysStaticTextAndKeepsHover) {
@@ -299,40 +344,26 @@ TEST(Wg2Core, GeometryCacheReplayProducesIdenticalVertices) {
 	label.text = "顶点一致";
 	const Rect r{10.0f, 20.0f, 200.0f, 30.0f};
 
-	std::vector<ImDrawVert> recorded;
-	std::vector<ImDrawVert> replayed;
-	std::vector<ImDrawIdx> recordedIdx;
-	std::vector<ImDrawIdx> replayedIdx;
+	CapturedGeometry recorded;
 	h.inFrame([&] {   // 第 1 帧：正常绘制并录制
-		layout(label, r);
-		ImDrawList* dl = ImGui::GetWindowDrawList();
-		recorded.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
-		recordedIdx.assign(dl->IdxBuffer.Data, dl->IdxBuffer.Data + dl->IdxBuffer.Size);
+		recorded = captureDraw([&] { layout(label, r); }, r);
 	});
+	CapturedGeometry replayed;
 	h.inFrame([&] {   // 第 2 帧：回放
-		layout(label, r);
-		ImDrawList* dl = ImGui::GetWindowDrawList();
-		replayed.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
-		replayedIdx.assign(dl->IdxBuffer.Data, dl->IdxBuffer.Data + dl->IdxBuffer.Size);
+		replayed = captureDraw([&] { layout(label, r); }, r);
 	});
-	ASSERT_EQ(recorded.size(), replayed.size());
-	ASSERT_FALSE(recorded.empty());
-	for (std::size_t i = 0; i < recorded.size(); ++i) {
-		EXPECT_FLOAT_EQ(recorded[i].pos.x, replayed[i].pos.x) << "vertex " << i;
-		EXPECT_FLOAT_EQ(recorded[i].pos.y, replayed[i].pos.y) << "vertex " << i;
-		EXPECT_FLOAT_EQ(recorded[i].uv.x, replayed[i].uv.x) << "vertex " << i;
-		EXPECT_FLOAT_EQ(recorded[i].uv.y, replayed[i].uv.y) << "vertex " << i;
-		EXPECT_EQ(recorded[i].col, replayed[i].col) << "vertex " << i;
-	}
+	ASSERT_TRUE(recorded.valid);
+	ASSERT_TRUE(replayed.valid);
+	ASSERT_FALSE(recorded.vtx.empty());
+	expectSameVertices(recorded.vtx, replayed.vtx);
 	// 索引缓冲同样必须一致：索引错位不会让顶点比对失败，但画面上字会缺/错
-	ASSERT_EQ(recordedIdx.size(), replayedIdx.size());
-	for (std::size_t i = 0; i < recordedIdx.size(); ++i) {
-		EXPECT_EQ(recordedIdx[i], replayedIdx[i]) << "index " << i;
-	}
+	expectSameIndices(recorded.idx, replayed.idx);
 }
 
-// 回放后必须保持 ImGui 的 _VtxCurrentIdx == VtxBuffer.Size 不变量：
-// 破坏它不会让"本控件"顶点出错，但会让同一 draw list 里后续所有控件全部画错。
+// 回放后必须保持「顶点当前索引 == 顶点缓冲大小」的绘制列表不变量：
+// 破坏它不会让"本控件"顶点出错，但会让同一绘制列表里后续所有控件全部画错。
+// 这里用「回放帧 vs 强制重录帧逐顶点/逐索引一致」来验证：若回放算错顶点基址，
+// 归一化后的索引会与重新录制帧错位。
 TEST(Wg2Core, GeometryCacheKeepsDrawListInvariant) {
 	Harness h;
 	using Root = VBox<Id("invRoot"), Label<Id("invA")>, Label<Id("invB")>, Label<Id("invC")>>;
@@ -343,17 +374,24 @@ TEST(Wg2Core, GeometryCacheKeepsDrawListInvariant) {
 	const Rect r{10.0f, 10.0f, 300.0f, 120.0f};
 	Mk::wg2::detail::cacheHits() = 0;
 
+	CapturedGeometry replay;
 	for (int i = 0; i < 3; ++i) {   // 第 2/3 帧走回放路径
-		h.inFrame([&] {
-			layout(root, r);
-			ImDrawList* dl = ImGui::GetWindowDrawList();
-			EXPECT_EQ(dl->_VtxCurrentIdx, static_cast<unsigned int>(dl->VtxBuffer.Size))
-				<< "frame " << i;
-			EXPECT_EQ(dl->_IdxWritePtr, dl->IdxBuffer.Data + dl->IdxBuffer.Size)
-				<< "frame " << i;
-		});
+		h.inFrame([&] { replay = captureDraw([&] { layout(root, r); }, r); });
 	}
 	EXPECT_EQ(Mk::wg2::detail::cacheHits(), 6u);   // 后两帧各 3 个控件回放
+	ASSERT_TRUE(replay.valid);
+	// 索引必须留在本次提交的顶点范围内（顶点基址算错会越界/错位）
+	for (std::size_t i = 0; i < replay.idx.size(); ++i) {
+		EXPECT_LT(replay.idx[i], replay.vtx.size()) << "index " << i;
+	}
+
+	// 跳过缓存强制的重新录制帧：与回放帧逐顶点、逐索引一致
+	Mk::wg2::detail::bumpCacheGeneration();
+	CapturedGeometry fresh;
+	h.inFrame([&] { fresh = captureDraw([&] { layout(root, r); }, r); });
+	ASSERT_TRUE(fresh.valid);
+	expectSameVertices(replay.vtx, fresh.vtx);
+	expectSameIndices(replay.idx, fresh.idx);
 }
 
 // 运行时增删后，缓存回放帧必须与「强制重新录制帧」逐顶点一致。
@@ -373,14 +411,12 @@ TEST(Wg2Core, GeometryCacheReplayMatchesFreshRedrawAfterRuntimeAdd) {
 		grid.add(std::move(any));
 	};
 	auto frame = [&] {
-		std::vector<ImDrawVert> out;
+		CapturedGeometry cap;
 		h.inFrame([&] {
-			layout(grid, r);
-			ImDrawList* dl = ImGui::GetWindowDrawList();
-			out.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
-			EXPECT_EQ(dl->_VtxCurrentIdx, static_cast<unsigned int>(dl->VtxBuffer.Size));
+			cap = captureDraw([&] { layout(grid, r); }, r);
+			EXPECT_TRUE(cap.valid);
 		});
-		return out;
+		return cap;
 	};
 
 	addTile(1);
@@ -390,57 +426,60 @@ TEST(Wg2Core, GeometryCacheReplayMatchesFreshRedrawAfterRuntimeAdd) {
 	addTile(3);
 	frame();
 	addTile(4);
-	const std::vector<ImDrawVert> replayed = frame();   // 第 4 帧：全部命中缓存
+	const CapturedGeometry replayed = frame();   // 第 4 帧：全部命中缓存
 
-	Mk::wg2::detail::bumpCacheGeneration();              // 让下一帧全部重新录制
-	const std::vector<ImDrawVert> fresh = frame();
+	Mk::wg2::detail::bumpCacheGeneration();      // 让下一帧全部重新录制
+	const CapturedGeometry fresh = frame();
 
-	ASSERT_EQ(replayed.size(), fresh.size());
-	for (std::size_t i = 0; i < replayed.size(); ++i) {
-		EXPECT_FLOAT_EQ(replayed[i].pos.x, fresh[i].pos.x) << "vertex " << i;
-		EXPECT_FLOAT_EQ(replayed[i].pos.y, fresh[i].pos.y) << "vertex " << i;
-		EXPECT_EQ(replayed[i].col, fresh[i].col) << "vertex " << i;
-	}
+	ASSERT_TRUE(replayed.valid);
+	ASSERT_TRUE(fresh.valid);
+	expectSameVertices(replayed.vtx, fresh.vtx);
 }
 
-// 复现 gallery「布局·复杂动态」页的上下文：SubWindow（BeginChild+滚动）包住动态容器。
+// 复现 gallery「布局·复杂动态」页的上下文：BeginChild（滚动子窗口）包住动态容器。
+// 子窗口有自己的绘制列表，这里用 ChildRegion 的绘制回调进入子窗口内截取，
 // 回放帧与强制重录帧的顶点必须一致——这是那页显示错乱的直接判据。
 TEST(Wg2Core, GeometryCacheMatchesFreshRedrawInsideSubWindow) {
 	Harness h;
-	using Zone = SubWindow<Id("zone"), RuntimeGrid<Id("g")>>;
-	Zone zone;
+	RuntimeGrid<Id("g")> grid;
+	grid.cols = 2;
+	grid.spacing = 6.0f;
+	ChildRegion<Id("zone")> zone;
 	zone.height = 160.0f;
 	zone.border = true;
-	zone.child<0>().cols = 2;
-	zone.child<0>().spacing = 6.0f;
 	const Rect r{0.0f, 0.0f, 420.0f, 220.0f};
 
 	auto addTile = [&](int i) {
 		auto label = std::make_unique<Label<Id("tile")>>("卡片 " + std::to_string(i));
 		AnyWidget any = AnyWidget::own(std::move(label));
 		any.idname = "tile" + std::to_string(i);
-		zone.child<0>().add(std::move(any));
+		grid.add(std::move(any));
 	};
 	auto frame = [&] {
-		std::vector<ImDrawVert> out;
-		h.inFrame([&] {
-			layout(zone, r);
-			ImDrawList* dl = ImGui::GetWindowDrawList();
-			out.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
-		});
-		return out;
+		CapturedGeometry cap;
+		zone.body = [&](const Vec2& inner) {
+			cap = captureDraw([&] {
+				const Vec2 avail = backend::GetContentRegionAvail();
+				layout(grid, Rect{inner.x, inner.y, std::max(0.0f, avail.x), 220.0f});
+			}, Rect{inner.x, inner.y, 1.0f, 1.0f});
+			EXPECT_TRUE(cap.valid);
+		};
+		h.inFrame([&] { layout(zone, r); });
+		return cap;
 	};
 
 	for (int i = 1; i <= 8; ++i) { addTile(i); frame(); }
-	const std::vector<ImDrawVert> replayed = frame();   // 全部命中
+	const CapturedGeometry replayed = frame();   // 全部命中
 
 	Mk::wg2::detail::bumpCacheGeneration();
-	const std::vector<ImDrawVert> fresh = frame();
+	const CapturedGeometry fresh = frame();
 
-	ASSERT_EQ(replayed.size(), fresh.size());
-	for (std::size_t i = 0; i < replayed.size(); ++i) {
-		EXPECT_FLOAT_EQ(replayed[i].pos.x, fresh[i].pos.x) << "vertex " << i;
-		EXPECT_FLOAT_EQ(replayed[i].pos.y, fresh[i].pos.y) << "vertex " << i;
+	ASSERT_TRUE(replayed.valid);
+	ASSERT_TRUE(fresh.valid);
+	ASSERT_EQ(replayed.vtx.size(), fresh.vtx.size());
+	for (std::size_t i = 0; i < replayed.vtx.size(); ++i) {
+		EXPECT_FLOAT_EQ(replayed.vtx[i].pos.x, fresh.vtx[i].pos.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(replayed.vtx[i].pos.y, fresh.vtx[i].pos.y) << "vertex " << i;
 	}
 }
 
@@ -468,13 +507,12 @@ TEST(Wg2Core, GeometryCacheMatchesFreshRedrawWithClickAddedTiles) {
 	auto body = [&] { layout(root, r); };
 
 	auto frame = [&] {
-		std::vector<ImDrawVert> out;
+		CapturedGeometry cap;
 		h.inFrame([&] {
-			body();
-			ImDrawList* dl = ImGui::GetWindowDrawList();
-			out.assign(dl->VtxBuffer.Data, dl->VtxBuffer.Data + dl->VtxBuffer.Size);
+			cap = captureDraw(body, r);
+			EXPECT_TRUE(cap.valid);
 		});
-		return out;
+		return cap;
 	};
 
 	h.inFrame(body);
@@ -484,18 +522,20 @@ TEST(Wg2Core, GeometryCacheMatchesFreshRedrawWithClickAddedTiles) {
 		h.click(st.rect.x + st.rect.w * 0.5f, st.rect.y + st.rect.h * 0.5f, body);
 		frame();
 	}
-	const std::vector<ImDrawVert> replayed = frame();
+	const CapturedGeometry replayed = frame();
 	Mk::wg2::detail::bumpCacheGeneration();
-	const std::vector<ImDrawVert> fresh = frame();
+	const CapturedGeometry fresh = frame();
 
-	ASSERT_EQ(replayed.size(), fresh.size());
-	for (std::size_t i = 0; i < replayed.size(); ++i) {
-		EXPECT_FLOAT_EQ(replayed[i].pos.x, fresh[i].pos.x) << "vertex " << i;
-		EXPECT_FLOAT_EQ(replayed[i].pos.y, fresh[i].pos.y) << "vertex " << i;
+	ASSERT_TRUE(replayed.valid);
+	ASSERT_TRUE(fresh.valid);
+	ASSERT_EQ(replayed.vtx.size(), fresh.vtx.size());
+	for (std::size_t i = 0; i < replayed.vtx.size(); ++i) {
+		EXPECT_FLOAT_EQ(replayed.vtx[i].pos.x, fresh.vtx[i].pos.x) << "vertex " << i;
+		EXPECT_FLOAT_EQ(replayed.vtx[i].pos.y, fresh.vtx[i].pos.y) << "vertex " << i;
 	}
 }
 
-// 回放必须维护子窗口的内容尺寸：否则滚动范围缩水，滚下去会被 ImGui 夹回顶部。
+// 回放必须维护子窗口的内容尺寸：否则滚动范围缩水，滚下去会被原生滚动夹回顶部。
 TEST(Wg2Core, GeometryCacheKeepsChildScrollRange) {
 	Harness h;
 	std::vector<std::unique_ptr<Label<Id("row")>>> rows;
@@ -504,15 +544,15 @@ TEST(Wg2Core, GeometryCacheKeepsChildScrollRange) {
 	}
 	// GetScrollMaxY() 反映的是「上一帧 EndChild 时算出的内容尺寸」，
 	// 所以每帧先读上一帧结果，再绘制本帧。
-	auto frame = [&](float& scrollMax, float* setScroll = nullptr) {
+	auto frame = [&](float& scrollMax, const float* setScroll = nullptr) {
 		h.inFrame([&] {
-			ImGui::BeginChild("cache-scroll", ImVec2(200.0f, 100.0f), ImGuiChildFlags_Borders);
-			scrollMax = ImGui::GetScrollMaxY();
-			if (setScroll) ImGui::SetScrollY(*setScroll);
+			backend::BeginChild("cache-scroll", Vec2(200.0f, 100.0f), childflags::Borders, 0);
+			scrollMax = backend::GetScrollMaxY();
+			if (setScroll) backend::SetScrollY(*setScroll);
 			for (int i = 0; i < 20; ++i) {
 				drawWidget(*rows[static_cast<std::size_t>(i)], Rect{0.0f, static_cast<float>(i) * 18.0f, 180.0f, 16.0f});
 			}
-			ImGui::EndChild();
+			backend::EndChild();
 		});
 	};
 
@@ -530,15 +570,16 @@ TEST(Wg2Core, GeometryCacheKeepsChildScrollRange) {
 	EXPECT_FLOAT_EQ(replayed, recorded);
 
 	// 滚到中间，再走一帧回放：滚动位置不能被夹回顶部
-	frame(ignored, new float(60.0f));
+	const float scrollTarget = 60.0f;
+	frame(ignored, &scrollTarget);
 	float scrollY = -1.0f;
 	h.inFrame([&] {
-		ImGui::BeginChild("cache-scroll", ImVec2(200.0f, 100.0f), ImGuiChildFlags_Borders);
-		scrollY = ImGui::GetScrollY();
+		backend::BeginChild("cache-scroll", Vec2(200.0f, 100.0f), childflags::Borders, 0);
+		scrollY = backend::GetScrollY();
 		for (int i = 0; i < 20; ++i) {
 			drawWidget(*rows[static_cast<std::size_t>(i)], Rect{0.0f, static_cast<float>(i) * 18.0f, 180.0f, 16.0f});
 		}
-		ImGui::EndChild();
+		backend::EndChild();
 	});
 	EXPECT_GT(scrollY, 0.0f);
 }

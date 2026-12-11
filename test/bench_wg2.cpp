@@ -1,3 +1,9 @@
+module mkui_bench;
+
+import std;
+import mkui;
+import mkui_test_support;
+
 // wg2 微基准（不进 ctest，手动运行）：文本度量 / 截断的每帧成本。
 //
 // 目的：验证「跨帧文本度量缓存」的收益。同一进程内对比两条路径：
@@ -5,16 +11,9 @@
 //   · 未命中路径：每帧换一批文本 —— 等价于优化前（帧号做 key，每帧必然 miss）
 // 两者之比就是该优化的实际加速比，不受机器噪声/页面差异影响。
 //
-// 用法：wg2_bench [文本条数] [帧数]
-#include <imgui.h>
-#include <imgui_mk/ui/wg2/style.h>   // Theme / applyTheme
-#include <imgui_mk/ui/wg2/wg2.h>
-
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <string>
-#include <vector>
+// 用法：wg2_bench
+//       条数/帧数经环境变量覆盖：WG2_BENCH_TEXTS（默认 512）、WG2_BENCH_FRAMES（默认 300）。
+// 离线上下文由测试夹具模块（wg2test::Harness）提供：不依赖 GLFW/GL。
 
 namespace {
 
@@ -40,77 +39,75 @@ struct Corpus {
 	}
 };
 
+// 一帧作用域：开帧/建宿主窗口 → 测量 → 关窗/提交，全程走夹具模块的离线上下文。
 struct FrameScope {
-	FrameScope() {
-		ImGui::NewFrame();
-		ImGui::Begin("wg2-bench");
-	}
-	~FrameScope() {
-		ImGui::End();
-		ImGui::Render();
-	}
+	explicit FrameScope(wg2test::Harness& harness) : harness_(harness) { harness_.beginFrame(); }
+	~FrameScope() { harness_.endFrame(); }
+	FrameScope(const FrameScope&) = delete;
+	FrameScope& operator=(const FrameScope&) = delete;
+
+private:
+	wg2test::Harness& harness_;
 };
 
 template <class F>
-double bench(const char* name, int texts, int frames, F&& body) {
+double bench(wg2test::Harness& harness, const char* name, int texts, int frames, F&& body) {
 	for (int f = 0; f < 10; ++f) {   // 预热
-		FrameScope fs;
+		FrameScope fs(harness);
 		body(f);
 	}
 	const auto t0 = std::chrono::steady_clock::now();
 	for (int f = 0; f < frames; ++f) {
-		FrameScope fs;
+		FrameScope fs(harness);
 		body(f);
 	}
 	const double total = std::chrono::duration<double, std::milli>(
 		std::chrono::steady_clock::now() - t0).count();
-	const double perFrame = total / frames;
+	const double perFrame = total / static_cast<double>(frames);
 	std::printf("%-34s %7.3f ms/frame   %6.2f us/条\n", name, perFrame,
 		perFrame * 1000.0 / static_cast<double>(texts));
 	return perFrame;
 }
 
+// 环境变量读取正整数（缺省/非法时用 fallback；至少为 1，避免除零）
+int envPositiveInt(const char* name, int fallback) {
+	const char* raw = std::getenv(name);
+	const int value = (raw && *raw) ? std::atoi(raw) : fallback;
+	return value > 0 ? value : fallback;
+}
+
 } // namespace
 
-int main(int argc, char** argv) {
-	const int texts = argc > 1 ? std::atoi(argv[1]) : 512;
-	const int frames = argc > 2 ? std::atoi(argv[2]) : 300;
+int runBench() {
+	const int texts = envPositiveInt("WG2_BENCH_TEXTS", 512);
+	const int frames = envPositiveInt("WG2_BENCH_FRAMES", 300);
 
-	ImGui::CreateContext();
-	ImGuiIO& io = ImGui::GetIO();
-	io.DisplaySize = ImVec2(1280.0f, 800.0f);
-	io.DeltaTime = 1.0f / 60.0f;
-	io.IniFilename = nullptr;
-	ImFontConfig cfg;
-	cfg.SizePixels = 16.0f;
-	io.Fonts->AddFontDefault(&cfg);
-	io.Fonts->Build();
-	io.Fonts->SetTexID((ImTextureID)(intptr_t)1);   // 1.92：离线夹具模拟后端已上传图集
-	Mk::wg2::applyTheme(ImGui::GetCurrentContext(), Mk::wg2::Theme::dark());
+	// 离线上下文（默认字体 / 主题 / 伪纹理），与单元测试同一套夹具
+	wg2test::Harness harness;
+	wg2test::setDisplaySize(Mk::wg2::Vec2(1280.0f, 800.0f));
 
 	Corpus corpus;
 	corpus.build(texts);
 
 	std::printf("== wg2 微基准：%d 条文本 × %d 帧 ==\n", texts, frames);
 
-	const double hit = bench("cachedTextSize（缓存命中）", texts, frames, [&](int) {
+	const double hit = bench(harness, "cachedTextSize（缓存命中）", texts, frames, [&](int) {
 		for (const auto& t : corpus.base) cachedTextSize(t);
 	});
-	const double miss = bench("cachedTextSize（每帧未命中）", texts, frames, [&](int f) {
+	const double miss = bench(harness, "cachedTextSize（每帧未命中）", texts, frames, [&](int f) {
 		corpus.mutate(f);
 		for (const auto& t : corpus.churn) cachedTextSize(t);
 	});
 	std::printf("  -> 度量缓存加速比 %.2fx\n\n", miss / (hit > 1e-9 ? hit : 1e-9));
 
-	const double ehit = bench("ellipsize（缓存命中）", texts, frames, [&](int) {
+	const double ehit = bench(harness, "ellipsize（缓存命中）", texts, frames, [&](int) {
 		for (const auto& t : corpus.base) ellipsize(t, 160.0f);
 	});
-	const double emiss = bench("ellipsize（每帧未命中）", texts, frames, [&](int f) {
+	const double emiss = bench(harness, "ellipsize（每帧未命中）", texts, frames, [&](int f) {
 		corpus.mutate(f);
 		for (const auto& t : corpus.churn) ellipsize(t, 160.0f);
 	});
 	std::printf("  -> 截断加速比 %.2fx\n", emiss / (ehit > 1e-9 ? ehit : 1e-9));
 
-	ImGui::DestroyContext();
 	return 0;
 }

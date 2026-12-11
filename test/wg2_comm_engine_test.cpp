@@ -1,9 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <imgui_mk/mkui.h>
-#include <memory>
-#include <stdexcept>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第四层 · 引擎层：单例与类型隔离、run() 调度、共享状态注册表、跨窗口广播、主题工具
 
@@ -29,7 +30,7 @@ TEST(Wg2Comm, DifferentWindowTypesHaveSeparateEngines) {
 }
 
 TEST(Wg2Comm, RunExitsWhenAllWindowsClosed) {
-	ASSERT_TRUE(glfwInit());   // run() 内部调用 glfwPollEvents()
+	// 不需要 GLFW 初始化：引擎事件轮询在无窗口环境下是安全空操作
 
 	auto impl = std::make_shared<LoopImpl>();   // maxRenders = 0 → 立刻要求关闭
 	Mk::mkui<LoopWindow>::RegistrationWindow().Registration(impl);
@@ -39,8 +40,6 @@ TEST(Wg2Comm, RunExitsWhenAllWindowsClosed) {
 }
 
 TEST(Wg2Comm, RunRendersUntilClosed) {
-	ASSERT_TRUE(glfwInit());
-
 	auto impl = std::make_shared<LoopImpl>();
 	impl->maxRenders = 3;
 	Mk::mkui<LoopWindow>::RegistrationWindow().Registration(impl);
@@ -109,7 +108,7 @@ TEST(Wg2Comm, BroadcastIsCompileTimeNoOpForMinimalImpl) {
 TEST(Wg2Comm, ThemeDefaultsAndMonitorScaling) {
 	const Theme saved = defaultTheme();
 
-	Theme custom = Theme::dark().withAccent(ImVec4(1.0f, 0.0f, 0.0f, 1.0f)).withFontSize(20.0f);
+	Theme custom = Theme::dark().withAccent(Mk::wg2::Vec4(1.0f, 0.0f, 0.0f, 1.0f)).withFontSize(20.0f);
 	setDefaultTheme(custom);
 	EXPECT_FLOAT_EQ(defaultTheme().fontSize, 20.0f);
 	EXPECT_FLOAT_EQ(defaultTheme().accent.x, 1.0f);

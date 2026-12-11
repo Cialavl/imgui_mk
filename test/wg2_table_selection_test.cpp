@@ -1,8 +1,10 @@
+module;
 #include <gtest/gtest.h>
-#include "wg2_test_harness.h"
-#include <functional>
-#include <string>
-#include <vector>
+
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 using wg2test::Harness;
@@ -13,20 +15,20 @@ TEST(Wg2Component, GenericTableRunsArbitraryRowContent) {
 	Table<Id("generic-table")> table;
 	table.idname = "generic-table-window";
 	table.columns = {
-		{"Name", ImGuiTableColumnFlags_WidthFixed, 100.0f, 1},
-		{"Value", ImGuiTableColumnFlags_WidthStretch, 0.0f, 2},
+		{"Name", tablecolflags::WidthFixed, 100.0f, 1},
+		{"Value", tablecolflags::WidthStretch, 0.0f, 2},
 	};
 	table.rowCount = 2;
-	table.flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY;
+	table.flags = tableflags::Borders | tableflags::RowBg | tableflags::ScrollY;
 	table.freezeRows = 1;
 	table.rowMinHeight = 22.0f;
 	int cells = 0;
 	table.row = [&](int row) {
 		for (int column = 0; column < 2; ++column) {
-			ImGui::TableSetColumnIndex(column);
+			backend::TableSetColumnIndex(column);
 			++cells;
-			ImGui::Text("%d/%d", row, column);
-			if (column == 1) ImGui::SmallButton("cell-button");
+			backend::TextRaw(std::to_string(row) + "/" + std::to_string(column));
+			if (column == 1) backend::SmallButton("cell-button");
 		}
 	};
 
@@ -34,7 +36,7 @@ TEST(Wg2Component, GenericTableRunsArbitraryRowContent) {
 		EXPECT_GT(table.hint(Size{300.0f, 0.0f}).h, 0.0f);
 		layout(table, Rect{20.0f, 20.0f, 320.0f, 160.0f});
 	});
-	EXPECT_EQ(cells, 4);   // 2 行 × 2 列，单元格内可提交任意 ImGui 控件
+	EXPECT_EQ(cells, 4);   // 2 行 × 2 列，单元格内可提交任意框架控件
 }
 
 TEST(Wg2Component, TextAndFnTableExposeFlagsAndWidgetCells) {
@@ -45,7 +47,7 @@ TEST(Wg2Component, TextAndFnTableExposeFlagsAndWidgetCells) {
 	text.headers = headers;
 	text.headerCount = 2;
 	text.rows = &rows;
-	text.flags = ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable;
+	text.flags = tableflags::Borders | tableflags::Resizable;
 	text.showHeaders = false;
 	text.rowMinHeight = 20.0f;
 
@@ -53,12 +55,12 @@ TEST(Wg2Component, TextAndFnTableExposeFlagsAndWidgetCells) {
 	fn.headers = headers;
 	fn.headerCount = 2;
 	fn.rowCount = 2;
-	fn.flags = ImGuiTableFlags_BordersInnerV;
+	fn.flags = tableflags::BordersInnerV;
 	fn.rowMinHeight = 20.0f;
 	int widgetCells = 0;
 	fn.setCellWidget([&](int, int) {
 		++widgetCells;
-		ImGui::TextUnformatted("widget");
+		backend::TextUnformatted("widget");
 	});
 
 	h.inFrame([&] {
@@ -75,7 +77,7 @@ TEST(Wg2Component, SelectableSupportsFlagsAndClickCallback) {
 	Selectable<Id("selectable-full")> selectable;
 	selectable.name = "Row";
 	selectable.selected = &selected;
-	selectable.flags = ImGuiSelectableFlags_AllowDoubleClick;
+	selectable.flags = selectableflags::AllowDoubleClick;
 	selectable.onClick = [&] { ++clicks; };
 	auto body = [&] { layout(selectable, Rect{20.0f, 20.0f, 200.0f, 24.0f}); };
 
@@ -89,14 +91,14 @@ TEST(Wg2Component, TreeAndCollapsingExposeNativeFlagsAndClosePointer) {
 	Tree<Id("tree-flags"), RectProbe<Id("tree-child")>> tree;
 	tree.title = "Tree";
 	tree.defaultOpen = true;
-	tree.flags = ImGuiTreeNodeFlags_SpanAvailWidth;
+	tree.flags = treeflags::SpanAvailWidth;
 	tree.at<Id("tree-child")>().h = 10.0f;
 
 	bool visible = true;
 	Collapsing<Id("collapsing-flags"), RectProbe<Id("collapsing-child")>> collapsing;
 	collapsing.title = "Collapsing";
 	collapsing.defaultOpen = true;
-	collapsing.flags = ImGuiTreeNodeFlags_Framed;
+	collapsing.flags = treeflags::Framed;
 	collapsing.visible = &visible;
 	collapsing.at<Id("collapsing-child")>().h = 10.0f;
 

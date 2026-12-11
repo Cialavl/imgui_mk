@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <array>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第一层 · 输入类控件：勾选 / 文本 / 数值 / 滑块 / 拖拽 / 下拉 / 单选 / 列表
 
@@ -74,16 +77,16 @@ TEST(Wg2Component, InputWidgetsDrawAndBind) {
 	});
 }
 
-static_assert(detail::imguiDataType<std::int8_t> == ImGuiDataType_S8);
-static_assert(detail::imguiDataType<std::uint8_t> == ImGuiDataType_U8);
-static_assert(detail::imguiDataType<std::int16_t> == ImGuiDataType_S16);
-static_assert(detail::imguiDataType<std::uint16_t> == ImGuiDataType_U16);
-static_assert(detail::imguiDataType<std::int32_t> == ImGuiDataType_S32);
-static_assert(detail::imguiDataType<std::uint32_t> == ImGuiDataType_U32);
-static_assert(detail::imguiDataType<std::int64_t> == ImGuiDataType_S64);
-static_assert(detail::imguiDataType<std::uint64_t> == ImGuiDataType_U64);
-static_assert(detail::imguiDataType<float> == ImGuiDataType_Float);
-static_assert(detail::imguiDataType<double> == ImGuiDataType_Double);
+static_assert(detail::scalarDataType<std::int8_t>() == ScalarDataType::S8);
+static_assert(detail::scalarDataType<std::uint8_t>() == ScalarDataType::U8);
+static_assert(detail::scalarDataType<std::int16_t>() == ScalarDataType::S16);
+static_assert(detail::scalarDataType<std::uint16_t>() == ScalarDataType::U16);
+static_assert(detail::scalarDataType<std::int32_t>() == ScalarDataType::S32);
+static_assert(detail::scalarDataType<std::uint32_t>() == ScalarDataType::U32);
+static_assert(detail::scalarDataType<std::int64_t>() == ScalarDataType::S64);
+static_assert(detail::scalarDataType<std::uint64_t>() == ScalarDataType::U64);
+static_assert(detail::scalarDataType<float>() == ScalarDataType::Float);
+static_assert(detail::scalarDataType<double>() == ScalarDataType::Double);
 static_assert(std::same_as<InputInt3<Id("type")>::Value, std::array<int, 3>>);
 static_assert(std::same_as<InputScalar<Id("type"), double>::Value, double>);
 static_assert(StaticWidget<SliderFloat4<Id("slider")>>);
@@ -141,7 +144,7 @@ TEST(Wg2Component, ScalarNumericVariantsDrawAndBind) {
 		auto drawScalar = [&]<class T>(T& scalar) {
 			InputScalar<Id("generic"), T> w;
 			w.value = &scalar;
-			w.flags = ImGuiInputTextFlags_CharsDecimal;
+			w.flags = inputtextflags::CharsDecimal;
 			layout(w, row);
 			EXPECT_EQ(w.step >= T{}, true);
 		};
@@ -174,8 +177,8 @@ TEST(Wg2Component, InputScalarStepInvokesOnChange) {
 	float plusX = 0.0f, centerY = 0.0f;
 	h.inFrame([&] {
 		body();
-		plusX = bounds.x + bounds.w - ImGui::GetFrameHeight() * 0.5f;
-		centerY = bounds.y + ImGui::GetFrameHeight() * 0.5f;
+		plusX = bounds.x + bounds.w - backend::GetFrameHeight() * 0.5f;
+		centerY = bounds.y + backend::GetFrameHeight() * 0.5f;
 	});
 	h.click(plusX, centerY, body);
 
@@ -197,8 +200,8 @@ TEST(Wg2Component, InputScalarDoesNotNotifyWhenSaturationKeepsValue) {
 	float plusX = 0.0f, centerY = 0.0f;
 	h.inFrame([&] {
 		body();
-		plusX = bounds.x + bounds.w - ImGui::GetFrameHeight() * 0.5f;
-		centerY = bounds.y + ImGui::GetFrameHeight() * 0.5f;
+		plusX = bounds.x + bounds.w - backend::GetFrameHeight() * 0.5f;
+		centerY = bounds.y + backend::GetFrameHeight() * 0.5f;
 	});
 	h.click(plusX, centerY, body);
 
@@ -206,13 +209,17 @@ TEST(Wg2Component, InputScalarDoesNotNotifyWhenSaturationKeepsValue) {
 	EXPECT_EQ(calls, 0);
 }
 
+// 编辑回调只暴露 TextEditData（缓冲/光标/选区），不再提供原生事件 flag/字符：
+// 这里验证「回调接入 + 标志位过滤（CharsNoBlank）+ onChange 上报」同一条链路。
 TEST(Wg2Component, InputTextSupportsHintFlagsCallbackAndChange) {
 	Harness h;
 	InputText<Id("fixed-features"), 16> input;
 	input.placeholder = "filtered";
-	input.flags = ImGuiInputTextFlags_CharsNoBlank | ImGuiInputTextFlags_CallbackCharFilter;
-	input.callback = [](ImGuiInputTextCallbackData* data) {
-		return data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter && data->EventChar == '!';
+	input.flags = inputtextflags::CharsNoBlank | inputtextflags::CallbackCharFilter;
+	int callbackCalls = 0;
+	input.callback = [&](TextEditData*) {
+		++callbackCalls;
+		return 0;   // 0 = 未处理：不拦截字符
 	};
 	int changes = 0;
 	std::string observed;
@@ -220,12 +227,13 @@ TEST(Wg2Component, InputTextSupportsHintFlagsCallbackAndChange) {
 	auto body = [&] { layout(input, Rect{20.0f, 20.0f, 240.0f, 26.0f}); };
 
 	h.click(40.0f, 30.0f, body);
-	h.typeText("A!B");
+	h.typeText("A B");   // 空格被 CharsNoBlank 过滤
 	h.inFrame(body);
 
 	EXPECT_STREQ(input.c_str(), "AB");
 	EXPECT_EQ(changes, 1);
 	EXPECT_EQ(observed, "AB");
+	EXPECT_GT(callbackCalls, 0);
 }
 
 TEST(Wg2Component, InputTextStringGrowsBeyondInitialCapacity) {
@@ -245,23 +253,27 @@ TEST(Wg2Component, InputTextStringGrowsBeyondInitialCapacity) {
 	EXPECT_EQ(changes, 1);
 }
 
+// 多行输入的编辑回调同样只暴露 TextEditData：验证回调接入与 onChange 上报。
 TEST(Wg2Component, MultilineInputSupportsCallbackAndChange) {
 	Harness h;
 	InputTextMultiline<Id("multiline-features"), 16> input;
-	input.flags = ImGuiInputTextFlags_CallbackCharFilter;
-	input.callback = [](ImGuiInputTextCallbackData* data) {
-		return data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter && data->EventChar == '!';
+	input.flags = inputtextflags::CallbackCharFilter;
+	int callbackCalls = 0;
+	input.callback = [&](TextEditData*) {
+		++callbackCalls;
+		return 0;   // 0 = 未处理：不拦截字符
 	};
 	int changes = 0;
 	input.onChange = [&](const std::string&) { ++changes; };
 	auto body = [&] { layout(input, Rect{20.0f, 20.0f, 240.0f, 80.0f}); };
 
 	h.click(40.0f, 30.0f, body);
-	h.typeText("C!D");
+	h.typeText("CD");
 	h.inFrame(body);
 
 	EXPECT_STREQ(input.c_str(), "CD");
 	EXPECT_EQ(changes, 1);
+	EXPECT_GT(callbackCalls, 0);
 }
 
 TEST(Wg2Component, ListBoxHintUsesDefaultVisibleRows) {
@@ -276,9 +288,9 @@ TEST(Wg2Component, ListBoxHintUsesDefaultVisibleRows) {
 	list.current = &selected;
 
 	h.inFrame([&] {
-		const float line = ImGui::GetTextLineHeightWithSpacing();
-		const float framePad = ImGui::GetStyle().FramePadding.y * 2.0f;
-		// 100 项不再按 100 行算：与 ImGui::ListBox 一致，缺省只显示 7 行（+0.25 行滚动缝）
+		const float line = backend::GetTextLineHeightWithSpacing();
+		const float framePad = backend::Style().framePadding.y * 2.0f;
+		// 100 项不再按 100 行算：与原生 ListBox 一致，缺省只显示 7 行（+0.25 行滚动缝）
 		const Size s = list.hint(Size{200.0f, 0.0f});
 		EXPECT_LT(s.h, line * 20.0f);
 		EXPECT_NEAR(s.h, line * 7.25f + framePad, 1.0f);

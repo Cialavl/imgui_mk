@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <memory>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第四层 · 动态容器：RuntimeList / RuntimeTabs / RuntimeGrid / AnyWidget
 

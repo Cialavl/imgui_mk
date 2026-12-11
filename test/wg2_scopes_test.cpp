@@ -1,5 +1,10 @@
+module;
 #include <gtest/gtest.h>
-#include "wg2_test_harness.h"
+
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 using wg2test::Harness;
@@ -27,7 +32,7 @@ TEST(Wg2Component, ListBoxScopeDrawsAllStaticChildren) {
 	Harness h;
 	ListBoxScope<Id("list"), RectProbe<Id("first")>, RectProbe<Id("second")>> list;
 	list.name = "Items";
-	list.size = ImVec2(220.0f, 100.0f);
+	list.size = Vec2(220.0f, 100.0f);
 
 	h.inFrame([&] {
 		const Size hint = list.hint(Size{300.0f, 0.0f});
@@ -45,17 +50,17 @@ TEST(Wg2Component, WindowMenuBarUsesCurrentWindow) {
 	WindowMenuBar<Id("window-menu"), RectProbe<Id("menu-child")>> menu;
 
 	h.inFrame([&] {
-		ImGui::Begin("menu-host", nullptr, ImGuiWindowFlags_MenuBar);
+		// 新后端不暴露顶层窗口的 Begin/End：用带菜单栏标志的子窗口模拟宿主窗口
+		backend::BeginChild("menu-host", Vec2{400.0f, 200.0f}, childflags::None, winflags::MenuBar);
 		layout(menu, Rect{});
-		ImGui::End();
-	}, false);
+		backend::EndChild();
+	}, true);
 
 	EXPECT_EQ(menu.at<Id("menu-child")>().drawCount, 1);
 }
 
 TEST(Wg2Component, RichTooltipDrawsChildForHoveredItem) {
 	Harness h;
-	ImGui::GetStyle().HoverFlagsForTooltipMouse = ImGuiHoveredFlags_None;
 	Button<Id("tooltip-target")> target;
 	target.label = "Target";
 	RichTooltip<Id("rich-tooltip"), RectProbe<Id("tooltip-child")>> tooltip;
@@ -68,6 +73,10 @@ TEST(Wg2Component, RichTooltipDrawsChildForHoveredItem) {
 	EXPECT_EQ(tooltip.at<Id("tooltip-child")>().drawCount, 0);
 
 	h.mouseTo(30.0f, 30.0f);
-	h.inFrame(body);
+	// 1.92 默认的鼠标 tooltip 悬停标志带 DelayShort（0.3s）+ Stationary：
+	// 静止悬停若干帧（60fps 下约 18 帧）后才弹出；弹出第一帧即停止推进。
+	for (int i = 0; i < 40 && tooltip.at<Id("tooltip-child")>().drawCount == 0; ++i) {
+		h.inFrame(body);
+	}
 	EXPECT_EQ(tooltip.at<Id("tooltip-child")>().drawCount, 1);
 }

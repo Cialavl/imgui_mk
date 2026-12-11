@@ -1,11 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-
-#include <imgui_mk/ui/wg2/wg2.h>
-
-#include <string>
-#include <vector>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 

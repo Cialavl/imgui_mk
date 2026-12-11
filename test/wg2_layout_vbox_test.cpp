@@ -1,6 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第二层 · VBox：堆叠、外边距、固定/伸展/裁剪、hint 聚合
 

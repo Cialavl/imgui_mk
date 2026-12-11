@@ -1,6 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第一层 · 装饰器：When / ItemWidth / Indent / Offset / Colored / Tooltip
 
@@ -46,7 +50,7 @@ TEST(Wg2Component, DecoratorsDraw) {
 		EXPECT_FLOAT_EQ(off.at<Id("offp")>().last.y, 136.0f);
 
 		Colored<Id("col"), RectProbe<Id("colp")>> col;
-		col.color = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
+		col.color = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
 		layout(col, Rect{10.0f, 170.0f, 300.0f, 30.0f});
 
 		Tooltip<Id("tip"), RectProbe<Id("tipp")>> tip;

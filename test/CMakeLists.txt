@@ -1,14 +1,13 @@
-# wg2 测试整合：gtest 单元测试（一个文件一个验证点，内含多个用例）
+# wg2 测试整合：C++23 模块（mkui_tests）+ 测试夹具模块（mkui_test_support）+ gtest
+#
+# 用例文件是模块 mkui_tests 的实现单元（首行 `module mkui_tests;`），对象文件直接编入
+# unit_tests 可执行文件，保持 GoogleTest 的静态注册。
 
-# —— 单元测试：gtest（优先本机已安装包 Release /MT；Debug 或未命中才 FetchContent 源码构建）——
-# 测试源码统一命名 *_test.cpp，全部编入 unit_tests 一个可执行文件
 include(CTest)
 if(BUILD_TESTING)
-    # gtest 来源：优先用**本机已安装包**（C:\Cpp_Libs\mt\lib\Release\gtest，Release /MT，静态 CRT 与本工程默认一致），
-    # 找不到才回退 FetchContent 下载。离线机器上不想联网就必须命中本机包。
+    # gtest 来源：优先本机已安装包（C:/Cpp_Libs/mt/lib/Release/gtest，Release /MT）。
     set(MKUI_GTEST_ROOT "C:/Cpp_Libs/mt/lib/Release/gtest" CACHE PATH "本机 GTest 包前缀（含 lib/cmake/GTest）")
 
-    # 本机包只有 Release /MT 一份：Debug（/MTd）与多配置生成器不适用，直接走 FetchContent
     set(_mkui_gtest_local_ok TRUE)
     if (CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_CONFIGURATION_TYPES)
         set(_mkui_gtest_local_ok FALSE)
@@ -20,7 +19,7 @@ if(BUILD_TESTING)
     if (GTest_FOUND)
         message(STATUS "gtest: 本机包 ${GTest_DIR}（不下载）")
     else()
-        message(STATUS "gtest: FetchContent 源码（本机包未命中，Debug/多配置或 ${MKUI_GTEST_ROOT} 不存在）")
+        message(STATUS "gtest: FetchContent 源码（本机包未命中）")
         include(FetchContent)
         set(INSTALL_GTEST OFF CACHE BOOL "gtest install off (mkui package)" FORCE)
         FetchContent_Declare(googletest
@@ -29,8 +28,21 @@ if(BUILD_TESTING)
         FetchContent_MakeAvailable(googletest)
     endif()
 
-    # 测试分层（浅 → 深）：基础类型 / 单组件 / 布局组合 / 消息循环 / 组件间通信
-    # 一个文件一个验证点（可含多个用例）：文件名即验证主题
+    # —— 测试夹具模块：离线上下文/帧驱动/输入注入 ——
+    add_library(mkui_test_support STATIC)
+    target_sources(mkui_test_support
+        PUBLIC
+            FILE_SET api TYPE CXX_MODULES
+            FILES modules/mkui_test_support.cppm
+        PRIVATE
+            src/mkui_test_support_impl.cpp)
+    set_target_properties(mkui_test_support PROPERTIES
+        CXX_SCAN_FOR_MODULES ON
+        EXPORT_NAME test_support)
+    target_compile_features(mkui_test_support PUBLIC cxx_std_23)
+    target_link_libraries(mkui_test_support PUBLIC imgui_mk PRIVATE imgui glad)
+
+    # —— 用例模块：测试分层（浅 → 深）——
     set(unit_srcs
         # 第 0 层：基础类型与静态路径
         wg2_core_test.cpp
@@ -63,7 +75,7 @@ if(BUILD_TESTING)
         wg2_comm_engine_test.cpp
         # 窗口层
         wg2_window_ui_test.cpp
-	wg2_nav_test.cpp
+        wg2_nav_test.cpp
         wg2_p0_test.cpp
         wg2_p1_test.cpp
         wg2_p2_test.cpp
@@ -73,14 +85,41 @@ if(BUILD_TESTING)
         # 其它模块
         mk_string_test.cpp)
 
-    add_executable(unit_tests ${unit_srcs})
-    target_link_libraries(unit_tests PRIVATE imgui_mk GTest::gtest_main)
+    add_executable(unit_tests)
+    target_sources(unit_tests
+        PUBLIC
+            FILE_SET api TYPE CXX_MODULES
+            FILES modules/mkui_tests.cppm
+        PRIVATE
+            ${unit_srcs})
+    set_target_properties(unit_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
+    target_compile_features(unit_tests PUBLIC cxx_std_23)
+    target_link_libraries(unit_tests PRIVATE imgui_mk mkui_test_support GTest::gtest_main)
 
-    # 微基准（不进 ctest，手动运行）：量化文本度量/截断等热路径的每帧成本
-    add_executable(wg2_bench bench_wg2.cpp)
-    target_link_libraries(wg2_bench PRIVATE imgui_mk)
+    # 模块化冒烟程序（离线上下文，验证 import mkui + 夹具模块 + 布局/控件链路）
+    add_executable(mkui_smoke)
+    target_sources(mkui_smoke
+        PUBLIC
+            FILE_SET api TYPE CXX_MODULES
+            FILES modules/mkui_smoke.cppm
+        PRIVATE
+            smoke.cpp smoke_main.cpp)
+    set_target_properties(mkui_smoke PROPERTIES CXX_SCAN_FOR_MODULES ON)
+    target_link_libraries(mkui_smoke PRIVATE imgui_mk mkui_test_support)
+    add_test(NAME mkui_smoke COMMAND mkui_smoke)
+
+    # 微基准（不进 ctest，手动运行）：bench_wg2.cpp 是模块 mkui_bench 的实现单元
+    add_executable(wg2_bench)
+    target_sources(wg2_bench
+        PUBLIC
+            FILE_SET api TYPE CXX_MODULES
+            FILES modules/mkui_bench.cppm
+        PRIVATE
+            bench_wg2.cpp bench_main.cpp)
+    set_target_properties(wg2_bench PROPERTIES CXX_SCAN_FOR_MODULES ON)
+    target_link_libraries(wg2_bench PRIVATE imgui_mk mkui_test_support)
+
     add_test(NAME unit_tests COMMAND unit_tests)
-    # 按层拆开跑：ctest -R Wg2Layout 只跑布局层
     foreach(suite Wg2Core Wg2Component Wg2Layout Wg2Loop Wg2Comm Wg2Window)
         add_test(NAME ${suite} COMMAND unit_tests --gtest_filter=${suite}.*)
     endforeach()

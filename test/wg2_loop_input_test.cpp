@@ -1,6 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第三层 · 输入事件派发：鼠标点击、勾选切换、键盘轮询
 
@@ -29,6 +33,21 @@ TEST(Wg2Loop, ButtonClickFiresOnceOnRelease) {
 	EXPECT_EQ(clicks, 1);                        // 不会重复触发
 }
 
+TEST(Wg2Loop, ButtonOwnsConcreteMoveOnlyClickHandler) {
+	Harness h;
+	int result = 0;
+	auto handler = [count = std::make_unique<int>(0), &result] { result = ++*count; };
+	auto button = makeButton<Id("count")>("Count", std::move(handler));
+	static_assert(std::is_same_v<decltype(button.onClick), decltype(handler)>);
+	static_assert(!std::is_copy_constructible_v<decltype(button)>);
+
+	auto draw = [&] { layout(button, Rect{20.0f, 20.0f, 160.0f, 30.0f}); };
+	h.click(35.0f, 30.0f, draw);
+	EXPECT_EQ(result, 1);
+	h.click(35.0f, 30.0f, draw);
+	EXPECT_EQ(result, 2);
+}
+
 TEST(Wg2Loop, CheckboxToggleChangesBoundStateOncePerClick) {
 	Harness h;
 	bool checked = false;
@@ -51,17 +70,17 @@ TEST(Wg2Loop, CheckboxToggleChangesBoundStateOncePerClick) {
 TEST(Wg2Loop, KeyPollingMatchesEngineShortcutContract) {
 	Harness h;
 
-	h.keyDown(ImGuiKey_PageDown);
+	h.keyDown(Mk::wg2::Key::PageDown);
 	h.beginFrame();
-	EXPECT_TRUE(ImGui::IsKeyPressed(ImGuiKey_PageDown, false));    // 按下的那一帧为真
+	EXPECT_TRUE(Mk::wg2::backend::IsKeyPressed(Mk::wg2::Key::PageDown, false));    // 按下的那一帧为真
 	h.endFrame();
 
 	h.beginFrame();
-	EXPECT_FALSE(ImGui::IsKeyPressed(ImGuiKey_PageDown, false));   // 按住不重复触发
+	EXPECT_FALSE(Mk::wg2::backend::IsKeyPressed(Mk::wg2::Key::PageDown, false));   // 按住不重复触发
 	h.endFrame();
 
-	h.keyUp(ImGuiKey_PageDown);
+	h.keyUp(Mk::wg2::Key::PageDown);
 	h.beginFrame();
-	EXPECT_FALSE(ImGui::IsKeyPressed(ImGuiKey_PageDown, false));
+	EXPECT_FALSE(Mk::wg2::backend::IsKeyPressed(Mk::wg2::Key::PageDown, false));
 	h.endFrame();
 }

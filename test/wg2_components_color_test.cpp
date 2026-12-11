@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <array>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第一层 · 颜色控件与位标志
 

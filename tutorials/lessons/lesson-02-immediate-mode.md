@@ -1,7 +1,7 @@
 # 第 02 课：立即模式与每帧 UI
 
-配套程序：`src/tutorial02_immediate.cpp`。本课是全书最重要的心智模型课——
-后面所有内容（控件树、函数式库、主题自适应）都建立在它之上。
+配套程序：`modules/lesson02.cppm` + `src/tutorial02_immediate.cpp`，构建目标 `tutorial02`。
+本课是全书最重要的心智模型课——后面所有内容（控件树、布局、主题自适应）都建立在它之上。
 
 ## §2.1 保留模式 vs 立即模式
 
@@ -27,7 +27,7 @@ root.at<Id("counter"), Id("clicks")>().valueFn = [&] { return std::to_string(cli
 |---|---|
 | 没有内存泄漏问题 | 控件不驻留，帧结束即消失 |
 | 状态在你手里 | 库只管外观与命中检测；`clicks`、文本内容、开关状态都是你的变量 |
-| UI 结构每帧可变 | `if` 包住一行代码 = 该控件这一帧存在/不存在 |
+| UI 结构每帧可变 | `setVisibleFn()` 谓词为 false = 该控件这一帧不存在/不占位 |
 | "回调"就是 if | 不注册监听器，直接在调用处检查返回值 |
 
 ## §2.2 状态必须活过每一帧
@@ -37,7 +37,7 @@ root.at<Id("counter"), Id("clicks")>().valueFn = [&] { return std::to_string(cli
 ```cpp
 // ✗ 典型错误：把局部变量的地址交给控件保存
 void bad() {
-    int temp = 0;
+    float temp = 0.0f;
     root.at<Id("volume")>().value = &temp;   // temp 出了作用域 → 悬垂指针
 }
 ```
@@ -48,77 +48,85 @@ void bad() {
 > **每帧 UI 使用的状态，定义在每帧回调之外，且存活期覆盖 `run()`。**
 
 ```cpp
-int clicks = 0;                  // main 的栈上：活过 run()
+int clicks = 0;                  // run() 的栈上：活过 run()
 
-root.at<Id("click")>().onClick = [&] { ++clicks; };                    // ✓ 只写外部变量
+root.at<Id("click")>().onClick = [&] { ++clicks; };                         // ✓ 只写外部变量
 root.at<Id("clicks")>().valueFn = [&] { return std::to_string(clicks); };   // ✓ 只读外部变量
 ```
 
-`Update::fn` 与控件回调按 `[&]` 引用捕获，这些变量只要在 `main`（或长期存活的对象）
-里，就天然满足契约。第 03 课的控件树、第 04 课的"状态外置"，本质都是
-这条规矩的工程化。
+`valueFn` 与控件回调按 `[&]` 引用捕获，这些变量只要在 `run()`（或长期存活的对象）
+里，就天然满足契约。第 03 课的控件树、第 04 课的"状态外置"，本质都是这条规矩的工程化。
 
 ## §2.3 视图与每帧逻辑的接口
 
 ```cpp
-// 视图：一棵静态树，窗口每帧自动布局（Qt setCentralWidget 语义）
-void Mk::window::setCentralWidget(W& root);
+float anim = 0.0f;   // 状态外置：活过 run()
 
-// 值由控件自己拉取 / 事件自己回调——没有窗口级的"每帧回调"
-root.at<Id("frames")>().valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
-root.at<Id("bar")>().fractionFn = [&] { return anim(); };
-root.at<Id("when")>().showFn    = [&] { return showText; };
-root.at<Id("mute")>().onChange  = [&](bool v) { volumeEnabled = !v; };
+// 视图：一棵静态树，窗口每帧自动布局（Qt setCentralWidget 语义）
+mainWindow.setCentralWidget(root);
+
+// 每帧逻辑：注册式回调（在控件树布局之前执行；可注册多个，按注册顺序执行）
+mainWindow.onFrame([&] { anim += 0.05f; });
+
+// 值由控件自己拉取——没有窗口级的“每帧回调用指针”
+root.at<Id("frames")>().valueFn  = [&] { return std::to_string(mainWindow.frameIndex()); };
+root.at<Id("bar")>().fractionFn  = [&] { return 0.5f + 0.5f * std::sin(anim); };
+setVisibleFn(root.at<Id("hint")>(), [&] { return showText; });
+root.at<Id("mute")>().onChange   = [&](bool v) { volumeEnabled = !v; };
 ```
 
-- **调用时机**：每帧一次，在窗口的 fullscreen 宿主窗口内、
-  每帧开始之后、渲染提交之前。
+- **调用时机**：每帧一次，在窗口帧开始后、控件树布局之前调用；
+  因此 `onFrame` 里改的状态，本帧布局立即用得到。
 - **存活契约**：`std::function` 拷贝持有你的 lambda；lambda 按引用
   捕获的变量必须活到窗口销毁（准确说：到 `run()` 结束最后一次调用）。
-- **可多次调用**：后一次覆盖前一次；界面树用 `setCentralWidget(root)` 挂载，
-  每帧逻辑用 `wg2::Update<Id>` 控件放进树里（见第 03 课）。
+- **可多次调用**：`onFrame` 注册的回调会累积执行；`setCentralWidget(root)`
+  对同一个 root 重复挂载是幂等的（root 对象地址即稳定 ID）。
+- 控件树里再放"每帧逻辑节点"是不必要的——值拉取用 `valueFn/fractionFn`，
+  副作用用 `onFrame` 或控件回调。
 
-## §2.4 每帧重建 vs 构造一次：两种库的分工
+## §2.4 每帧重建 vs 构造一次：两种写法的分工
 
-mkui 的模板控件体系 `Mk::wg2` 是立即模式的工程化路线：
+mkui 的模板控件体系 `Mk::wg2` 是立即模式的工程化路线；它并不强制你用同一种方式写所有界面：
 
-| | `Mk::wg2` 模板控件（第 03 课起） |
-|---|---|
-| 控件是什么 | 模板 struct（数据 + 功能函数），零继承 |
-| 树结构 | 编译期 tuple 子组合 + 运行时 add/remove（墓碑） |
-| 布局 | 两遍布局：measure（求期望）→ arrange（分配 bounds）→ draw |
-| 适合 | 声明式组装 + 动态增删、长期存活的对象树 |
-| 状态 | 控件持引用绑定外部变量 | 同样外置（库不藏状态） |
+| | `Mk::wg2` 静态树（第 03 课起） | 命令式桥（`FnWidget` / `ChildRegion`） |
+|---|---|---|
+| 控件是什么 | 模板 struct（数据 + 功能函数），零继承 | 你提供一个 `draw(Rect)` 回调/函数 |
+| 树结构 | 编译期 tuple 子组合 + 可选 `RuntimeList` | 回调内部自己组织 |
+| 布局 | 两遍布局：measure（求期望）→ arrange（分配 bounds）→ draw | 宿主给矩形，内部自排 |
+| 适合 | 声明式组装、长期存活的对象树、需要路径访问 | 一次性自绘、图表/HUD、移植旧命令式代码 |
+| 状态 | 控件持引用/指针绑定外部变量 | 同样外置（库不藏状态） |
 
-两套库可以互操作（第 10 课）。**没有"官方推荐"**——按场景选，
-甚至同一窗口混用。
+两种写法可以混用：`FnWidget` 可以作为一个普通子控件放进 `VBox`；
+**没有"官方推荐"**，按场景选。
 
 ## §2.5 实验观察（配套程序）
 
 程序分四区，都是 §2.1-§2.2 概念的活演示：
 
-1. **计数器**：点击的那帧 `Button` 才返回 true——注意计数增长"一帧一次"。
-2. **条件渲染**：勾选框控制一行文本"这一帧是否存在"（`when` 修饰器的原型）。
+1. **计数器**：点击的那帧 `Button::onClick` 才执行——注意计数增长"一帧一次"。
+2. **条件渲染**：勾选框控制一行文本"这一帧是否存在"（`setVisibleFn` 的拉取式显隐）。
 3. **正弦驱动**：进度条的值来自每帧重算的正弦——你什么都没"更新"，
    它自己就在动，因为每帧都是重新计算重新画。
-4. **输入框缓冲**：`std::array` 外置缓冲，输入内容跨帧保留（状态在你手里）。
+4. **输入框缓冲**：`InputText<Id, N>` 内置 `std::array<char, N>`，
+   输入内容跨帧保留（状态在你手里）。
 
 ## §2.6 常见错误
 
 1. **悬垂**：把局部 `std::string`/`const char*`（指向临时）交给会保存指针的
    API。规矩见 §2.2；第 04 课会讲库层面如何用"持字符串副本"根治。
-2. **在布局回调里改树后又当帧依赖**：多数情况 mkui 已处理（墓碑机制，
-   第 03 课），但跨窗口副作用要自己注意时序。
-3. **以为 Text 有"更新"API**：没有。想改显示内容就改你自己的变量，
-   下一帧自然显示新值。
+2. **在布局回调里改树后又当帧依赖**：动态容器已处理（墓碑机制，见第 10 课），
+   但跨窗口副作用要自己注意时序。
+3. **以为 Label 有"更新"API**：没有。想改显示内容就改你自己的变量或
+   `Label::text`，下一帧自然显示新值。
 4. **把重活写进每帧回调**：它每帧执行！文件 IO、网络请求放线程里
    （第 11 课的对话框就是这么做的），回调里只做轻量同步。
 
 ## §2.7 练习
 
 1. 配套程序 §2.5-1 区：把 `++clicks` 移到 `if` 外面会怎样？解释原因。
-2. 实现一个 5 秒倒计时后自动隐藏的文本（提示：每帧回调都会执行，数一秒内调用了多少次）。
-3. 让条件渲染区的文本每 30 帧闪烁一次（`frames % 60 < 30`）。
+2. 实现一个 5 秒倒计时后自动隐藏的文本（提示：`onFrame` 每帧执行，
+   数一秒内被调用了多少次；隐藏用 `setVisible`）。
+3. 让条件渲染区的文本每 30 帧闪烁一次（`frameIndex() % 60 < 30`）。
 
 ## §2.8 进一步阅读
 

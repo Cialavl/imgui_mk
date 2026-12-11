@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include <Mainwindow.h>
-#include <imgui_mk/window.h>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 窗口层 · 视图挂载只有一种形态：setCentralWidget(root)，窗口每帧自动布局。
 // 每帧逻辑走 window::onFrame()（引擎在布局之前分发）；控件树里只放 UI。

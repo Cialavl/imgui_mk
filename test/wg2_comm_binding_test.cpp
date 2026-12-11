@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <string>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第四层 · 控件间共享绑定：同一变量多控件读写、位标志、显隐联动
 

@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <string>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第一层 · 文本省略与 UTF-8 码点边界
 
@@ -35,9 +38,9 @@ TEST(Wg2Component, EllipsizeKeepsUtf8Boundaries) {
 }
 
 TEST(Wg2Component, Utf8CharLenClassifiesSequences) {
-	EXPECT_EQ(detail::utf8CharLen(0x41), 1u);   // 'A'
-	EXPECT_EQ(detail::utf8CharLen(0xC3), 2u);   // 2 字节首字节
-	EXPECT_EQ(detail::utf8CharLen(0xE5), 3u);   // 3 字节首字节（中文）
-	EXPECT_EQ(detail::utf8CharLen(0xF0), 4u);   // 4 字节首字节
-	EXPECT_EQ(detail::utf8CharLen(0xFF), 1u);   // 非法首字节按 1 前进，不越界
+	EXPECT_EQ(utf8CharLen(0x41), 1u);   // 'A'
+	EXPECT_EQ(utf8CharLen(0xC3), 2u);   // 2 字节首字节
+	EXPECT_EQ(utf8CharLen(0xE5), 3u);   // 3 字节首字节（中文）
+	EXPECT_EQ(utf8CharLen(0xF0), 4u);   // 4 字节首字节
+	EXPECT_EQ(utf8CharLen(0xFF), 1u);   // 非法首字节按 1 前进，不越界
 }

@@ -1,7 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <memory>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第三层 · 帧循环：跨帧稳定、运行中换肤、尺寸变化、渲染期增删延迟
 
@@ -36,12 +39,12 @@ TEST(Wg2Loop, ThemeSwitchMidLoopAppliesNextFrame) {
 	EXPECT_EQ(probe.drawCount, 1);
 
 	const Theme light = Theme::light();
-	applyTheme(ImGui::GetCurrentContext(), light);
+	applyTheme(light);
 	h.inFrame([&] { layout(probe, Rect{0.0f, 0.0f, 50.0f, 50.0f}); });
 	EXPECT_EQ(probe.drawCount, 2);
-	EXPECT_NEAR(ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x, light.windowBg.x, 1e-4f);
+	EXPECT_NEAR(Mk::wg2::backend::GetStyleColorVec4(Mk::wg2::ColorSlot::WindowBg).x, light.windowBg.x, 1e-4f);
 
-	applyTheme(ImGui::GetCurrentContext(), Theme::dark());
+	applyTheme(Theme::dark());
 }
 
 TEST(Wg2Loop, ResizeTakesEffectNextFrame) {

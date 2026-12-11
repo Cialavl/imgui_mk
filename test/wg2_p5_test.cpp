@@ -1,14 +1,16 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-
-#include <imgui_mk/ui/wg2/wg2.h>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 
 namespace {
 
-// 绘制时把当前 ImGui 样式记下来，验证框架的样式作用域
+// 绘制时把当前框架样式记下来，验证框架的样式作用域
 struct StyleProbe {
 	static constexpr auto id = Id("styleProbe");
 	float rounding = -1.0f;
@@ -18,9 +20,9 @@ struct StyleProbe {
 	Size hint(const Size&) const { return Size{10.0f, 10.0f}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) {
-		rounding = ImGui::GetStyle().FrameRounding;
-		textR = ImGui::GetStyleColorVec4(ImGuiCol_Text).x;
-		spacingY = ImGui::GetStyle().ItemSpacing.y;
+		rounding = Mk::wg2::backend::Style().frameRounding;
+		textR = Mk::wg2::backend::GetStyleColorVec4(Mk::wg2::ColorSlot::Text).x;
+		spacingY = Mk::wg2::backend::Style().itemSpacing.y;
 	}
 	ChromeSlot chromeSlot{};
 };
@@ -37,20 +39,20 @@ struct StyleComposite {
 TEST(Wg2P5, StyleOverridesAppliedDuringDrawAndRestored) {
 	wg2test::Harness h;
 	StyleProbe probe;
-	const float baseRounding = ImGui::GetStyle().FrameRounding;
-	const float baseSpacing = ImGui::GetStyle().ItemSpacing.y;
+	const float baseRounding = Mk::wg2::backend::Style().frameRounding;
+	const float baseSpacing = Mk::wg2::backend::Style().itemSpacing.y;
 
 	styleOf(probe).rounding = 12.0f;
-	styleOf(probe).text = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
-	styleOf(probe).spacing = ImVec2(3.0f, 4.0f);
+	styleOf(probe).text = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+	styleOf(probe).spacing = Vec2(3.0f, 4.0f);
 
 	h.layoutFrame(probe, Rect{0.0f, 0.0f, 20.0f, 20.0f});
 
 	EXPECT_FLOAT_EQ(probe.rounding, 12.0f);
 	EXPECT_FLOAT_EQ(probe.textR, 1.0f);
 	EXPECT_FLOAT_EQ(probe.spacingY, 4.0f);
-	EXPECT_FLOAT_EQ(ImGui::GetStyle().FrameRounding, baseRounding);   // 画完恢复
-	EXPECT_FLOAT_EQ(ImGui::GetStyle().ItemSpacing.y, baseSpacing);
+	EXPECT_FLOAT_EQ(Mk::wg2::backend::Style().frameRounding, baseRounding);   // 画完恢复
+	EXPECT_FLOAT_EQ(Mk::wg2::backend::Style().itemSpacing.y, baseSpacing);
 }
 
 TEST(Wg2P5, StyleOfReturnsSameSlotAndClearWorks) {
@@ -66,11 +68,11 @@ TEST(Wg2P5, StyleOfReturnsSameSlotAndClearWorks) {
 TEST(Wg2P5, CompositeStyleReachesRoot) {
 	wg2test::Harness h;
 	StyleComposite comp;
-	const float baseRounding = ImGui::GetStyle().FrameRounding;
+	const float baseRounding = Mk::wg2::backend::Style().frameRounding;
 
 	styleOf(comp).rounding = 9.0f;
 	h.layoutFrame(comp, Rect{0.0f, 0.0f, 50.0f, 50.0f});
 
 	EXPECT_FLOAT_EQ(comp.root.rounding, 9.0f);   // 组合控件：样式作用到 root
-	EXPECT_FLOAT_EQ(ImGui::GetStyle().FrameRounding, baseRounding);
+	EXPECT_FLOAT_EQ(Mk::wg2::backend::Style().frameRounding, baseRounding);
 }

@@ -1,6 +1,10 @@
+module;
 #include <gtest/gtest.h>
-#include "wg2_test_harness.h"
-#include <memory>
+
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 using wg2test::Harness;
@@ -10,15 +14,15 @@ TEST(Wg2Component, PopupExposesNativeFlagsAndClosableModalState) {
 	Harness h;
 	Popup<Id("popup-options"), RectProbe<Id("popup-child")>> popup;
 	popup.idname = "popup-options-window";
-	popup.flags = ImGuiWindowFlags_AlwaysAutoResize;
-	popup.openFlags = ImGuiPopupFlags_MouseButtonLeft;
+	popup.flags = winflags::AlwaysAutoResize;
+	popup.openFlags = popupflags::MouseButtonLeft;
 	popup.open = true;
 	h.inFrame([&] { layout(popup, Rect{0.0f, 0.0f, 120.0f, 60.0f}); });
 	EXPECT_EQ(popup.at<Id("popup-child")>().drawCount, 1);
 
 	PopupModal<Id("modal-options"), RectProbe<Id("modal-child")>> modal;
 	modal.idname = "modal-options-window";
-	modal.flags = ImGuiWindowFlags_AlwaysAutoResize;
+	modal.flags = winflags::AlwaysAutoResize;
 	bool windowOpen = true;
 	modal.windowOpen = &windowOpen;
 	modal.open = true;
@@ -39,16 +43,16 @@ TEST(Wg2Component, StaticTabBarSupportsButtonsFlagsAndCloseRequest) {
 		TabItemButton<Id("add-tab")>>
 		tabs;
 	tabs.idname = "advanced-tabs-window";
-	tabs.flags = ImGuiTabBarFlags_Reorderable;
+	tabs.flags = tabbarflags::Reorderable;
 	tabs.at<Id("add-tab")>().title = "+";
-	tabs.at<Id("add-tab")>().flags = ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoReorder;
+	tabs.at<Id("add-tab")>().flags = tabitemflags::Trailing | tabitemflags::NoReorder;
 	tabs.at<Id("page")>().title = "Main";
-	tabs.at<Id("page")>().flags = ImGuiTabItemFlags_UnsavedDocument;
+	tabs.at<Id("page")>().flags = tabitemflags::UnsavedDocument;
 	tabs.at<Id("page"), Id("page-content")>().h = 10.0f;
 
 	h.inFrame([&] {
 		const Size hint = tabs.hint(Size{240.0f, 0.0f});
-		EXPECT_GE(hint.h, ImGui::GetFrameHeight() + 10.0f);   // 按钮页签不额外占内容高度
+		EXPECT_GE(hint.h, backend::GetFrameHeight() + 10.0f);   // 按钮页签不额外占内容高度
 		layout(tabs, Rect{0.0f, 0.0f, 240.0f, 100.0f});
 	});
 
@@ -64,11 +68,11 @@ TEST(Wg2Component, RuntimeTabsSupportPerItemFlagsAndCloseNotification) {
 	Harness h;
 	RuntimeTabs<Id("dynamic-advanced-tabs")> tabs;
 	tabs.idname = "dynamic-advanced-tabs-window";
-	tabs.flags = ImGuiTabBarFlags_Reorderable;
+	tabs.flags = tabbarflags::Reorderable;
 	auto page = std::make_unique<RectProbe<Id("dynamic-page")>>();
 	page->h = 8.0f;
 	auto* pagePtr = page.get();
-	tabs.add("Dynamic", AnyWidget::own(std::move(page)), ImGuiTabItemFlags_UnsavedDocument);
+	tabs.add("Dynamic", AnyWidget::own(std::move(page)), tabitemflags::UnsavedDocument);
 
 	h.inFrame([&] { layout(tabs, Rect{0.0f, 0.0f, 240.0f, 100.0f}); });
 	EXPECT_EQ(pagePtr->drawCount, 1);
@@ -105,7 +109,7 @@ TEST(Wg2Component, StaticTabBarKeepsTabsWithSameTitleApart) {
 	EXPECT_GE(oneBody.drawCount, 1);
 	EXPECT_EQ(twoBody.drawCount, 0);
 
-	two.flags = ImGuiTabItemFlags_SetSelected;   // 切到第二个同名页签
+	two.flags = tabitemflags::SetSelected;   // 切到第二个同名页签
 	h.inFrame(body);                              // 选中请求在下一帧生效
 	const int oneBefore = oneBody.drawCount;
 	const int twoBefore = twoBody.drawCount;
@@ -115,7 +119,7 @@ TEST(Wg2Component, StaticTabBarKeepsTabsWithSameTitleApart) {
 	two.flags = 0;
 }
 
-// 按钮页签条：点标题按钮切页（不再依赖 ImGui 原生页签的选中逻辑）
+// 按钮页签条：点标题按钮切页（不再依赖原生页签的选中逻辑）
 TEST(Wg2Component, StaticTabBarButtonStripSwitchesPageOnClick) {
 	Harness h;
 	TabBar<Id("strip-tabs"),
@@ -134,9 +138,9 @@ TEST(Wg2Component, StaticTabBarButtonStripSwitchesPageOnClick) {
 	float clickX = 0.0f, clickY = 0.0f;
 	h.inFrame([&] {   // 字体度量只在帧内可用：条宽/条高在帧内算好
 		layout(tabs, bar);
-		clickX = bar.x + tabs.headerWidth(0) + ImGui::GetStyle().ItemSpacing.x
+		clickX = bar.x + tabs.headerWidth(0) + backend::Style().itemSpacing.x
 			+ tabs.headerWidth(1) * 0.5f;
-		clickY = bar.y + ImGui::GetFrameHeight() * 0.5f;
+		clickY = bar.y + backend::GetFrameHeight() * 0.5f;
 	});
 	EXPECT_EQ(tabs.active, 0);
 	EXPECT_EQ(bodyB.drawCount, 0);
@@ -217,7 +221,7 @@ TEST(Wg2Component, StaticTabBarStripButtonsFireWithoutChangingPageIndices) {
 	tabs.at<Id("btn-a")>().title = "A";
 	tabs.at<Id("btn-b")>().title = "B";
 	tabs.at<Id("trail-add")>().title = "+";
-	tabs.at<Id("trail-add")>().flags = ImGuiTabItemFlags_Trailing;   // 贴条右端
+	tabs.at<Id("trail-add")>().flags = tabitemflags::Trailing;   // 贴条右端
 	int clicks = 0;
 	tabs.at<Id("lead-add")>().onClick = [&] { ++clicks; };
 	tabs.at<Id("trail-add")>().onClick = [&] { ++clicks; };
@@ -228,10 +232,10 @@ TEST(Wg2Component, StaticTabBarStripButtonsFireWithoutChangingPageIndices) {
 	float leadX = 0.0f, trailX = 0.0f, clickY = 0.0f;
 	h.inFrame([&] {
 		layout(tabs, bar);
-		const float padX = ImGui::GetStyle().FramePadding.x;
+		const float padX = backend::Style().framePadding.x;
 		leadX = bar.x + detail::tabHeaderWidth("<", padX) * 0.5f;
 		trailX = bar.x + bar.w - detail::tabHeaderWidth("+", padX) * 0.5f;   // 尾巴按钮贴右端
-		clickY = bar.y + ImGui::GetFrameHeight() * 0.5f;
+		clickY = bar.y + backend::GetFrameHeight() * 0.5f;
 	});
 	h.click(leadX, clickY, frame);
 	EXPECT_EQ(clicks, 1);
@@ -261,10 +265,10 @@ TEST(Wg2Component, StaticTabBarCloseButtonClosesOnlyItsOwnPage) {
 	float closeX = 0.0f, clickY = 0.0f;
 	h.inFrame([&] {
 		layout(tabs, bar);
-		const float padX = ImGui::GetStyle().FramePadding.x;
-		const float hwA = detail::tabHeaderWidth("Same", padX) + ImGui::GetFrameHeight();   // 标题 + 关闭钮
-		closeX = bar.x + hwA - ImGui::GetFrameHeight() * 0.5f;
-		clickY = bar.y + ImGui::GetFrameHeight() * 0.5f;
+		const float padX = backend::Style().framePadding.x;
+		const float hwA = detail::tabHeaderWidth("Same", padX) + backend::GetFrameHeight();   // 标题 + 关闭钮
+		closeX = bar.x + hwA - backend::GetFrameHeight() * 0.5f;
+		clickY = bar.y + backend::GetFrameHeight() * 0.5f;
 	});
 	h.click(closeX, clickY, frame);
 	EXPECT_FALSE(openA);
@@ -282,7 +286,7 @@ TEST(Wg2Component, StaticTabBarOverridesKeepHintAndDrawInSync) {
 	tabs.at<Id("ov-a"), Id("ov-body")>().h = 10.0f;
 	tabs.barHeight = 30.0f;
 	tabs.spacing = 7.0f;
-	tabs.padding = ImVec2(10.0f, 5.0f);
+	tabs.padding = Vec2(10.0f, 5.0f);
 
 	h.inFrame([&] {
 		EXPECT_NEAR(tabs.hint(Size{200.0f, 0.0f}).h, 30.0f + 7.0f + 10.0f, 0.01f);
@@ -295,7 +299,7 @@ TEST(Wg2Component, StaticTabBarOverridesKeepHintAndDrawInSync) {
 
 	tabs.barHeight = 0.0f;   // 条高改由 padding.y 推导：字号 + 2*padding.y（X/Y 对称）
 	h.inFrame([&] {
-		const float bar = ImGui::GetFontSize() + 5.0f * 2.0f;
+		const float bar = backend::GetFontSize() + 5.0f * 2.0f;
 		EXPECT_NEAR(tabs.hint(Size{200.0f, 0.0f}).h, bar + 7.0f + 10.0f, 0.01f);
 	});
 }

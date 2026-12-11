@@ -1,6 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第二层 · 嵌套组合与带内边距容器（SubWindow / TabBar / Collapsing / Tree / Offset / Indent）
 
@@ -53,7 +57,7 @@ TEST(Wg2Layout, SubWindowPadsItsChild) {
 		layout(sub, Rect{10.0f, 20.0f, 200.0f, 60.0f});
 		// 子项坐标是「子窗口内容坐标」：原点 = 子窗口左上角（不是父窗口绝对坐标）
 		const Rect& inner = sub.at<Id("inner")>().last;
-		const float pad = ImGui::GetStyle().WindowPadding.x;
+		const float pad = Mk::wg2::backend::Style().windowPadding.x;
 		EXPECT_NEAR(inner.x, pad, 1.0f);
 		EXPECT_NEAR(inner.w, 200.0f - pad * 2.0f, 2.0f);
 	});
@@ -76,10 +80,10 @@ TEST(Wg2Layout, TabBarReservesRowAndTabContentBelowIt) {
 	h.inFrame([&] {
 		const Size s = tabs.hint(Size{200.0f, 0.0f});
 		// 高度包含页签条那一行（回归：漏算会让后续控件压到页签内容上）
-		EXPECT_GE(s.h, ImGui::GetFrameHeight() + 10.0f);
+		EXPECT_GE(s.h, Mk::wg2::backend::GetFrameHeight() + 10.0f);
 		layout(tabs, Rect{0.0f, 0.0f, 200.0f, 80.0f});
 		const Rect& c1 = tab1Content.last;
-		EXPECT_GE(c1.y, ImGui::GetFrameHeight() - 1.0f);   // 内容在页签条下方
+		EXPECT_GE(c1.y, Mk::wg2::backend::GetFrameHeight() - 1.0f);   // 内容在页签条下方
 		EXPECT_LE(c1.y + c1.h, 80.0f + 1.0f);
 		// 内容宽 = 控件矩形宽（不是窗口可用宽）：旧实现取窗口工作区右缘，放进窄容器会跨列
 		EXPECT_FLOAT_EQ(c1.x, 0.0f);
@@ -104,8 +108,8 @@ TEST(Wg2Layout, CollapsingAndTreeIndentTheirChildren) {
 		EXPECT_GT(tree.hint(Size{200.0f, 0.0f}).h, 10.0f);
 		layout(coll, Rect{0.0f, 0.0f, 200.0f, 60.0f});
 		layout(tree, Rect{0.0f, 80.0f, 200.0f, 60.0f});
-		EXPECT_GE(coll.at<Id("cp")>().last.y, ImGui::GetFrameHeight() - 1.0f);
-		EXPECT_GE(tree.at<Id("tp")>().last.y, 80.0f + ImGui::GetFrameHeight() - 1.0f);
+		EXPECT_GE(coll.at<Id("cp")>().last.y, Mk::wg2::backend::GetFrameHeight() - 1.0f);
+		EXPECT_GE(tree.at<Id("tp")>().last.y, 80.0f + Mk::wg2::backend::GetFrameHeight() - 1.0f);
 	});
 }
 
@@ -119,7 +123,7 @@ TEST(Wg2Layout, OffsetShiftsByEmAndIndentShiftsByPixels) {
 	ind.amount = 16.0f;
 
 	h.inFrame([&] {
-		const float em = ImGui::GetFontSize();
+		const float em = Mk::wg2::backend::GetFontSize();
 		layout(off, Rect{0.0f, 0.0f, 200.0f, 40.0f});
 		EXPECT_FLOAT_EQ(off.at<Id("op")>().last.x, em);
 		EXPECT_FLOAT_EQ(off.at<Id("op")>().last.y, em * 0.5f);
@@ -160,7 +164,7 @@ TEST(Wg2Layout, CollapsingAndTreeHintsFollowOpenState) {
 	tree.at<Id("tp")>().h = 10.0f;
 	h.inFrame([&] {
 		// 表头高度依赖当前字体（帧外无当前字体，GetFrameHeight 只有 padding），必须在帧内算
-		const float header = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+		const float header = Mk::wg2::backend::GetFrameHeight() + Mk::wg2::backend::Style().itemSpacing.y;
 		layout(coll, Rect{0.0f, 0.0f, 200.0f, 80.0f});
 		layout(tree, Rect{0.0f, 100.0f, 200.0f, 80.0f});
 		EXPECT_NEAR(coll.hint(Size{200.0f, 0.0f}).h, header + 10.0f, 0.5f);   // 展开：表头 + 内容
@@ -168,10 +172,10 @@ TEST(Wg2Layout, CollapsingAndTreeHintsFollowOpenState) {
 	});
 
 	h.inFrame([&] {
-		const float header = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
-		ImGui::SetNextItemOpen(false);   // 收起（状态由 ImGui 树节点保存）
+		const float header = Mk::wg2::backend::GetFrameHeight() + Mk::wg2::backend::Style().itemSpacing.y;
+		Mk::wg2::backend::SetNextItemOpen(false);   // 收起（状态由原生树节点保存）
 		layout(coll, Rect{0.0f, 0.0f, 200.0f, 80.0f});
-		ImGui::SetNextItemOpen(false);
+		Mk::wg2::backend::SetNextItemOpen(false);
 		layout(tree, Rect{0.0f, 100.0f, 200.0f, 80.0f});
 		EXPECT_NEAR(coll.hint(Size{200.0f, 0.0f}).h, header, 0.5f);   // 收起后只含表头行
 		EXPECT_NEAR(tree.hint(Size{200.0f, 0.0f}).h, header, 0.5f);
@@ -179,7 +183,7 @@ TEST(Wg2Layout, CollapsingAndTreeHintsFollowOpenState) {
 }
 
 // 回归：TabBar 放进比窗口窄的列（侧边导航右侧的内容列）时，内容必须留在本列内。
-// 旧实现用 ImGui 原生页签栏：栏右缘取窗口工作区右缘（WorkRect.Max.x），与页面布局不同坐标空间，
+// 旧实现用原生页签栏：栏右缘取窗口工作区右缘（WorkRect.Max.x），与页面布局不同坐标空间，
 // 内容会跨到侧边导航列上 / 右侧被裁（显示不全）。
 TEST(Wg2Layout, TabBarContentStaysInItsColumnNextToSideNav) {
 	Harness h;
@@ -203,7 +207,7 @@ TEST(Wg2Layout, TabBarContentStaysInItsColumnNextToSideNav) {
 		EXPECT_GE(c1.x, nav.w);                  // 不压到导航列上
 		EXPECT_LE(c1.x + c1.w, 500.0f);          // 不超出整行
 		EXPECT_LT(c1.w, 500.0f - 150.0f);        // 只有一列宽，不是整窗宽
-		EXPECT_GE(c1.y, ImGui::GetFrameHeight() - 1.0f);   // 内容在页签条下方
+		EXPECT_GE(c1.y, Mk::wg2::backend::GetFrameHeight() - 1.0f);   // 内容在页签条下方
 	});
 }
 
@@ -214,8 +218,8 @@ TEST(Wg2Layout, TabBarContentHeightForwardsAvailToFillWidgets) {
 	tabs.at<Id("fill-page")>().title = "Fill";
 
 	h.inFrame([&] {
-		const float bar = ImGui::GetFrameHeight();
-		const float gap = ImGui::GetStyle().ItemSpacing.y;
+		const float bar = Mk::wg2::backend::GetFrameHeight();
+		const float gap = Mk::wg2::backend::Style().itemSpacing.y;
 		const Size s = tabs.hint(Size{200.0f, 120.0f});
 		EXPECT_NEAR(s.h, 120.0f, 0.5f);      // 填满：总量恰好等于可用高
 		EXPECT_NEAR(s.w, 200.0f, 0.5f);

@@ -1,11 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-
-#include <imgui_mk/ui/wg2/wg2.h>
-
-#include <memory>
-#include <tuple>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 
@@ -39,7 +38,7 @@ struct CursorProbe {
 	float* y = nullptr;
 	Size hint(const Size&) const { return Size{10.0f, 10.0f}; }
 	Policy policy() const { return Policy{}; }
-	void draw(const Rect&) { if (y) *y = ImGui::GetCursorScreenPos().y; }
+	void draw(const Rect&) { if (y) *y = Mk::wg2::backend::GetCursorScreenPos().y; }
 	ChromeSlot chromeSlot{};
 };
 
@@ -110,7 +109,7 @@ TEST(Wg2P4, RuntimeTabsContentDrawsBelowTabBar) {
 
 	float top = 0.0f;
 	h.inFrame([&] {
-		top = ImGui::GetCursorScreenPos().y;
+		top = Mk::wg2::backend::GetCursorScreenPos().y;
 		tabs.draw(Rect{0.0f, 0.0f, 400.0f, 200.0f});
 	});
 

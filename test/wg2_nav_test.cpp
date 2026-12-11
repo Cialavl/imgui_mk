@@ -1,9 +1,12 @@
-// 框架层导航/页面宿主：不依赖 ImGui 上下文的那部分逻辑
+module;
 #include <gtest/gtest.h>
 
-#include <imgui_mk/ui/wg2/wg2.h>
-#include <imgui_mk/ui/wg2/widgets/nav.h>
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
+
+// 框架层导航/页面宿主：不依赖后端上下文的那部分逻辑
 
 using namespace Mk::wg2;
 
@@ -115,7 +118,7 @@ TEST(Wg2Nav, PageBookSelectClampsToRange) {
 	EXPECT_EQ(book.current, 0);
 }
 
-// ============ 绘制路径（需要 ImGui 上下文，走 harness）============
+// ============ 绘制路径（需要后端上下文，走夹具）============
 
 TEST(Wg2Nav, DrawRendersWithoutCrashAndHeightMatchesVisibleRows) {
 	wg2test::Harness h;
@@ -127,10 +130,10 @@ TEST(Wg2Nav, DrawRendersWithoutCrashAndHeightMatchesVisibleRows) {
 	h.inFrame([&] { Mk::wg2::layout(nav, Rect{0.0f, 0.0f, 300.0f, 200.0f}); });
 
 	// 统一行高：1 个分组 + 2 页（组与页同高，WinUI NavigationView 风格）
-	EXPECT_FLOAT_EQ(nav.hint(Size{300.0f, 0.0f}).h, ImGui::GetFrameHeight() * 3.0f);
+	EXPECT_FLOAT_EQ(nav.hint(Size{300.0f, 0.0f}).h, Mk::wg2::backend::GetFrameHeight() * 3.0f);
 
 	nav.roots[0].expanded = false;   // 收起后高度跟着可见行数走
-	EXPECT_FLOAT_EQ(nav.hint(Size{300.0f, 0.0f}).h, ImGui::GetFrameHeight());
+	EXPECT_FLOAT_EQ(nav.hint(Size{300.0f, 0.0f}).h, Mk::wg2::backend::GetFrameHeight());
 
 	h.inFrame([&] { Mk::wg2::layout(nav, Rect{0.0f, 0.0f, 300.0f, 200.0f}); });   // 收起状态绘制不发散
 }
@@ -160,9 +163,9 @@ TEST(Wg2Nav, ChildRegionDrawsBody) {
 	wg2test::Harness h;
 	ChildRegion<Id("region")> region;
 	region.border = true;
-	region.padding = ImVec2(0.0f, 0.0f);
+	region.padding = Mk::wg2::Vec2(0.0f, 0.0f);
 	int calls = 0;
-	region.body = [&](const ImVec2&) { ++calls; };
+	region.body = [&](const Mk::wg2::Vec2&) { ++calls; };
 
 	h.inFrame([&] { Mk::wg2::layout(region, Rect{0.0f, 0.0f, 120.0f, 60.0f}); });
 	EXPECT_EQ(calls, 1);

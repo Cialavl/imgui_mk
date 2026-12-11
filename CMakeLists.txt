@@ -1,11 +1,16 @@
-cmake_minimum_required(VERSION 4.1.1)
+# 生产方/消费方统一基线：CMake 4.5+、MSVC、Ninja（import std 仅 Ninja 生成器支持）
+cmake_minimum_required(VERSION 4.5)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-project(imgui_mk LANGUAGES  CXX)
+project(imgui_mk LANGUAGES CXX)
+
+if (NOT CMAKE_GENERATOR MATCHES "Ninja")
+    message(FATAL_ERROR "mkui 使用 C++23 命名模块与 import std，要求 Ninja 生成器（当前：${CMAKE_GENERATOR}）。\n"
+        "请用：cmake -S . -B out/build/<配置> -G Ninja -DCMAKE_BUILD_TYPE=<配置>")
+endif ()
 
 # ============ 构建选项：静态运行库 + GLFW 源码依赖 ============
 # /MT（Debug 为 /MTd）：静态库与可执行文件不依赖 MSVCP/VCRUNTIME 动态库。
@@ -14,9 +19,14 @@ if (MSVC AND MKUI_STATIC_RUNTIME)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-# GLFW 直接源码依赖（默认 C:\Cpp_Libs\src\glfw-3.5.1）；找不到时回退 find_package(glfw3)。
-option(MKUI_GLFW_FROM_SOURCE "从源码构建 GLFW" ON)
+# GLFW 来源：优先源码目录（默认 C:\Cpp_Libs\src\glfw-3.5.1），源码不在时回退已安装的 glfw3 包。
+option(MKUI_GLFW_FROM_SOURCE "从源码构建 GLFW（源码目录不存在时自动回退 find_package(glfw3)）" ON)
 set(MKUI_GLFW_SOURCE_DIR "C:/Cpp_Libs/src/glfw-3.5.1" CACHE PATH "GLFW 源码目录")
+# glfw3 已安装包的候选前缀（每个前缀下须有 lib/cmake/glfw3/glfw3Config.cmake）。
+# 本机约定：GLFW 3.5.1 静态 /MT 装在 C:/Cpp_Libs/mt/lib/Release/glfw（2026-12-07 装，见 README）。
+# 多前缀用分号分隔；只有真的含 config 的目录才会被拿来定位，用户自己设的 glfw3_DIR 优先。
+set(MKUI_GLFW_PREFIX "C:/Cpp_Libs/mt/lib/Release/glfw;C:/Program Files/glfw3"
+    CACHE STRING "glfw3 安装前缀候选（含 lib/cmake/glfw3）")
 set(MKUI_GLFW_BUILT_FROM_SOURCE OFF)
 if (MKUI_GLFW_FROM_SOURCE AND EXISTS "${MKUI_GLFW_SOURCE_DIR}/CMakeLists.txt")
     set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -28,8 +38,53 @@ if (MKUI_GLFW_FROM_SOURCE AND EXISTS "${MKUI_GLFW_SOURCE_DIR}/CMakeLists.txt")
     set(MKUI_GLFW_BUILT_FROM_SOURCE ON)
     message(STATUS "GLFW: 源码 ${MKUI_GLFW_SOURCE_DIR}")
 else()
-    find_package(glfw3 REQUIRED)
+    # 1) 先按常规搜索（用户已用 CMAKE_PREFIX_PATH / glfw3_DIR 指好时走这里）
+    find_package(glfw3 CONFIG QUIET)
+    # 2) 未命中再按本机约定前缀逐个探测（PATHS + NO_DEFAULT_PATH，命中后 glfw3_DIR 自动入缓存）
+    if (NOT glfw3_FOUND)
+        foreach(_mkui_glfw_prefix IN LISTS MKUI_GLFW_PREFIX)
+            if (EXISTS "${_mkui_glfw_prefix}/lib/cmake/glfw3/glfw3Config.cmake")
+                find_package(glfw3 CONFIG REQUIRED PATHS "${_mkui_glfw_prefix}" NO_DEFAULT_PATH)
+                if (glfw3_FOUND)
+                    message(STATUS "GLFW: 自动命中已安装包 ${_mkui_glfw_prefix}")
+                endif()
+                break()
+            endif()
+        endforeach()
+        unset(_mkui_glfw_prefix)
+    endif()
+    if (NOT glfw3_FOUND)
+        message(FATAL_ERROR
+            "找不到 GLFW：源码目录 ${MKUI_GLFW_SOURCE_DIR} 不存在，已安装的 glfw3 包也没找到。\n"
+            "二选一：\n"
+            "  1) 用已安装包：-DMKUI_GLFW_PREFIX=<含 lib/cmake/glfw3 的前缀>（本机默认 C:/Cpp_Libs/mt/lib/Release/glfw）；\n"
+            "  2) 用源码：把 glfw-3.5.1 源码放到 ${MKUI_GLFW_SOURCE_DIR}，或 -DMKUI_GLFW_SOURCE_DIR=<源码目录>。")
+    endif()
     message(STATUS "GLFW: find_package(glfw3) ${glfw3_DIR}")
+endif()
+
+# ============ Assimp：可选依赖（本仓库 imgui 源码未 include <assimp/...>）============
+# 已安装包的候选前缀（每个前缀下须有 lib/cmake/assimp-*/assimpConfig.cmake）。
+# 本机约定：Assimp 6.0.6 静态 /MT 装在 C:/Cpp_Libs/mt/lib/Release/assimp（2026-12-08 编译安装）。
+set(MKUI_ASSIMP_PREFIX "C:/Cpp_Libs/mt/lib/Release/assimp;C:/Program Files (x86)/Assimp;C:/Program Files/Assimp"
+    CACHE STRING "Assimp 安装前缀候选（含 lib/cmake/assimp-*）")
+find_package(Assimp CONFIG QUIET)
+if (NOT Assimp_FOUND)
+    foreach(_mkui_assimp_prefix IN LISTS MKUI_ASSIMP_PREFIX)
+        file(GLOB _mkui_assimp_cfg "${_mkui_assimp_prefix}/lib/cmake/assimp-*/assimpConfig.cmake")
+        if (_mkui_assimp_cfg)
+            find_package(Assimp CONFIG REQUIRED PATHS "${_mkui_assimp_prefix}" NO_DEFAULT_PATH)
+            if (Assimp_FOUND)
+                message(STATUS "Assimp: 自动命中已安装包 ${_mkui_assimp_prefix}")
+            endif()
+            break()
+        endif()
+    endforeach()
+    unset(_mkui_assimp_prefix)
+    unset(_mkui_assimp_cfg)
+endif()
+if (NOT Assimp_FOUND)
+    message(STATUS "Assimp: 未找到（可选依赖，构建继续；可用 -DMKUI_ASSIMP_PREFIX=... 指定）")
 endif()
 
 if (MSVC)
@@ -62,9 +117,9 @@ else()
     add_compile_options(-Wall -Wextra -Werror=return-type)
 endif()
 
-add_subdirectory(imgui_mk)
 add_subdirectory(imgui)
 add_subdirectory(glad)
+add_subdirectory(imgui_mk)
 
 # apps/（如 passman）为可选应用层：目录就位时才接入（passman_core 仅 Release /MD 树存在）
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/CMakeLists.txt")
@@ -74,30 +129,39 @@ endif()
 
 add_subdirectory(test)
 
-# ============ 安装到 C:\Cpp_Libs 的静态库包（find_package(mkui) 可发现）============
-# 部署布局：
-#   include/imgui_mk/...  include/Mainwindow.h ...   （三个目标的头文件树）
-#   include/imgui/...  include/glad/...
-#   lib/mkui.lib  lib/imgui.lib  lib/glad.lib
+# ============ 最小消费方示例（SDK 入口形式：import std; import mkui;）============
+add_executable(mkui_hello_modules examples/hello_modules/main.cpp)
+set_target_properties(mkui_hello_modules PROPERTIES CXX_SCAN_FOR_MODULES ON)
+target_link_libraries(mkui_hello_modules PRIVATE imgui_mk)
+
+# ============ 安装静态库包（find_package(mkui) 可发现）============
+# 部署布局（模块化 SDK）：
+#   share/mkui/modules/*.cppm      公开模块接口单元（消费方用自己的工具链生成 BMI）
+#   lib/mkui.lib imgui.lib glad.lib 静态库
 #   lib/cmake/mkui/mkuiConfig.cmake + mkuiTargets.cmake（导出 Mk::mkui / Mk::imgui / Mk::glad）
-# 消费方：set(CMAKE_PREFIX_PATH "C:/Cpp_Libs/mkui") 后 find_package(mkui REQUIRED)；
-# glfw3 与 Assimp 由消费方环境提供（与仓库自身一致）
+# 消费方：指定 MKUI 安装前缀 CMAKE_PREFIX_PATH 后
+#         find_package(mkui REQUIRED) → target_link_libraries(app PRIVATE Mk::mkui)
+#         C++ 源文件写 import std; import mkui;（Ninja 生成器 + CMake 4.5+）
 include(CMakePackageConfigHelpers)
 set(mkui_VERSION 0.1.0)
 
-install(TARGETS imgui_mk imgui glad
+install(TARGETS imgui_mk
+    EXPORT mkuiTargets
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
+    FILE_SET api DESTINATION share/mkui/modules)
+
+install(TARGETS imgui glad
     EXPORT mkuiTargets
     ARCHIVE DESTINATION lib
     LIBRARY DESTINATION lib
     RUNTIME DESTINATION bin)
 
-install(DIRECTORY imgui_mk/include/ DESTINATION include)
-install(DIRECTORY imgui/include/    DESTINATION include)
-install(DIRECTORY glad/include/     DESTINATION include)
-
 install(EXPORT mkuiTargets
     FILE mkuiTargets.cmake
     NAMESPACE Mk::
+    CXX_MODULES_DIRECTORY modules
     DESTINATION lib/cmake/mkui)
 
 configure_package_config_file(
@@ -125,8 +189,15 @@ install(FILES
 # 只要库不要文档：-DMKUI_INSTALL_DOCS=OFF；单独装文档：cmake --install ... --component docs
 option(MKUI_INSTALL_DOCS "安装文档到 <prefix>/docs（README + tutorials + 子系统说明）" ON)
 if (MKUI_INSTALL_DOCS)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
         DESTINATION docs
+        COMPONENT docs)
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/imgui-header-refactor.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/module-migration-report.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/module-migration-cookbook.md"
+        DESTINATION docs/migration
         COMPONENT docs)
 
     # 教学课程：只装 README + lessons/*.md。
@@ -148,7 +219,7 @@ if (MKUI_INSTALL_DOCS)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/test/README.md"
         DESTINATION docs/test
         COMPONENT docs)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/imgui_mk/include/imgui_mk/ui/wg2/README.md"
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/wg2/README.md"
         DESTINATION docs/wg2
         COMPONENT docs)
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/gallery/README.md")

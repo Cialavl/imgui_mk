@@ -1,9 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-#include <cstdint>
-#include <string>
-#include <vector>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第一层 · 显示类控件：进度条 / 曲线 / 各类文本 / 图片 / 可选中行
 
@@ -59,15 +60,15 @@ TEST(Wg2Component, DisplayWidgetsDraw) {
 		layout(st, Rect{10.0f, 265.0f, 300.0f, 24.0f});
 
 		Image<Id("img")> img;
-		img.tex = static_cast<ImTextureID>(static_cast<intptr_t>(1));
-		img.size = ImVec2(32.0f, 32.0f);
+		img.tex = TextureHandle{1};
+		img.size = Vec2(32.0f, 32.0f);
 		EXPECT_FLOAT_EQ(img.hint(Size{0.0f, 0.0f}).w, 32.0f);
 		layout(img, Rect{10.0f, 295.0f, 64.0f, 64.0f});
 
 		int buttonClicks = 0;
 		ImageButton<Id("imgbtn")> imgbtn;
-		imgbtn.tex = static_cast<ImTextureID>(static_cast<intptr_t>(1));
-		imgbtn.size = ImVec2(32.0f, 32.0f);
+		imgbtn.tex = TextureHandle{1};
+		imgbtn.size = Vec2(32.0f, 32.0f);
 		imgbtn.onClick = [&] { ++buttonClicks; };
 		layout(imgbtn, Rect{10.0f, 365.0f, 64.0f, 64.0f});
 		EXPECT_EQ(buttonClicks, 0);

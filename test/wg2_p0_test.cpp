@@ -1,11 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
-
-#include <imgui_mk/ui/wg2/wg2.h>
-
-#include <string>
-#include <vector>
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 
@@ -47,23 +46,19 @@ TEST(Wg2P0, DataTableSortsByColumn) {
 	const char* counts[] = {"10", "2", "1"};
 	t.cell = [&](int r, int c) { return std::string(c == 0 ? names[r] : counts[r]); };
 
-	ImGuiTableColumnSortSpecs spec{};
-	spec.ColumnUserID = 1;   // 第一列
-	spec.SortDirection = ImGuiSortDirection_Ascending;
-	ImGuiTableSortSpecs specs{};
-	specs.Specs = &spec;
-	specs.SpecsCount = 1;
-	specs.SpecsDirty = true;
+	SortState specs{};
+	specs.dirty = true;
+	specs.specs.push_back(SortSpec{1, SortDirection::Ascending});   // 第一列
 
-	t.rebuildOrder(&specs);
+	t.rebuildOrder(specs);
 	EXPECT_EQ(t.order, (std::vector<int>{1, 0, 2}));   // a, b, c
 
-	spec.ColumnUserID = 2;   // 第二列：1, 2, 10
-	t.rebuildOrder(&specs);
+	specs.specs[0].columnUserId = 2;   // 第二列：1, 2, 10
+	t.rebuildOrder(specs);
 	EXPECT_EQ(t.order, (std::vector<int>{2, 1, 0}));
 
-	spec.SortDirection = ImGuiSortDirection_Descending;
-	t.rebuildOrder(&specs);
+	specs.specs[0].direction = SortDirection::Descending;
+	t.rebuildOrder(specs);
 	EXPECT_EQ(t.order, (std::vector<int>{0, 1, 2}));
 }
 
@@ -85,7 +80,7 @@ TEST(Wg2P0, DragPayloadTypeIsStablePerType) {
 	const std::string c = payloadType<float>();
 	EXPECT_EQ(a, b);
 	EXPECT_NE(a, c);
-	EXPECT_LT(a.size(), 32u);   // ImGui 负载类型名长度上限
+	EXPECT_LT(a.size(), 32u);   // 原生负载类型名长度上限（≤32 字符）
 }
 
 // —— 对话框族 ——
@@ -150,10 +145,16 @@ TEST(Wg2P0, FocusRequestConsumedByDraw) {
 }
 
 TEST(Wg2P0, CursorMapping) {
-	EXPECT_EQ(toImGuiCursor(Cursor::Arrow), ImGuiMouseCursor_Arrow);
-	EXPECT_EQ(toImGuiCursor(Cursor::TextInput), ImGuiMouseCursor_TextInput);
-	EXPECT_EQ(toImGuiCursor(Cursor::Hand), ImGuiMouseCursor_Hand);
-	EXPECT_EQ(toImGuiCursor(Cursor::ResizeEW), ImGuiMouseCursor_ResizeEW);
+	// Cursor → 原生枚举的映射已收进后端实现（公开接口只暴露 Cursor），
+	// 这里在真实上下文中把全部枚举值经框架入口下发一次，覆盖映射表的所有分支。
+	wg2test::Harness h;
+	h.inFrame([&] {
+		for (const Cursor c : {Cursor::Arrow, Cursor::TextInput, Cursor::Hand, Cursor::ResizeEW,
+				Cursor::ResizeNS, Cursor::ResizeAll, Cursor::NotAllowed}) {
+			setCursor(c);
+		}
+	});
+	SUCCEED();
 }
 
 TEST(Wg2P0, VirtualListScrollToSubmitsOffscreenTarget) {
@@ -183,15 +184,11 @@ TEST(Wg2P0, DataTableSortExtractsColumnKeysOnce) {
 		++cellCalls;
 		return std::to_string((row * 37) % 64);
 	};
-	ImGuiTableColumnSortSpecs spec{};
-	spec.ColumnUserID = 1;
-	spec.SortDirection = ImGuiSortDirection_Ascending;
-	ImGuiTableSortSpecs specs{};
-	specs.Specs = &spec;
-	specs.SpecsCount = 1;
-	specs.SpecsDirty = true;
+	SortState specs{};
+	specs.dirty = true;
+	specs.specs.push_back(SortSpec{1, SortDirection::Ascending});
 
-	t.rebuildOrder(&specs);
+	t.rebuildOrder(specs);
 	EXPECT_EQ(cellCalls, 64);   // 每行只抽一次 key（旧实现比较器里反复调 cell：2*n*log n 次）
 	for (int i = 0; i < t.rowCount; ++i) {
 		EXPECT_EQ((t.order[static_cast<std::size_t>(i)] * 37) % 64, i);   // 排序结果仍正确

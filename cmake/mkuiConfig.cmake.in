@@ -1,11 +1,29 @@
-# mkuiConfig.cmake.in —— 部署到 C:\Cpp_Libs（无 conan 痕迹）
-# 消费方先配置 glfw3 与 Assimp（与仓库自身一致）：
-#   find_package(mkui REQUIRED) → 目标 Mk::mkui（含传递 include/依赖）
+# mkuiConfig.cmake.in —— 导出 MKUI 安装包配置
+#   find_package(mkui REQUIRED) → 目标 Mk::mkui
+# 消费方需要在 C++23 模块构建环境中（CMake 4.5+、Ninja 生成器、MSVC 19.52+）。
 @PACKAGE_INIT@
+
+# —— 静态 CRT 约定 ——
+# mkui 静态库按 /MT（Debug /MTd）构建：消费方必须使用同一运行库，否则链接期
+# 会出现 libcpmt/msvcprt 重复定义与 RuntimeLibrary 不匹配。这里在包入口处统一设置。
+if (MSVC)
+    if (DEFINED CMAKE_MSVC_RUNTIME_LIBRARY AND NOT CMAKE_MSVC_RUNTIME_LIBRARY STREQUAL "")
+        message(STATUS "mkui: 消费方 CRT = ${CMAKE_MSVC_RUNTIME_LIBRARY}（需与 /MT、/MTd 一致）")
+    else()
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING
+            "mkui 包要求静态 CRT（/MT、/MTd）" FORCE)
+        message(STATUS "mkui: 已把消费方 CRT 设为静态 MultiThreaded（/MT、/MTd）")
+    endif()
+endif()
 
 include(CMakeFindDependencyMacro)
 find_dependency(glfw3 REQUIRED)
-find_dependency(Assimp REQUIRED)
+# Assimp 是可选依赖（见 imgui/CMakeLists.txt）：只有产出方构建时找到 Assimp，
+# mkuiTargets.cmake 里才会引用 assimp::assimp；这里用 QUIET，找不到也不拦消费方。
+find_dependency(Assimp QUIET)
+if (NOT TARGET assimp::assimp)
+    add_library(assimp::assimp INTERFACE IMPORTED)
+endif()
 
 # 导出里以包名 glfw3 记录依赖；这里映射到实际 target（glfw3 包导出的是 glfw）
 if (TARGET glfw AND NOT TARGET glfw3)
@@ -14,12 +32,5 @@ if (TARGET glfw AND NOT TARGET glfw3)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/mkuiTargets.cmake")
-
-# 便捷别名：Mk::mkui → 顶层库目标（导出名 Mk::imgui_mk）
-if(NOT TARGET Mk::mkui)
-    add_library(Mk::mkui INTERFACE IMPORTED)
-    set_target_properties(Mk::mkui PROPERTIES
-        INTERFACE_LINK_LIBRARIES Mk::imgui_mk)
-endif()
 
 check_required_components(mkui)

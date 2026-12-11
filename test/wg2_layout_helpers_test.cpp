@@ -1,5 +1,10 @@
+module;
 #include <gtest/gtest.h>
-#include "wg2_test_harness.h"
+
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 using namespace Mk::wg2;
 using wg2test::Harness;
@@ -29,7 +34,7 @@ TEST(Wg2Component, AlignmentNewLineAndSpacingHelpersDraw) {
 	Spacing<Id("spacing")> spacing;
 	h.inFrame([&] {
 		layout(align, Rect{20.0f, 20.0f, 0.0f, 0.0f});
-		ImGui::TextUnformatted("aligned");
+		Mk::wg2::backend::TextUnformatted("aligned");
 		layout(newline, Rect{20.0f, 50.0f, 0.0f, 0.0f});
 		layout(spacing, Rect{20.0f, 70.0f, 0.0f, 0.0f});
 	});
@@ -39,18 +44,18 @@ TEST(Wg2Component, GenericTableSupportsAngledHeadersHiddenColumnsAndCustomHeader
 	Harness h;
 	Table<Id("advanced-table")> table;
 	table.columns = {
-		{"A", ImGuiTableColumnFlags_AngledHeader | ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthFixed, 80.0f, 1},
-		{"B", ImGuiTableColumnFlags_AngledHeader | ImGuiTableColumnFlags_WidthStretch, 0.0f, 2},
+		{"A", Mk::wg2::tablecolflags::AngledHeader | Mk::wg2::tablecolflags::DefaultSort | Mk::wg2::tablecolflags::WidthFixed, 80.0f, 1},
+		{"B", Mk::wg2::tablecolflags::AngledHeader | Mk::wg2::tablecolflags::WidthStretch, 0.0f, 2},
 	};
-	table.flags = ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Hideable;
+	table.flags = Mk::wg2::tableflags::Borders | Mk::wg2::tableflags::ScrollY | Mk::wg2::tableflags::Hideable;
 	table.angledHeaders = true;
 	table.columnEnabled = {true, false};   // 隐藏第二列
 	table.rowCount = 2;
 	int cells = 0;
 	table.row = [&](int row) {
-		ImGui::TableSetColumnIndex(0);
+		Mk::wg2::backend::TableSetColumnIndex(0);
 		++cells;
-		ImGui::Text("%d", row);
+		Mk::wg2::backend::TextRaw(std::format("{}", row));
 	};
 	h.inFrame([&] { layout(table, Rect{20.0f, 20.0f, 300.0f, 140.0f}); });
 	EXPECT_EQ(cells, 2);
@@ -60,7 +65,7 @@ TEST(Wg2Component, GenericTableSupportsAngledHeadersHiddenColumnsAndCustomHeader
 	table.columnEnabled.clear();
 	table.headerRow = [&] {
 		++customHeaders;
-		ImGui::TableHeadersRow();
+		Mk::wg2::backend::TableHeadersRow();
 	};
 	h.inFrame([&] { layout(table, Rect{20.0f, 20.0f, 300.0f, 140.0f}); });
 	EXPECT_EQ(customHeaders, 1);

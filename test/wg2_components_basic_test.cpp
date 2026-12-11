@@ -1,6 +1,10 @@
+module;
 #include <gtest/gtest.h>
 
-#include "wg2_test_harness.h"
+module mkui_tests;
+import std;
+import mkui;
+import mkui_test_support;
 
 // 第一层 · 基础原子控件：hint、绘制、可见/禁用门控、尺寸覆盖
 
@@ -17,7 +21,7 @@ TEST(Wg2Component, BasicWidgetsHintAndDraw) {
 		const Size lh = label.hint(Size{200.0f, 0.0f});
 		EXPECT_GT(lh.w, 0.0f);
 		EXPECT_GT(lh.h, 0.0f);
-		EXPECT_FLOAT_EQ(lh.h, ImGui::GetTextLineHeight());
+		EXPECT_FLOAT_EQ(lh.h, backend::GetTextLineHeight());
 		layout(label, Rect{10.0f, 10.0f, 200.0f, 24.0f});
 
 		int clicks = 0;
@@ -25,14 +29,14 @@ TEST(Wg2Component, BasicWidgetsHintAndDraw) {
 		button.label = "OK";
 		button.onClick = [&] { ++clicks; };
 		const Size bh = button.hint(Size{0.0f, 0.0f});
-		EXPECT_GT(bh.w, ImGui::CalcTextSize("OK").x);   // 按钮 = 文本 + 内边距
-		EXPECT_FLOAT_EQ(bh.h, ImGui::GetFrameHeight());
+		EXPECT_GT(bh.w, backend::CalcTextSize("OK").x);   // 按钮 = 文本 + 内边距
+		EXPECT_FLOAT_EQ(bh.h, backend::GetFrameHeight());
 		layout(button, Rect{10.0f, 40.0f, 120.0f, 30.0f});
 		EXPECT_EQ(clicks, 0);    // 没有鼠标输入时不会被点击
 
 		TextColored<Id("tc")> tc;
 		tc.text = "colored";
-		tc.color = ImVec4(0.2f, 0.9f, 0.4f, 1.0f);
+		tc.color = Vec4(0.2f, 0.9f, 0.4f, 1.0f);
 		layout(tc, Rect{10.0f, 80.0f, 200.0f, 24.0f});
 
 		Separator<Id("sep")> sep;
@@ -44,7 +48,7 @@ TEST(Wg2Component, BasicWidgetsHintAndDraw) {
 		FnWidget<Id("fn"), LambdaDrawer> fn(drawer);
 		const Size fh = fn.hint(Size{300.0f, 0.0f});
 		EXPECT_FLOAT_EQ(fh.w, 300.0f);
-		EXPECT_FLOAT_EQ(fh.h, ImGui::GetFrameHeight());   // 裸绘制默认占一行高
+		EXPECT_FLOAT_EQ(fh.h, backend::GetFrameHeight());   // 裸绘制默认占一行高
 		layout(fn, Rect{10.0f, 140.0f, 300.0f, fh.h});
 		EXPECT_EQ(fnCalls, 1);
 	});
