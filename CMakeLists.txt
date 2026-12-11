@@ -224,7 +224,9 @@ if (MKUI_INSTALL_DOCS)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/test/README.md"
         DESTINATION docs/test
         COMPONENT docs)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/wg2/README.md"
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/wg2/README.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/wg2/window-layout-requirements.md"
         DESTINATION docs/wg2
         COMPONENT docs)
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/gallery/README.md")
