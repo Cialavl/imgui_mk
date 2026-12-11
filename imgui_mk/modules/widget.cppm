@@ -145,6 +145,41 @@ concept StaticWidget = requires(const W& w, const Size& avail) {
 } && (requires(W& mw, const Rect& rr) { mw.draw(rr); } || requires(W& mw) { rootOf(mw); })
   && detail::HasChromeSlot<std::remove_cvref_t<W>>;
 
+// ============ 尺寸权威（显式固定/填充轴影响实际控件尺寸） ============
+// 布局分配给控件的矩形可能大于控件自然尺寸（容器交叉轴铺满、窗口 Fill 锚点等）。
+// 控件只在「该轴被显式约束」时才按矩形尺寸绘制与命中：固定/首选/最小/最大覆盖，
+// 或窗口/布局显式声明的 Fill/Between 跨度。其余情况保留自然尺寸（旧行为）。
+namespace detail {
+struct SizeAuthority {
+	bool width = false;
+	bool height = false;
+};
+
+// 当前绘制调用的尺寸权威位（线程内栈式保存/恢复）
+inline SizeAuthority& drawSizeAuthority() {
+	static thread_local SizeAuthority authority{};
+	return authority;
+}
+
+// 控件的尺寸覆盖是否显式约束了该轴
+inline bool sizeOverrideExplicit(const Chrome& st, bool horizontal) {
+	const SizeOverrides& ov = st.sizeOrEmpty();
+	return horizontal
+		? (ov.fixedW >= 0.0f || ov.prefW >= 0.0f || ov.minW >= 0.0f || ov.maxW >= 0.0f)
+		: (ov.fixedH >= 0.0f || ov.prefH >= 0.0f || ov.minH >= 0.0f || ov.maxH >= 0.0f);
+}
+
+struct SizeAuthorityScope {
+	SizeAuthority saved;
+	explicit SizeAuthorityScope(const SizeAuthority& current) : saved(drawSizeAuthority()) {
+		drawSizeAuthority() = current;
+	}
+	~SizeAuthorityScope() { drawSizeAuthority() = saved; }
+	SizeAuthorityScope(const SizeAuthorityScope&) = delete;
+	SizeAuthorityScope& operator=(const SizeAuthorityScope&) = delete;
+};
+} // namespace detail
+
 // ============ 样式作用域 ============
 
 namespace detail {
@@ -192,6 +227,12 @@ inline void drawWidget(W& widget, const Rect& r) {
 	}
 
 	detail::StyleScope styleScope(st.styleOrEmpty());
+	// 尺寸权威：继承调用方（窗口/布局）声明的显式轴，并合并控件自身的尺寸覆盖；
+	// 只看本控件自己的绘制，子控件各自重新计算（drawWidget 递归时再叠加）。
+	const detail::SizeAuthority inheritedAuthority = detail::drawSizeAuthority();
+	const detail::SizeAuthorityScope authorityScope{detail::SizeAuthority{
+		inheritedAuthority.width || detail::sizeOverrideExplicit(st, true),
+		inheritedAuthority.height || detail::sizeOverrideExplicit(st, false)}};
 	if constexpr (requires { widget.draw(r); }) {
 		const bool cacheable = st.enabled && r.w > 0.0f && r.h > 0.0f && detail::geometryCacheEnabled();
 		const std::uint64_t wsig = cacheable ? detail::widgetCacheSignature(widget) : 0;

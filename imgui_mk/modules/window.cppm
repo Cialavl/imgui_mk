@@ -83,14 +83,24 @@ public:
 		bool valid() const;
 		std::uintptr_t nativeWindowHandle() const;   // 原生窗口句柄（关闭后为 0；只作诊断/打印）
 		unsigned long long frameIndex() const;
-		void setCentralWidget(const void* key, float padX, float padY,
-			std::function<void(const wg2::Rect&)> fn);
+		// —— 窗口级内容布局（直接子项管理，实现见 src/window_impl.cpp） ——
+		void addLayoutItem(const wg2::BorrowedWidget& widget, const wg2::Placement& placement,
+			bool explicitPlacement);
+		void setLayoutPlacement(const void* object, const wg2::Placement& placement, bool explicitPlacement);
+		bool removeLayoutItem(const void* object);
+		void setCentralLayoutItem(const wg2::BorrowedWidget& widget, int padMode, float padX, float padY);
+		void setColumnLayout(float spacing);
+		void setRowLayout(float spacing);
+		void setOverlayLayout();
+		void setAnchorLayout();
+		void setLayoutPadding(const wg2::Insets& insets);
 		wg2::Rect contentRect() const;
 		void setTheme(const wg2::Theme& theme);
 		void addShortcut(wg2::Key key, std::function<void()> fn, bool ctrl, bool shift, bool alt);
 		void addAuxFont(float scale, wg2::FontHandle* out);
 		wg2::FontHandle auxFont(std::size_t index) const;
 		void setFontLoader(std::function<bool(float)> loader);
+		void setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSource> sources);
 		void setAutoScaleFont(bool on);
 		void setOnClose(std::function<void()> fn);
 		void addFrameFn(std::function<void()> fn);
@@ -132,17 +142,60 @@ public:
 		if (m_Impl) engine.Registration(m_Impl);
 	}
 
-	// 视图挂载（Qt setCentralWidget 语义）：窗口每帧自动 wg2::layout(root, 内容区)，应用零回调。
-	// 每帧逻辑（拉数据/计时）用 onFrame() 注册：组合面只放控件，非 UI 节点不进树。
-	// 同 root 重复挂载幂等（帧内回调中调用安全）；root 须与 run() 同寿（对象地址 = 稳定 ImGui ID）。
+	// ============ 窗口级直接子项布局（docs/wg2/window-layout-requirements.md） ============
+	// 窗口测量并排列自己的直接子项；控件对象归应用所有，窗口只借用地址（须地址稳定、寿命覆盖挂载期）。
+	// 默认纵向布局；单子项获得整个内容区；重复添加同一对象保留原位置与参数。
+
 	template<class W>
 	requires wg2::StaticWidget<std::remove_cvref_t<W>>
-	void setCentralWidget(W& root, float padX = 0.0f, float padY = 0.0f) {
-		if (m_Impl) {
-			m_Impl->setCentralWidget(static_cast<const void*>(&root), padX, padY,
-				[&root](const wg2::Rect& r) { wg2::layout(root, r); });
-		}
+	void addWidget(W& widget) {
+		if (m_Impl) m_Impl->addLayoutItem(wg2::BorrowedWidget::of(widget), wg2::Placement::fill(), false);
 	}
+
+	template<class W>
+	requires wg2::StaticWidget<std::remove_cvref_t<W>>
+	void addWidget(W& widget, const wg2::Placement& placement) {
+		if (m_Impl) m_Impl->addLayoutItem(wg2::BorrowedWidget::of(widget), placement, true);
+	}
+
+	template<class W>
+	requires wg2::StaticWidget<std::remove_cvref_t<W>>
+	void setPlacement(W& widget, const wg2::Placement& placement) {
+		if (m_Impl) m_Impl->setLayoutPlacement(static_cast<const void*>(&widget), placement, true);
+	}
+
+	template<class W>
+	requires wg2::StaticWidget<std::remove_cvref_t<W>>
+	void removeWidget(W& widget) {
+		if (m_Impl) m_Impl->removeLayoutItem(static_cast<const void*>(&widget));
+	}
+
+	// 中央项：首次追加，此后原位替换（新控件继承该位置的放置参数，尺寸约束取自新控件自身）。
+	// 无参数版本使用窗口当前内边距；带 padX/padY 的重载显式更新四边内边距（省略 padY 取零）。
+	template<class W>
+	requires wg2::StaticWidget<std::remove_cvref_t<W>>
+	void setCentralWidget(W& widget) {
+		if (m_Impl) m_Impl->setCentralLayoutItem(wg2::BorrowedWidget::of(widget), 0, 0.0f, 0.0f);
+	}
+
+	template<class W>
+	requires wg2::StaticWidget<std::remove_cvref_t<W>>
+	void setCentralWidget(W& widget, float padX) {
+		if (m_Impl) m_Impl->setCentralLayoutItem(wg2::BorrowedWidget::of(widget), 1, padX, 0.0f);
+	}
+
+	template<class W>
+	requires wg2::StaticWidget<std::remove_cvref_t<W>>
+	void setCentralWidget(W& widget, float padX, float padY) {
+		if (m_Impl) m_Impl->setCentralLayoutItem(wg2::BorrowedWidget::of(widget), 2, padX, padY);
+	}
+
+	// —— 布局策略 / 四边内边距 ——
+	void setLayout(const wg2::ColumnLayout& layout) { if (m_Impl) m_Impl->setColumnLayout(layout.spacing); }
+	void setLayout(const wg2::RowLayout& layout) { if (m_Impl) m_Impl->setRowLayout(layout.spacing); }
+	void setLayout(const wg2::OverlayLayout&) { if (m_Impl) m_Impl->setOverlayLayout(); }
+	void setLayout(const wg2::AnchorLayout&) { if (m_Impl) m_Impl->setAnchorLayout(); }
+	void setPadding(const wg2::Insets& insets) { if (m_Impl) m_Impl->setLayoutPadding(insets); }
 
 	// —— 窗口状态持久化（位置/尺寸/最大化）——
 	WindowLayout layoutState() const { return m_Impl ? m_Impl->layoutState() : WindowLayout{}; }
@@ -195,6 +248,12 @@ public:
 	// loader 须在调用方保持有效；之后重装字体都走它
 	void setFontLoader(std::function<bool(float)> loader) {
 		if (m_Impl && loader) m_Impl->setFontLoader(std::move(loader));
+	}
+
+	// 按顺序把字体合并到指定角色。窗口保存配置，在下一次绘制前重建字体集。
+	// 传入空列表清除该角色的回退配置。路径不存在或不可读时跳过该项。
+	void setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSource> sources) {
+		if (m_Impl) m_Impl->setFontFallbacks(role, std::move(sources));
 	}
 
 	// 追加辅助字体（声明式传参）：默认中文链（或自定义装载器）之后按 scale×基准字号装载，
@@ -550,10 +609,25 @@ public:
 	template<typename T>
 	const T& state() const { return mkui<WindowT>::RegistrationWindow().template state<T>(); }
 
-	// 视图挂载（Qt setCentralWidget 语义）：窗口每帧自动布局；每帧逻辑用 onFrame 承载（树里只放控件）。
-	void setCentralWidget(wg2::StaticWidget auto& root, float padX = 0.0f, float padY = 0.0f) {
+	// —— 窗口级直接子项布局（同义转发 window 的 API） ——
+	void setCentralWidget(wg2::StaticWidget auto& root) { m_Window.setCentralWidget(root); }
+	void setCentralWidget(wg2::StaticWidget auto& root, float padX) { m_Window.setCentralWidget(root, padX); }
+	void setCentralWidget(wg2::StaticWidget auto& root, float padX, float padY) {
 		m_Window.setCentralWidget(root, padX, padY);
 	}
+	void addWidget(wg2::StaticWidget auto& widget) { m_Window.addWidget(widget); }
+	void addWidget(wg2::StaticWidget auto& widget, const wg2::Placement& placement) {
+		m_Window.addWidget(widget, placement);
+	}
+	void setPlacement(wg2::StaticWidget auto& widget, const wg2::Placement& placement) {
+		m_Window.setPlacement(widget, placement);
+	}
+	void removeWidget(wg2::StaticWidget auto& widget) { m_Window.removeWidget(widget); }
+	void setLayout(const wg2::ColumnLayout& layout) { m_Window.setLayout(layout); }
+	void setLayout(const wg2::RowLayout& layout) { m_Window.setLayout(layout); }
+	void setLayout(const wg2::OverlayLayout& layout) { m_Window.setLayout(layout); }
+	void setLayout(const wg2::AnchorLayout& layout) { m_Window.setLayout(layout); }
+	void setPadding(const wg2::Insets& insets) { m_Window.setPadding(insets); }
 
 	// —— 一行挂载复合界面（Qt setCentralWidget 语义）——
 	// composite 约定：有 root（控件树根）；可选 setup(ctx) / ready(ctx)。
@@ -626,6 +700,9 @@ public:
 
 	// —— 字号自适应（全量转发 window API：应用层无需 getWindow() 绕行）——
 	void setFontLoader(std::function<bool(float)> loader) { m_Window.setFontLoader(std::move(loader)); }
+	void setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSource> sources) {
+		m_Window.setFontFallbacks(role, std::move(sources));
+	}
 	void addAuxFont(float scale, wg2::FontHandle* out = nullptr) { m_Window.addAuxFont(scale, out); }
 	wg2::FontHandle auxFont(std::size_t index = 0) const { return m_Window.auxFont(index); }
 	void setAutoScaleFont(bool on) { m_Window.setAutoScaleFont(on); }

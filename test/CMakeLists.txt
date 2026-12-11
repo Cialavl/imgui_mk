@@ -82,6 +82,8 @@ if(BUILD_TESTING)
         wg2_p3_test.cpp
         wg2_p4_test.cpp
         wg2_p5_test.cpp
+        # 窗口级布局（docs/wg2/window-layout-requirements.md）
+        wg2_window_layout_test.cpp
         # 其它模块
         mk_string_test.cpp)
 

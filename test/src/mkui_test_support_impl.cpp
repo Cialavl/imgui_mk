@@ -44,7 +44,17 @@ void addDefaultFont(float sizePixels) {
 }
 void setupOfflineRenderer() {
 	// 离线夹具没有后端：给图集一个伪 TexID（等价于"图集已上传"）
-	ImGui::GetIO().Fonts->SetTexID(static_cast<ImTextureID>(1));
+	setAtlasTextureId(1);
+}
+void setAtlasTextureId(std::uint64_t id) {
+	ImGui::GetIO().Fonts->SetTexID(static_cast<ImTextureID>(id));
+}
+std::uint64_t lastDrawTextureId() {
+	const auto& commands = ImGui::GetWindowDrawList()->CmdBuffer;
+	for (int i = commands.Size - 1; i >= 0; --i) {
+		if (commands[i].ElemCount != 0) return commands[i].GetTexID();
+	}
+	return 0;
 }
 int fontCount() { return ImGui::GetIO().Fonts->Fonts.Size; }
 Mk::wg2::FontHandle fontAt(int index) {

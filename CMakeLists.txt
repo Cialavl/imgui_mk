@@ -134,6 +134,11 @@ add_executable(mkui_hello_modules examples/hello_modules/main.cpp)
 set_target_properties(mkui_hello_modules PROPERTIES CXX_SCAN_FOR_MODULES ON)
 target_link_libraries(mkui_hello_modules PRIVATE imgui_mk)
 
+# 窗口级布局示例：工具栏/编辑区/状态栏 + 锚点叠放（手动运行）
+add_executable(mkui_window_layout_demo examples/window_layout/main.cpp)
+set_target_properties(mkui_window_layout_demo PROPERTIES CXX_SCAN_FOR_MODULES ON)
+target_link_libraries(mkui_window_layout_demo PRIVATE imgui_mk)
+
 # ============ 安装静态库包（find_package(mkui) 可发现）============
 # 部署布局（模块化 SDK）：
 #   share/mkui/modules/*.cppm      公开模块接口单元（消费方用自己的工具链生成 BMI）

@@ -26,6 +26,7 @@ import mkui;
 | `mkui:controls` | 控件全集（原子/输入/显示/容器/复合/停靠，分为 6 个物理分区） | `modules/controls_*.cppm` |
 | `mkui:events` | `EventBus` / `ThemeChanged` | `modules/events.cppm` |
 | `mkui:window` | `Mk::window`（pimpl）、`Mk::mkui<WindowT>` 引擎、`MainWindow`、`UiContext` | `modules/window.cppm` |
+| `mkui:window_layout` | 窗口级内容布局引擎（直接子项登记/分行列/叠放/锚点/裁剪/绘制） | `modules/window_layout.cppm` |
 | `mkui:util` | `mk::string<N>`、i18n、动效、平台集成（资源管理器/剪贴板） | `modules/util.cppm` |
 
 公开模块只导入标准库和其它公开分区：消费方构建 BMI 时**不需要** ImGui/GLFW/GLAD 头文件。
@@ -76,6 +77,24 @@ int main() {
     window.run();
 }
 ```
+
+### 窗口级布局
+
+窗口可以直接管理多个同级控件（工具栏 / 编辑区 / 状态栏…）：`setLayout` 选策略，`setPadding` 设四边
+内边距，`addWidget` 按顺序登记，`setCentralWidget` 标记可原位替换的中央项。完整契约与验收项见
+[docs/wg2/window-layout-requirements.md](docs/wg2/window-layout-requirements.md)，可运行示例见
+[`examples/window_layout/main.cpp`](examples/window_layout/main.cpp)（构建目标 `mkui_window_layout_demo`）。
+
+```cpp
+window.setLayout(Mk::wg2::ColumnLayout{.spacing = 8.0f});
+window.setPadding(Mk::wg2::Insets{16.0f, 12.0f, 16.0f, 12.0f});
+window.addWidget(toolbar);                 // 固定高 48
+window.setCentralWidget(editor);           // 权重 1，后续可原位替换
+window.addWidget(status);                  // 固定高 24
+```
+
+标签/按钮/输入框/复合控件都可直接 `addWidget`；自由定位用 `AnchorLayout` +
+`Placement::anchors(...)`，叠放用 `OverlayLayout` + `Placement::withPointerPassthrough()`。
 
 ## 安装与消费
 

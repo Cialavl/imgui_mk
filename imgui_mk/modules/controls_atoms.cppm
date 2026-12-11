@@ -88,8 +88,15 @@ struct Button {
 
 	Policy policy() const { return Policy{}; }
 
-	void draw(const Rect&) {
-		if (!backend::Button(label)) return;
+	void draw(const Rect& r) {
+		// 显式约束的轴（固定尺寸 / 窗口 Fill·Between 跨度）按布局矩形绘制与命中：
+		// 一个固定 120×36 的按钮在整个可见矩形内都能点击（含文字右侧留白）；
+		// 自然尺寸按钮即使布局给了剩余空间也维持原有绘制/点击尺寸。
+		const detail::SizeAuthority authority = detail::drawSizeAuthority();
+		const Vec2 size{
+			authority.width && r.w > 0.0f ? r.w : 0.0f,
+			authority.height && r.h > 0.0f ? r.h : 0.0f};
+		if (!backend::Button(label, size)) return;
 		if constexpr (requires { onClick == nullptr; }) {
 			if (onClick == nullptr) return;
 		}

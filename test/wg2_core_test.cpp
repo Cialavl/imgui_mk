@@ -337,6 +337,25 @@ TEST(Wg2Core, GeometryCacheReplaysStaticTextAndKeepsHover) {
 	EXPECT_EQ(Mk::wg2::detail::cacheMisses(), 3u);
 }
 
+TEST(Wg2Core, GeometryCacheReplayBindsCurrentAtlasTexture) {
+	Harness h;
+	Label<Id("cachedAtlas")> label("Atlas glyphs");
+	const Rect r{10.0f, 20.0f, 200.0f, 30.0f};
+	const auto hits = detail::cacheHits();
+	h.inFrame([&] {
+		layout(label, r);
+		EXPECT_EQ(wg2test::lastDrawTextureId(), 1u);
+	});
+
+	// 模拟后端给同一图集纹理重新分配 GPU ID，UV 仍然有效。
+	wg2test::setAtlasTextureId(42);
+	h.inFrame([&] {
+		layout(label, r);
+		EXPECT_EQ(wg2test::lastDrawTextureId(), 42u);
+	});
+	EXPECT_EQ(detail::cacheHits(), hits + 1);
+}
+
 // 回放必须与正常绘制逐顶点一致（几何完全等价，才谈得上"无视觉回归"）
 TEST(Wg2Core, GeometryCacheReplayProducesIdenticalVertices) {
 	Harness h;

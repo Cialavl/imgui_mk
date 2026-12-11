@@ -239,6 +239,7 @@ bool IsItemClicked(MouseButton button) { return ImGui::IsItemClicked(toImGuiMous
 void SetItemDefaultFocus() { ImGui::SetItemDefaultFocus(); }
 void SetKeyboardFocusHere(int offset) { ImGui::SetKeyboardFocusHere(offset); }
 void SetNextItemWidth(float width) { ImGui::SetNextItemWidth(width); }
+void SetNextItemAllowOverlap() { ImGui::SetNextItemAllowOverlap(); }
 void SetNextItemSelectionUserData(std::int64_t data) {
 	ImGui::SetNextItemSelectionUserData(static_cast<ImGuiSelectionUserData>(data));
 }

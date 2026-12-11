@@ -15,6 +15,86 @@ import :widget;
 
 export namespace Mk::wg2 {
 
+// ============ 窗口级布局公开类型 ============
+//
+// 窗口直接管理多个同级控件：窗口持有直接子项的挂载记录（顺序、放置参数、中央项标记），
+// 控件对象归应用所有。类型与语义见 docs/wg2/window-layout-requirements.md。
+
+// 四边内边距：窗口在布局前扣除一次（容器自身的内边距由该容器处理）
+struct Insets {
+	float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+	constexpr Insets() = default;
+	constexpr Insets(float l, float t, float r, float b) : left(l), top(t), right(r), bottom(b) {}
+};
+
+// 剩余空间中的对齐方式（缺省靠起端）
+enum class Align : unsigned char { Start, Center, End, Fill };
+
+// 单轴定位表达式（需求文档 §4）：
+//   start(d) 距起端 d；end(d) 距末端 d；center() 该轴居中；
+//   between(a, b) 两端各留 a/b 后使用跨度；fill() 使用整段跨度。
+struct Axis {
+	enum class Kind : unsigned char { Start, End, Center, Between, Fill };
+	Kind kind = Kind::Fill;
+	float a = 0.0f;   // Start/End 的距离；Between 的起端留白
+	float b = 0.0f;   // Between 的末端留白
+
+	constexpr bool isSpan() const { return kind == Kind::Between || kind == Kind::Fill; }
+
+	static constexpr Axis start(float d) { return Axis{Kind::Start, d, 0.0f}; }
+	static constexpr Axis end(float d) { return Axis{Kind::End, d, 0.0f}; }
+	static constexpr Axis center() { return Axis{Kind::Center, 0.0f, 0.0f}; }
+	static constexpr Axis between(float lead, float trail) { return Axis{Kind::Between, lead, trail}; }
+	static constexpr Axis fill() { return Axis{}; }
+};
+
+// 直接子项在窗口中的放置参数（对齐 / 锚点 / 指针穿透）
+struct Placement {
+	Axis horizontal = Axis::fill();
+	Axis vertical = Axis::fill();
+	Align alignX = Align::Start;
+	Align alignY = Align::Start;
+	bool pointerPassthrough = false;
+
+	// 两轴填满内容区
+	static constexpr Placement fill() { return Placement{}; }
+
+	// 按自然/固定尺寸摆放，并在剩余空间内按给定方式对齐
+	static constexpr Placement align(Align x, Align y) {
+		Placement p;
+		p.horizontal = x == Align::Fill ? Axis::fill()
+			: x == Align::End ? Axis::end(0.0f)
+			: x == Align::Center ? Axis::center() : Axis::start(0.0f);
+		p.vertical = y == Align::Fill ? Axis::fill()
+			: y == Align::End ? Axis::end(0.0f)
+			: y == Align::Center ? Axis::center() : Axis::start(0.0f);
+		p.alignX = x;
+		p.alignY = y;
+		return p;
+	}
+
+	// 显式锚点（距离均相对扣除内边距后的内容区）
+	static constexpr Placement anchors(Axis h, Axis v) {
+		Placement p;
+		p.horizontal = h;
+		p.vertical = v;
+		return p;
+	}
+
+	// 装饰项：允许指针穿透到下层控件
+	constexpr Placement withPointerPassthrough(bool on = true) const {
+		Placement p = *this;
+		p.pointerPassthrough = on;
+		return p;
+	}
+};
+
+// 窗口内容区布局策略
+struct ColumnLayout { float spacing = -1.0f; };   // 纵向（默认）：主轴 = 垂直
+struct RowLayout { float spacing = -1.0f; };      // 横向：主轴 = 水平
+struct OverlayLayout {};                          // 叠放：所有项共享内容区，按登记顺序从底到顶
+struct AnchorLayout {};                           // 自由定位：两轴按 Placement 锚点求解
+
 // ============ 布局求解器内部实现 ============
 // 名字留在 detail 中（不属于公开协议）；导出是为了跨分区的导出模板在消费方实例化
 // 时能解析这些辅助函数（与 widget 分区 detail 入口同一策略，见 widget.cppm）。
@@ -26,12 +106,9 @@ inline float spacingY(float s) { return s >= 0.0f ? s : backend::Style().itemSpa
 inline float marginX(float m) { return m >= 0.0f ? m : backend::Style().windowPadding.x; }
 inline float marginY(float m) { return m >= 0.0f ? m : backend::Style().windowPadding.y; }
 
-template<class W>
-LayoutItem makeLayoutItem(const W& w, const Chrome& st, bool axis, float availCross) {
-	if (!st.shown()) return LayoutItem{};          // 条件显隐：隐藏即不占位
-	const auto& ov = st.sizeOrEmpty();
-	const Size hs = hintOf(w, Size{axis ? 0.0f : availCross, axis ? availCross : 0.0f});
-
+// 求解单个子项的尺寸协议（静态容器与窗口直接子项共用同一份规则）。
+inline LayoutItem makeLayoutItemCore(const Size& hs, const Policy& p, float stretch, const SizeOverrides& ov,
+	bool axis) {
 	// em 覆盖换算：字号变化时自动跟随（字体缩放后无需应用层重设数值）
 	auto emOr = [](float px, float rel) { return rel >= 0.0f ? rel * backend::GetFontSize() : px; };
 	const float prefW = emOr(ov.prefW, ov.prefWEm), fixedW = emOr(ov.fixedW, ov.fixedWEm);
@@ -41,26 +118,25 @@ LayoutItem makeLayoutItem(const W& w, const Chrome& st, bool axis, float availCr
 
 	LayoutItem it;
 	it.hint = axis ? hs.w : hs.h;
-	it.mn = axis ? 0.0f : 0.0f;
+	it.mn = 0.0f;
 	it.mx = 1.0e9f;
 
 	if (axis) {
-		if (prefW >= 0.0f) it.hint = prefW;
-		if (fixedW >= 0.0f) { it.hint = fixedW; it.mn = fixedW; it.mx = fixedW; }
+		if (prefW >= 0.0f) { it.hint = prefW; it.hasPref = true; }
+		if (fixedW >= 0.0f) { it.hint = fixedW; it.mn = fixedW; it.mx = fixedW; it.hasFixed = true; }
 		if (minWv >= 0.0f) it.mn = std::max(it.mn, minWv);
 		if (maxWv >= 0.0f) it.mx = std::min(it.mx, maxWv);
 	} else {
-		if (prefH >= 0.0f) it.hint = prefH;
-		if (fixedH >= 0.0f) { it.hint = fixedH; it.mn = fixedH; it.mx = fixedH; }
+		if (prefH >= 0.0f) { it.hint = prefH; it.hasPref = true; }
+		if (fixedH >= 0.0f) { it.hint = fixedH; it.mn = fixedH; it.mx = fixedH; it.hasFixed = true; }
 		if (minHv >= 0.0f) it.mn = std::max(it.mn, minHv);
 		if (maxHv >= 0.0f) it.mx = std::min(it.mx, maxHv);
 	}
 	it.mn = std::min(it.mn, it.hint);
 	it.mn = std::min(it.mn, it.mx);
 
-	const Policy p = policyOf(w);
 	const Policy::Kind kind = axis ? p.h : p.v;
-	it.stretch = st.stretch;
+	it.stretch = stretch;
 	it.canGrow = p.canGrow(kind) || it.stretch > 0.0f;
 	it.canShrink = p.canShrink(kind);
 	it.wantsExpand = p.wantsExpand(kind) || it.stretch > 0.0f;
@@ -82,6 +158,13 @@ LayoutItem makeLayoutItem(const W& w, const Chrome& st, bool axis, float availCr
 }
 
 template<class W>
+LayoutItem makeLayoutItem(const W& w, const Chrome& st, bool axis, float availCross) {
+	if (!st.shown()) return LayoutItem{};          // 条件显隐：隐藏即不占位
+	const Size hs = hintOf(w, Size{axis ? 0.0f : availCross, axis ? availCross : 0.0f});
+	return makeLayoutItemCore(hs, policyOf(w), st.stretch, st.sizeOrEmpty(), axis);
+}
+
+template<class W>
 void collectOne(const W& w, LayoutItem* out, std::size_t& count, bool axis, float availCross) {
 	const auto& st = widgetChrome(w);
 	if (!st.visible) return;
@@ -97,9 +180,9 @@ std::size_t collectItems(const std::tuple<Cs...>& children, bool axis, float ava
 	return count;
 }
 
-template<std::size_t N>
-inline void solveRow(const std::array<LayoutItem, N>& items, std::size_t count, float room,
-	std::array<float, N>& out) {
+// 行列求解器：接受任意连续容器（静态容器用栈数组、窗口用自己的缓冲区）。
+inline void solveRow(std::span<const LayoutItem> items, std::size_t count, float room,
+	std::span<float> out) {
 	const int cnt = static_cast<int>(count);
 	if (cnt == 0) return;
 
@@ -203,6 +286,36 @@ inline Size flowChildrenHint(const Tuple& children, const Size& avail) {
 }
 
 } // namespace detail
+
+// ============ 借用控件适配（窗口直接子项） ============
+// 窗口只借用控件对象的地址（不拥有），通过共享操作表调用 hint/policy/draw；
+// 控件状态仍保存在控件自身的 ChromeSlot 里，地址稳定，因此身份独立于数组下标。
+struct BorrowedWidget {
+	void* object = nullptr;
+	Size (*hintFn)(const void*, const Size&) = nullptr;
+	Policy (*policyFn)(const void*) = nullptr;
+	Chrome& (*chromeFn)(void*) = nullptr;
+	void (*drawFn)(void*, const Rect&) = nullptr;
+
+	bool valid() const { return object != nullptr && hintFn != nullptr && drawFn != nullptr; }
+	Size hint(const Size& avail) const { return hintFn(object, avail); }
+	Policy policy() const { return policyFn(object); }
+	Chrome& chrome() const { return chromeFn(object); }
+	void draw(const Rect& r) const { drawFn(object, r); }
+
+	template<class W>
+	requires StaticWidget<std::remove_cvref_t<W>>
+	static BorrowedWidget of(W& widget) {
+		using T = std::remove_cvref_t<W>;
+		BorrowedWidget b;
+		b.object = static_cast<void*>(&widget);
+		b.hintFn = [](const void* p, const Size& a) { return hintOf(*static_cast<const T*>(p), a); };
+		b.policyFn = [](const void* p) { return policyOf(*static_cast<const T*>(p)); };
+		b.chromeFn = [](void* p) -> Chrome& { return widgetChrome(*static_cast<T*>(p)); };
+		b.drawFn = [](void* p, const Rect& r) { drawWidget(*static_cast<T*>(p), r); };
+		return b;
+	}
+};
 
 // 静态布局容器。
 //

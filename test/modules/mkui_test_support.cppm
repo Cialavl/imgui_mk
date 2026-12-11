@@ -18,6 +18,8 @@ void setDeltaTime(float dt);
 void setKeyboardNavEnabled(bool on);
 void addDefaultFont(float sizePixels);
 void setupOfflineRenderer();
+void setAtlasTextureId(std::uint64_t id);
+std::uint64_t lastDrawTextureId();
 int fontCount();
 Mk::wg2::FontHandle fontAt(int index);
 Mk::wg2::FontHandle defaultFontHandle();

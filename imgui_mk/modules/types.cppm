@@ -373,6 +373,8 @@ struct CachedGeometry {
 	std::vector<DrawVertex> vtx;
 	std::vector<DrawIndex> idx;
 	TextureHandle texture{};
+	NativeContextHandle context = nullptr;
+	bool usesFontAtlas = false;
 	std::uint64_t texStamp = 0;
 	Vec2 origin{};
 	Vec2 size{};
@@ -382,7 +384,6 @@ struct CachedGeometry {
 	// 录制期暂存（后端使用）
 	int recordVtx = 0;
 	int recordIdx = 0;
-	int recordCmd = 0;
 
 	void clear() {
 		vtx.clear();
@@ -498,6 +499,8 @@ struct LayoutItem {
 	float crossMin = 0.0f;
 	float crossMax = 1.0e9f;
 	float crossFixed = -1.0f;
+	bool hasFixed = false;   // 该轴显式固定尺寸覆盖
+	bool hasPref = false;    // 该轴显式首选尺寸覆盖
 };
 
 // ============ 渲染深度 / 续帧请求 ============

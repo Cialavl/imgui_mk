@@ -23,6 +23,7 @@ set(MKUI_MODULE_FILES
     modules/controls_composite.cppm
     modules/controls_dock.cppm
     modules/events.cppm
+    modules/window_layout.cppm
     modules/window.cppm)
 
 file(GLOB_RECURSE MKUI_IMPL_SOURCES CONFIGURE_DEPENDS src/*.cpp)

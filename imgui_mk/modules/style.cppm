@@ -122,6 +122,13 @@ Theme scaledForMonitor(const Theme& theme);
 
 // ============ 字体 ============
 
+enum class FontRole { Ui, Mono };
+
+struct FontSource {
+	std::filesystem::path path;
+	std::uint32_t faceIndex = 0;   // TTC/OTC 中的字体索引，从 0 开始
+};
+
 FontHandle defaultFont();
 FontHandle monoFont();
 void setMonoFontProvider(std::function<FontHandle()> fn);

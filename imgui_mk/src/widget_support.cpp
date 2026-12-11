@@ -44,6 +44,7 @@ std::uint64_t atlasTexStamp() {
 	ImTextureData* tex = atlas ? atlas->TexData : nullptr;
 	if (!tex) return 0;
 	std::uint64_t h = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(tex));
+	h = h * 1099511628211ull ^ static_cast<std::uint64_t>(tex->UniqueID);
 	h = h * 1099511628211ull ^ static_cast<std::uint64_t>(tex->Width);
 	h = h * 1099511628211ull ^ static_cast<std::uint64_t>(tex->Height);
 	h = h * 1099511628211ull ^ static_cast<std::uint64_t>(tex->UsedRect.w);
@@ -194,7 +195,8 @@ std::uint64_t styleCacheSignature(const WidgetStyle& s) {
 	h = mixColor(h, s.border);
 	mix(s.rounding ? static_cast<std::uint64_t>(*s.rounding * 16.0f) + 1 : 0);
 	mix(s.borderSize ? static_cast<std::uint64_t>(*s.borderSize * 16.0f) + 1 : 0);
-	mix(s.font ? reinterpret_cast<std::uintptr_t>(s.font->native) : 0);
+	mix(reinterpret_cast<std::uintptr_t>(ImGui::GetFont()));
+	mix(std::bit_cast<std::uint32_t>(ImGui::GetFontSize()));
 	mix(ImGui::GetColorU32(ImGuiCol_Text));
 	mix(ImGui::GetColorU32(ImGuiCol_TextDisabled));
 	mix(ImGui::GetColorU32(ImGuiCol_Separator));
@@ -264,9 +266,14 @@ void replayCachedGeometry(const CachedGeometry& g, Vec2 delta) {
 	if (dl->CmdBuffer.Size <= 0) return;
 	const int idxCount = static_cast<int>(g.idx.size());
 	const int vtxCount = static_cast<int>(g.vtx.size());
-	dl->PushTexture(ImTextureRef(static_cast<ImTextureID>(g.texture.id)));
-	const unsigned int base = dl->_VtxCurrentIdx;
+	// 图集用当前引用，后端上传时再解析 GPU 纹理 ID。
+	const ImTextureRef texture = g.usesFontAtlas
+		? ImGui::GetIO().Fonts->TexRef
+		: ImTextureRef(static_cast<ImTextureID>(g.texture.id));
+	dl->PushTexture(texture);
 	dl->PrimReserve(idxCount, vtxCount);
+	// PrimReserve 可能切到新的 VtxOffset 并重置索引基址。
+	const unsigned int base = dl->_VtxCurrentIdx;
 	for (const DrawVertex& v : g.vtx) {
 		dl->PrimWriteVtx(ImVec2(v.pos.x + delta.x, v.pos.y + delta.y), ImVec2(v.uv.x, v.uv.y),
 			static_cast<ImU32>(v.col));
@@ -281,7 +288,16 @@ bool tryReplayCachedGeometry(CachedGeometry& cache, std::uint64_t sig, const Rec
 	if (!cache.valid) return false;
 	if (cache.sig != sig || cache.gen != cacheGeneration()) return false;
 	if (cache.size.x != rect.w || cache.size.y != rect.h) return false;
-	if (cache.texStamp != atlasTexStamp()) return false;
+	if (cache.context != ImGui::GetCurrentContext()) return false;
+	if (cache.usesFontAtlas && cache.texStamp != atlasTexStamp()) return false;
+	const ImDrawList* dl = ImGui::GetWindowDrawList();
+	if (dl->CmdBuffer.empty()) return false;
+	if constexpr (sizeof(ImDrawIdx) == 2) {
+		constexpr std::size_t indexLimit = 1u << 16;
+		if (cache.vtx.size() >= indexLimit) return false;
+		if (!(dl->Flags & ImDrawListFlags_AllowVtxOffset)
+			&& dl->_VtxCurrentIdx + cache.vtx.size() > indexLimit) return false;
+	}
 
 	++cacheHits();
 	const ImVec2 originIm = ImGui::GetCursorScreenPos();
@@ -303,11 +319,11 @@ void beginGeometryRecord(CachedGeometry& cache) {
 	ImDrawList* dl = ImGui::GetWindowDrawList();
 	cache.recordVtx = dl->VtxBuffer.Size;
 	cache.recordIdx = dl->IdxBuffer.Size;
-	cache.recordCmd = dl->CmdBuffer.Size;
 	// 录制原点必须取「绘制前」的光标屏幕位置：回放时按新原点平移（原实现同样在 draw 前取）
 	const ImVec2 origin = ImGui::GetCursorScreenPos();
 	cache.origin = Vec2{origin.x, origin.y};
-	if (geometryCacheDebug() && dl->_VtxCurrentIdx != static_cast<unsigned int>(dl->VtxBuffer.Size)) {
+	if (geometryCacheDebug() && !dl->CmdBuffer.empty() && dl->_VtxCurrentIdx + dl->CmdBuffer.back().VtxOffset
+		!= static_cast<unsigned int>(dl->VtxBuffer.Size)) {
 		std::printf("[cache] !! invariant broken BEFORE record: _VtxCurrentIdx=%u VtxSize=%d\n",
 			dl->_VtxCurrentIdx, dl->VtxBuffer.Size);
 		std::fflush(stdout);
@@ -318,32 +334,54 @@ void endGeometryRecord(CachedGeometry& cache, std::uint64_t sig, const Rect& rec
 	ImDrawList* dl = ImGui::GetWindowDrawList();
 	const int vtx0 = cache.recordVtx;
 	const int idx0 = cache.recordIdx;
-	const int cmd0 = cache.recordCmd;
 	const int vtx1 = dl->VtxBuffer.Size;
 	const int idx1 = dl->IdxBuffer.Size;
-	const int cmd1 = dl->CmdBuffer.Size;
 	if (!(vtx1 > vtx0 && idx1 > idx0 && dl->CmdBuffer.Size > 0)) {
 		cache.clear();
 		return;
 	}
-	// 顶点/索引始终截取（白盒录制入口需要）；只有「本控件没有新建绘制命令」时才可作为缓存回放，
-	// 否则多条命令的纹理引用无法用单条缓存表达。
+	// 白盒录制可以截取多条命令。回放只支持一条实际覆盖这些索引的命令。
 	cache.vtx.resize(static_cast<std::size_t>(vtx1 - vtx0));
 	for (int k = 0; k < vtx1 - vtx0; ++k) {
 		const ImDrawVert& v = dl->VtxBuffer[vtx0 + k];
 		cache.vtx[static_cast<std::size_t>(k)] = DrawVertex{Vec2{v.pos.x, v.pos.y}, Vec2{v.uv.x, v.uv.y}, v.col};
 	}
 	cache.idx.resize(static_cast<std::size_t>(idx1 - idx0));
-	for (int k = 0; k < idx1 - idx0; ++k) {
-		cache.idx[static_cast<std::size_t>(k)] =
-			static_cast<DrawIndex>(dl->IdxBuffer[idx0 + k] - static_cast<unsigned int>(vtx0));
+	const ImDrawCmd* source = nullptr;
+	bool multipleCommands = false;
+	for (int c = dl->CmdBuffer.Size - 1; c >= 0; --c) {
+		const ImDrawCmd& cmd = dl->CmdBuffer[c];
+		const int start = static_cast<int>(cmd.IdxOffset);
+		const int end = start + static_cast<int>(cmd.ElemCount);
+		if (end <= idx0) break;
+		if (start >= idx1 || start == end) continue;
+		multipleCommands |= source != nullptr;
+		source = &cmd;
+		for (int i = std::max(start, idx0); i < std::min(end, idx1); ++i) {
+			const auto index = static_cast<std::int64_t>(cmd.VtxOffset) + dl->IdxBuffer[i] - vtx0;
+			if (index < 0 || index >= vtx1 - vtx0 || index > std::numeric_limits<DrawIndex>::max()) {
+				cache.clear();
+				return;
+			}
+			cache.idx[static_cast<std::size_t>(i - idx0)] = static_cast<DrawIndex>(index);
+		}
 	}
-	cache.texture = TextureHandle{static_cast<std::uintptr_t>(dl->CmdBuffer.back().TexRef._TexID)};
-	cache.texStamp = atlasTexStamp();
+	cache.valid = false;
+	if (!source || multipleCommands || source->UserCallback
+		|| source->IdxOffset > static_cast<unsigned int>(idx0)
+		|| source->IdxOffset + source->ElemCount < static_cast<unsigned int>(idx1)) return;
+
+	const ImTextureRef texture = source->TexRef;
+	const ImTextureData* atlasTexture = ImGui::GetIO().Fonts->TexData;
+	cache.usesFontAtlas = atlasTexture && texture._TexData == atlasTexture;
+	if (!cache.usesFontAtlas && (texture._TexData || texture._TexID == ImTextureID_Invalid)) return;
+	cache.texture = TextureHandle{static_cast<std::uintptr_t>(texture._TexID)};
+	cache.context = ImGui::GetCurrentContext();
+	cache.texStamp = cache.usesFontAtlas ? atlasTexStamp() : 0;
 	cache.size = Vec2{rect.w, rect.h};
 	cache.sig = sig;
 	cache.gen = cacheGeneration();
-	cache.valid = (cmd1 == cmd0);
+	cache.valid = true;
 	if (geometryCacheDebug()) {
 		std::printf("[cache] REC  vtx=%d idx=%d\n", static_cast<int>(cache.vtx.size()),
 			static_cast<int>(cache.idx.size()));

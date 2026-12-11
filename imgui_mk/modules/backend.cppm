@@ -147,6 +147,15 @@ bool IsItemClicked(MouseButton button = MouseButton::Left);
 void SetItemDefaultFocus();
 void SetKeyboardFocusHere(int offset = 0);
 void SetNextItemWidth(float width);
+void SetNextItemAllowOverlap();
+// 叠放/穿透用的共享 item 标志（只影响命中与交互，不改变外观）
+void PushItemFlagAllowOverlap();
+void PushItemFlagDisabled();
+void PopItemFlag();
+// 绘制指针穿透层时隔离 hover 状态：层内提交的 item 照常绘制，
+// 但不能覆盖下层已判定的悬停项（装饰层不得抢交互）。
+void BeginHoverIsolation();
+void EndHoverIsolation();
 void SetNextItemSelectionUserData(std::int64_t data);
 
 // ============ 样式栈 ============

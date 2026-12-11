@@ -11,5 +11,6 @@ export import :style;
 export import :widget;
 export import :layout;
 export import :controls;
+export import :window_layout;
 export import :events;
 export import :window;

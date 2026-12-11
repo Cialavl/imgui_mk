@@ -57,6 +57,7 @@ import :backend;
 import :style;
 import :widget;
 import :layout;
+import :window_layout;
 import :events;
 import :window;
 
@@ -155,10 +156,9 @@ struct window::Impl::State {
 	GLFWwindow* m_Handle = nullptr;
 	ImGuiContext* m_ImGuiContext = nullptr;
 
-	// —— 中央内容挂载（Qt setCentralWidget 语义）：窗口每帧自动对其做根布局 ——
-	std::function<void(const wg2::Rect&)> m_CentralFn;   // wg2 回调挂载
-	const void* m_CentralRoot = nullptr;                 // 直挂控件标记（幂等判重：帧内重复挂载安全）
-	float m_CentralPadX = 0.0f, m_CentralPadY = 0.0f;
+	// —— 窗口级内容布局：直接子项登记 / 布局策略 / 四边内边距 / 中央项 ——
+	// 每帧由 render() 在 user UI 之后驱动：测量、排列、裁剪并绘制所有直接子项。
+	wg2::detail::WindowLayoutEngine m_Layout;
 
 	// —— 注册式每帧机制（引擎在 user UI 之前统一分发）——
 	struct Shortcut {
@@ -192,6 +192,8 @@ struct window::Impl::State {
 	bool m_ThemePending = false;
 	unsigned long long m_FrameIndex = 0;      // 已渲染帧数（1 起）
 	std::function<bool(float)> m_FontLoader;  // 字号 → 装入字体；空 = 默认 CJK 链
+	std::vector<wg2::FontSource> m_UiFallbacks;
+	std::vector<wg2::FontSource> m_MonoFallbacks;
 	bool m_FontCacheDirty = false;            // loader/辅助字体变化：下一帧重装字体集
 
 	bool m_Vsync = true;                      // 垂直同步开关（默认开；setVsync 可运行时切换）
@@ -240,32 +242,42 @@ struct window::Impl::State {
 
 	// TTF 字节缓存：重装字体集会重新 Add 字体，而 ImGui 的文件接口每次都重读 18MB 字体文件；
 	// 缓存到内存后，重装只付解析/栅格化成本（FontDataOwnedByAtlas=false，指向常驻缓存）。
-	static const std::vector<char>* cachedFontFile(const char* path) {
-		static std::unordered_map<std::string, std::vector<char>> cache;
+	static const std::vector<char>* cachedFontFile(const std::filesystem::path& path) {
+		static std::unordered_map<std::filesystem::path, std::vector<char>> cache;
 		const auto it = cache.find(path);
-		if(it != cache.end()) return it->second.empty() ? nullptr : &it->second;
-		std::vector<char> data;
-		std::ifstream f(path, std::ios::binary);
-		if(f) {
-			f.seekg(0, std::ios::end);
-			const std::streamoff sz = f.tellg();
-			f.seekg(0, std::ios::beg);
-			if(sz > 0) {
-				data.resize(static_cast<std::size_t>(sz));
-				if(!f.read(data.data(), sz)) data.clear();
-			}
-		}
-		const auto [ins, _] = cache.emplace(std::string(path), std::move(data));
-		return ins->second.empty() ? nullptr : &ins->second;
+		if(it != cache.end()) return &it->second;
+		std::ifstream f(path, std::ios::binary | std::ios::ate);
+		if (!f) return nullptr;
+		const std::streamoff size = f.tellg();
+		if (size <= 0 || size > std::numeric_limits<int>::max()) return nullptr;
+		std::vector<char> data(static_cast<std::size_t>(size));
+		f.seekg(0, std::ios::beg);
+		if (!f.read(data.data(), size)) return nullptr;
+		return &cache.emplace(path, std::move(data)).first->second;
 	}
-	static ImFont* addFontFromFile(const char* path, float px, ImFontConfig* cfg, const ImWchar* ranges) {
+	static ImFont* addFontFromFile(const std::filesystem::path& path, float px,
+		const ImFontConfig* cfg, const ImWchar* ranges) {
 		if(const std::vector<char>* bytes = cachedFontFile(path)) {
 			ImFontConfig local = cfg ? *cfg : ImFontConfig{};
 			local.FontDataOwnedByAtlas = false;
 			return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
 				const_cast<char*>(bytes->data()), static_cast<int>(bytes->size()), px, &local, ranges);
 		}
-		return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, px, cfg, ranges);
+		return nullptr;
+	}
+
+	static void mergeFontFallbacks(ImFont* target, const std::vector<wg2::FontSource>& sources) {
+		ImFontConfig config;
+		config.MergeMode = true;
+		config.DstFont = target;
+		config.OversampleH = config.OversampleV = 1;
+		config.PixelSnapH = true;
+		for (const auto& source : sources) {
+			if (source.faceIndex > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) continue;
+			config.FontNo = source.faceIndex;
+			// 0 继承目标字体的基准字号，由动态图集按需加载字形。
+			addFontFromFile(source.path, 0.0f, &config, nullptr);
+		}
 	}
 
 	// 默认字体链：按字号加载中文（雅黑→黑体→宋体）。
@@ -294,7 +306,7 @@ struct window::Impl::State {
 
 	// 追加字体（等宽编程字体）：优先系统常见编程字体，找不到则退回内置点阵字体。
 	// 再合并「常用汉字」子集——Consolas 之类没有 CJK，代码里写中文注释时不会出现 '?'。
-	static wg2::FontHandle loadMonoFont(float px) {
+	wg2::FontHandle loadMonoFont(float px) {
 		ImGuiIO& io = ImGui::GetIO();
 		static const char* kMonoFonts[] = {
 			"C:\\Windows\\Fonts\\consola.ttf",   // Consolas（VS / Windows 终端默认）
@@ -316,7 +328,7 @@ struct window::Impl::State {
 		if(!mono) {   // 兜底：内置点阵字体
 			ImFontConfig cfg;
 			cfg.SizePixels = px;
-			return wg2::FontHandle{static_cast<void*>(io.Fonts->AddFontDefault(&cfg))};
+			mono = io.Fonts->AddFontDefault(&cfg);
 		}
 		static const char* kCjkFonts[] = {
 			"C:\\Windows\\Fonts\\msyh.ttc",
@@ -328,6 +340,7 @@ struct window::Impl::State {
 			merge.MergeMode = true;
 			if(addFontFromFile(path, px, &merge, nativeGlyphRanges())) break;
 		}
+		if (mono) mergeFontFallbacks(mono, m_MonoFallbacks);
 		return wg2::FontHandle{static_cast<void*>(mono)};
 	}
 
@@ -370,12 +383,12 @@ struct window::Impl::State {
 		wg2::detail::bumpFontGeneration();    // ImFont 地址会复用：跨帧文本度量缓存作废
 		wg2::detail::bumpCacheGeneration();   // 已录制几何（字体 UV/字宽）作废
 		m_FontPx = px;
-		const int before = io.Fonts->Fonts.Size;
 		if(m_FontLoader) m_FontLoader(px);
 		else defaultFontLoader(px);
-		ImFont* main = io.Fonts->Fonts.Size > before
-			? io.Fonts->Fonts[before]
-			: (io.Fonts->Fonts.Size > 0 ? io.Fonts->Fonts[0] : nullptr);
+		ImFontConfig defaultConfig;
+		defaultConfig.SizePixels = px;
+		ImFont* main = io.Fonts->Fonts.empty() ? io.Fonts->AddFontDefault(&defaultConfig) : io.Fonts->Fonts[0];
+		if (main) mergeFontFallbacks(main, m_UiFallbacks);
 		io.FontDefault = main;
 		for(auto& aux : m_AuxFonts) {
 			aux.baked = loadMonoFont(px * aux.scale);
@@ -405,10 +418,10 @@ struct window::Impl::State {
 	//   C 尺寸比例：比例 = min(宽/构造宽, 高/构造高)——取小者，宽而矮的窗口不会把字号放大到溢出；
 	//      目标字号 = 设计字号 × 比例 × contentScale
 	void processAdaptiveScaling() {
+		if (m_FontCacheDirty) loadFontSet(m_FontPx);
 		if(m_PendingRescale > 0.0f) {
 			const float px = m_PendingRescale;
 			m_PendingRescale = -1.0f;
-			if(m_FontCacheDirty) loadFontSet(m_FontPx > 0.0f ? m_FontPx : px);
 			int w = 0, h = 0;
 			glfwGetWindowSize(m_Handle, &w, &h);
 			const float denom = m_ContentScale * sizeRatio(w, h);
@@ -707,17 +720,14 @@ struct window::Impl::State {
 		}
 		for(const auto& watch : m_FileWatchers) { if(watch()) wake(); }
 
-		// 布局由窗口自动驱动（控件树与窗口交互；应用侧零布局调用）
-		// 坐标约定：传给控件树的 Rect 是窗口局部坐标（与 contentRect() 一致；内容区起点 + pad 增量）
-		// 空闲逻辑 tick 也重建控件树：ImGui 的悬停/点击依赖「上一帧提交过该窗口」
+		// 窗口级布局由窗口自动驱动（直接子项与窗口交互；应用侧零布局调用）
+		// 坐标约定：传给子项的 Rect 是窗口局部坐标（与 contentRect() 一致；内边距已扣除）
+		// 空闲逻辑 tick 也重建：ImGui 的悬停/点击依赖「上一帧提交过该窗口」
 		// （WasActive），只跑 onFrame 不建 UI 会让 BeginChild 子窗口失活，导致点击丢失。
-		if(m_CentralFn) {
+		{
 			const ImVec2 p = ImGui::GetCursorPos();
 			const ImVec2 avail = ImGui::GetContentRegionAvail();
-			m_CentralFn(wg2::Rect{
-				p.x + m_CentralPadX, p.y + m_CentralPadY,
-				std::max(0.0f, avail.x - m_CentralPadX * 2.0f),
-				std::max(0.0f, avail.y - m_CentralPadY * 2.0f)});
+			m_Layout.draw(wg2::Rect{p.x, p.y, std::max(0.0f, avail.x), std::max(0.0f, avail.y)});
 		}
 		ImGui::End();
 
@@ -967,26 +977,59 @@ std::uintptr_t window::Impl::nativeWindowHandle() const {
 
 unsigned long long window::Impl::frameIndex() const { return m_State->m_FrameIndex; }
 
-// 视图挂载（Qt setCentralWidget 语义）：同 key 重复挂载幂等（帧内回调中调用安全）
-void window::Impl::setCentralWidget(const void* key, float padX, float padY,
-	std::function<void(const wg2::Rect&)> fn) {
-	if(m_State->m_CentralRoot == key) return;   // 幂等：同 root 重复挂载直接跳过
-	m_State->m_CentralRoot = key;
-	m_State->m_CentralPadX = padX;
-	m_State->m_CentralPadY = padY;
-	m_State->m_CentralFn = std::move(fn);
-	m_State->wake();
+// ============ 窗口级内容布局：直接子项管理（Mk::wg2::detail::WindowLayoutEngine） ============
+
+void window::Impl::addLayoutItem(const wg2::BorrowedWidget& widget, const wg2::Placement& placement,
+	bool explicitPlacement) {
+	m_State->m_Layout.addWidget(widget, placement, explicitPlacement);
+	wake();
 }
 
-// 当前帧中央布局矩形（窗口局部坐标：内容区起点 + pad 增量；须在帧内调用）
+void window::Impl::setLayoutPlacement(const void* object, const wg2::Placement& placement,
+	bool explicitPlacement) {
+	m_State->m_Layout.setPlacement(object, placement, explicitPlacement);
+	wake();
+}
+
+bool window::Impl::removeLayoutItem(const void* object) {
+	const bool removed = m_State->m_Layout.removeWidget(object);
+	if (removed) wake();
+	return removed;
+}
+
+void window::Impl::setCentralLayoutItem(const wg2::BorrowedWidget& widget, int padMode, float padX, float padY) {
+	switch (padMode) {
+	case 2: m_State->m_Layout.setCentralWidget(widget, padX, padY); break;
+	case 1: m_State->m_Layout.setCentralWidget(widget, padX); break;
+	default: m_State->m_Layout.setCentralWidget(widget); break;
+	}
+	wake();
+}
+
+void window::Impl::setColumnLayout(float spacing) {
+	m_State->m_Layout.setColumnLayout(spacing);
+	wake();
+}
+void window::Impl::setRowLayout(float spacing) {
+	m_State->m_Layout.setRowLayout(spacing);
+	wake();
+}
+void window::Impl::setOverlayLayout() {
+	m_State->m_Layout.setOverlayLayout();
+	wake();
+}
+void window::Impl::setAnchorLayout() {
+	m_State->m_Layout.setAnchorLayout();
+	wake();
+}
+void window::Impl::setLayoutPadding(const wg2::Insets& insets) {
+	m_State->m_Layout.setPadding(insets);
+	wake();
+}
+
+// 当前帧内容区（窗口局部坐标；内边距已扣除，由本次布局决定；须在帧内调用）
 wg2::Rect window::Impl::contentRect() const {
-	if(!m_State->m_ImGuiContext) return {};
-	const ImVec2 p = ImGui::GetCursorPos();
-	const ImVec2 avail = ImGui::GetContentRegionAvail();
-	return wg2::Rect{
-		p.x + m_State->m_CentralPadX, p.y + m_State->m_CentralPadY,
-		std::max(0.0f, avail.x - m_State->m_CentralPadX * 2.0f),
-		std::max(0.0f, avail.y - m_State->m_CentralPadY * 2.0f)};
+	return m_State->m_Layout.contentRect();
 }
 
 // 切换本窗口主题（每窗口独立 ImGui 上下文，可各持一套皮肤）。
@@ -1028,6 +1071,13 @@ void window::Impl::setFontLoader(std::function<bool(float)> loader) {
 	m_State->requestRescale(m_State->m_TargetFontSize);
 }
 
+void window::Impl::setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSource> sources) {
+	auto& fallbacks = role == wg2::FontRole::Ui ? m_State->m_UiFallbacks : m_State->m_MonoFallbacks;
+	fallbacks = std::move(sources);
+	m_State->m_FontCacheDirty = true;
+	m_State->wake();
+}
+
 // 自适应总开关（默认关，测试保持确定性）
 void window::Impl::setAutoScaleFont(bool on) { m_State->m_AutoScaleFont = on; }
 
@@ -1049,8 +1099,7 @@ void window::Impl::setDropFn(std::function<void(std::vector<std::string>)> fn) {
 	m_State->m_DropFn = std::move(fn);
 }
 
-// 子窗口挂载到父窗口：父窗口关闭 → 子窗口跟随关闭；子窗口点 X = 隐藏（生命周期随父）。
-// 父窗口持有子窗口的共享引用——应用侧的窗口对象可以是局部变量
+// 子窗口挂载到父窗口：父窗口关闭 → 子窗口跟随关闭；子窗口点 X = 隐藏（生命周期随父）。// 父窗口持有子窗口的共享引用——应用侧的窗口对象可以是局部变量
 void window::Impl::addChild(std::shared_ptr<window::Impl> child) {
 	if(!child || child.get() == this) return;
 	m_State->m_Children.push_back(std::move(child));

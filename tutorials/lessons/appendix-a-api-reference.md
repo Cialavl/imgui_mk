@@ -38,6 +38,17 @@
 | `window::setAutoScaleFont(bool)` | 跨屏 DPI + 窗口尺寸比例自适应 | 08 |
 | `window::fontSize()` / `wg2::dpiScale()` | 当前生效字号 / 主显示器缩放 | 08 |
 | `window::setFontLoader(f)` / `addAuxFont(scale, out)` | 自定义字体装入链 / 追加辅助字体 | 08/12 |
+| `window::setLayout(ColumnLayout/RowLayout/OverlayLayout/AnchorLayout)` | 窗口内容区布局策略；默认纵向。切换后保留登记顺序与控件身份 | 07 |
+| `window::setPadding(Insets{left,top,right,bottom})` | 四边内边距，布局前扣除一次 | 07 |
+| `window::addWidget(w)` / `addWidget(w, Placement)` | 把控件直接挂到窗口（按调用顺序）；重复添加保留原位置与参数 | 07 |
+| `window::setPlacement(w, Placement)` / `removeWidget(w)` | 更新放置参数 / 解除挂载（移除中央项时清除标记） | 07 |
+| `window::setCentralWidget(w[, padX[, padY]])` | 中央项：首次追加、此后原位替换；带边距重载同时更新四边内边距 | 02/07 |
+| `MainWindow` 同名转发 | setLayout/setPadding/addWidget/setPlacement/removeWidget/setCentralWidget | 07 |
+| `wg2::ColumnLayout{.spacing}` / `RowLayout` / `OverlayLayout` / `AnchorLayout` | 窗口布局策略值类型 | 07 |
+| `wg2::Placement::fill()` / `align(Align::End, Align::End)` / `anchors(Axis::end(16), Axis::start(12))` / `withPointerPassthrough()` | 子项放置：填满 / 剩余空间对齐 / 两轴锚点 / 指针穿透 | 07 |
+| `wg2::Axis::start(d)` / `end(d)` / `center()` / `between(a,b)` / `fill()` | 单轴定位表达式（距离相对扣除内边距后的内容区） | 07 |
+| `wg2::Insets`、`wg2::Align`、`wg2::BorrowedWidget::of(w)` | 内边距值类型、对齐枚举、窗口借用控件适配（框架内部/测试用） | 07 |
+| `window::setFontFallbacks(role, sources)` / `MainWindow::setFontFallbacks(role, sources)` | 为 `FontRole::Ui` 或 `FontRole::Mono` 按顺序合并字体文件。每项包含路径和可选字体集合索引，空列表清除配置。下一次绘制前生效 | 08 |
 | `window::onFrame(fn)` | 注册每帧逻辑（布局之前执行，可多个） | 02/09 |
 | `window::addShortcut(key, fn, ctrl, shift, alt)` | 注册式快捷键（引擎每帧轮询） | 05 |
 | `window::watchFileDialog(dlg, done)` | 异步文件对话框托管（每帧 poll） | 11 |
