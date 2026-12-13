@@ -1,24 +1,20 @@
 module;
 #include <imgui.h>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <objbase.h>
-#include <shobjidl.h>
-#include <shlwapi.h>
-#pragma comment(lib, "ole32.lib")
-#endif
+#include <SDL3/SDL.h>
 
 module mkui;
 
 import std;
 import :types;
+import :backend;
+import :window;
 import :controls_container;
 
 // controls_container 分区的原生实现单元：
 //   1) backend 未覆盖的少量原生操作（item 矩形 / IndentSpacing / WindowRounding /
 //      带关闭按钮的折叠头 / 滚动调试打印），只在分区内部使用；
-//   2) FileDialog 的 Windows 异步 IFileDialog 实现（STA COM worker 线程）。
+//   2) FileDialog 的 SDL3 异步选择与结果投递。
 
 namespace Mk::wg2::detail {
 
@@ -71,105 +67,68 @@ void containerScrollDebugLog(const char* tag, float scrollY, float scrollMaxY, f
 
 namespace Mk::wg2 {
 
-#ifdef _WIN32
-
-namespace {
-
-std::wstring toWide(const std::string& s) {
-	if(s.empty()) return {};
-	int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-	std::wstring w((size_t)n, L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
-	return w;
-}
-
-std::string toUtf8(const wchar_t* w) {
-	if(!w) return {};
-	int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-	std::string s((size_t)(n > 0 ? n - 1 : 0), '\0');
-	if(n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
-	return s;
-}
-
-void applyFilters(IFileDialog* dlg, const std::vector<FileDialog::Filter>& filters) {
-	if(!dlg || filters.empty()) return;
-	std::vector<std::wstring> names, pats;
-	names.reserve(filters.size());
-	pats.reserve(filters.size());
-	for(const auto& f : filters) {
-		names.push_back(toWide(f.name));
-		pats.push_back(toWide(f.pattern));
-	}
-	std::vector<COMDLG_FILTERSPEC> specs;
-	specs.reserve(filters.size());
-	for(size_t i = 0; i < filters.size(); ++i) {
-		specs.push_back({names[i].c_str(), pats[i].c_str()});
-	}
-	dlg->SetFileTypes((UINT)specs.size(), specs.data());
-}
-
-std::string resultPath(IFileDialog* dlg) {
-	std::string result;
-	IShellItem* item = nullptr;
-	if(SUCCEEDED(dlg->GetResult(&item)) && item) {
-		PWSTR p = nullptr;
-		if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
-			result = toUtf8(p);
-			CoTaskMemFree(p);
+void FileDialog::start(Kind kind, std::string title, std::vector<Filter> filters, std::string defaultName) {
+	if (channel_->pending) return;
+	struct Request {
+		std::weak_ptr<Channel> channel;
+		UiPoster poster;
+		std::shared_ptr<Delivery> delivery;
+		bool watched{};
+		std::vector<Filter> filters;
+		std::vector<SDL_DialogFileFilter> native;
+		static void SDLCALL complete(void* payload, const char* const* paths, int) noexcept {
+			std::unique_ptr<Request> request(static_cast<Request*>(payload));
+			auto& result = request->delivery->result;
+			try {
+				if (!paths) {
+					result.status = Status::Failed;
+					result.error = SDL_GetError();
+				} else if (*paths) {
+					// SDL 在回调结束后释放列表，全部复制成功后再交给 UI 线程。
+					std::vector<std::string> selected;
+					for (auto p = paths; *p; ++p) selected.emplace_back(*p);
+					result.path = selected.front();
+					result.paths = std::move(selected);
+					result.status = Status::Selected;
+				}
+			} catch (...) { result.status = Status::Failed; }
+			request->delivery->done.store(true, std::memory_order_release);
+			if (request->watched) FileDialog::deliver(request->poster, request->channel, request->delivery);
+			else backend::PostEmptyEvent();
 		}
-		item->Release();
+	};
+	auto request = std::make_unique<Request>();
+	request->channel = channel_;
+	request->poster = channel_->poster;
+	request->watched = bool(channel_->host);
+	request->delivery = std::make_shared<Delivery>();
+	request->filters = std::move(filters);
+	for (auto& filter : request->filters) {
+		// SDL accepts "txt;md" and "*", while the public API accepts "*.txt;*.md" and "*.*".
+		for (auto pos = filter.pattern.find("*."); pos != std::string::npos; pos = filter.pattern.find("*."))
+			filter.pattern.erase(pos, 2);
+		request->native.push_back({filter.name.c_str(), filter.pattern.c_str()});
 	}
-	return result;
+	channel_->pending = request->delivery;
+	channel_->error.clear();
+	auto* owner = channel_->host ? SDL_GetWindowFromID(channel_->host()) : SDL_GetKeyboardFocus();
+	const auto props = SDL_CreateProperties();
+	if (!props || !owner || !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, owner)
+		|| !SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str())
+		|| (kind == Kind::OpenMultiple && !SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, true))
+		|| (!defaultName.empty() && !SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, defaultName.c_str()))
+		|| (!request->native.empty() && (!SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, request->native.data())
+			|| !SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, request->native.size())))) {
+		if (!owner) SDL_SetError("MKUI: dialog owner unavailable");
+		Request::complete(request.release(), nullptr, -1);
+		if (props) SDL_DestroyProperties(props);
+		return;
+	}
+	const auto type = kind == Kind::Folder ? SDL_FILEDIALOG_OPENFOLDER :
+		kind == Kind::Save ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE;
+	SDL_ShowFileDialogWithProperties(type, Request::complete, request.release(), props);
+	SDL_DestroyProperties(props);
 }
 
-} // namespace
-
-void FileDialog::run(Kind kind, std::string title, std::vector<Filter> filters, std::string defaultName) {
-	// worker 线程自备 STA COM（对话框需要），结束即卸载
-	HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-	std::string result;
-
-	if(kind == Kind::Save) {
-		IFileSaveDialog* dlg = nullptr;
-		if(SUCCEEDED(CoCreateInstance(CLSID_FileSaveDialog, nullptr,
-			   CLSCTX_INPROC_SERVER, IID_IFileSaveDialog, (void**)&dlg))) {
-			dlg->SetTitle(toWide(title).c_str());
-			DWORD opts = 0;
-			dlg->GetOptions(&opts);
-			dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
-			if(!defaultName.empty()) dlg->SetFileName(toWide(defaultName).c_str());
-			applyFilters(dlg, filters);
-			if(SUCCEEDED(dlg->Show(nullptr))) result = resultPath(dlg);
-			dlg->Release();
-		}
-	}
-	else {
-		IFileOpenDialog* dlg = nullptr;
-		if(SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr,
-			   CLSCTX_INPROC_SERVER, IID_IFileOpenDialog, (void**)&dlg))) {
-			dlg->SetTitle(toWide(title).c_str());
-			DWORD opts = 0;
-			dlg->GetOptions(&opts);
-			opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
-			opts |= (kind == Kind::Folder) ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST;
-			dlg->SetOptions(opts);
-			applyFilters(dlg, filters);
-			if(SUCCEEDED(dlg->Show(nullptr))) result = resultPath(dlg);
-			dlg->Release();
-		}
-	}
-
-	if(SUCCEEDED(hrCo)) CoUninitialize();
-	m_Path = std::move(result);
-	m_State.store(State::Done, std::memory_order_release);
-}
-
-#else // !_WIN32
-
-void FileDialog::run(Kind, std::string, std::vector<Filter>, std::string) {
-	m_State.store(State::Done, std::memory_order_release);
-}
-
-#endif
 
 } // namespace Mk::wg2

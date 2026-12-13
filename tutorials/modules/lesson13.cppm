@@ -12,74 +12,78 @@ import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
 
-using Root = VBox<
-	Id("root"),
-	LabelText<Id("status")>,
-	HBox<Id("toolbar"),
-		Button<Id("add")>,
-		Button<Id("del")>,
-		Button<Id("toggle")>
-	>,
-	VBox<Id("settings"),
-		Label<Id("hint")>,
-		SliderF<Id("volume")>,
-		CheckBox<Id("mute")>
-	>,
-	SubWindow<Id("listwin"),
-		RuntimeList<Id("list")>
-	>
->;
 
-export int run() {
-	Mk::MainWindow<> mainWindow("教程13：wg2 静态树 + 动态列表", 1280, 800);
+namespace Lesson13UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		labelText("status"_id),
+		row("toolbar"_id).children(
+			button("add"_id, ""),
+			button("del"_id, ""),
+			button("toggle"_id, "")),
+		column("settings"_id).children(
+			label("hint"_id, ""),
+			sliderF("volume"_id),
+			checkBox("mute"_id)),
+		scroll("listwin"_id, runtimeList("list"_id)));
+}
+using View = decltype(layout())::View;
+}
 
+struct Lesson13 {
 	// 状态外置
-	int frames = 0, added = 0;
+	int added = 0;
 	float volume = 0.6f;
 	bool mute = false, showSettings = true;
+	Lesson13UI::View window;
 
-	Root root;
+	explicit Lesson13(Mk::window& win) : window(win.mountLayout(Lesson13UI::layout())) {
+		auto& mainWindow = win;
+		// 静态路径配置：不再使用 child<数字下标>
+		window["status"_id].name = "状态";
+		window["status"_id].valueFn = [&] {
+			return "第 " + std::to_string(mainWindow.frameIndex()) + " 帧 | 列表 "
+				+ std::to_string(window["listwin"_id]["list"_id].size()) + " 项";
+		};
+		window["toolbar"_id]["add"_id].label = "添加";
+		window["toolbar"_id]["del"_id].label = "删除末项";
+		window["toolbar"_id]["toggle"_id].label = "显示/隐藏设置区";
+		window["settings"_id]["hint"_id].text = "设置组（VBox 编译期子控件）";
+		window["settings"_id]["volume"_id].name = "音量";
+		window["settings"_id]["volume"_id].value = &volume;
+		window["settings"_id]["mute"_id].name = "静音";
+		window["settings"_id]["mute"_id].checked = &mute;
 
-	// 静态路径配置：不再使用 child<数字下标>
-	root.at<Id("status")>().name = "状态";
-	root.at<Id("status")>().valueFn = [&] {
-		return "第 " + std::to_string(mainWindow.frameIndex()) + " 帧 | 列表 "
-			+ std::to_string(root.at<Id("listwin"), Id("list")>().size()) + " 项";
-	};
-	root.at<Id("toolbar"), Id("add")>().label = "添加";
-	root.at<Id("toolbar"), Id("del")>().label = "删除末项";
-	root.at<Id("toolbar"), Id("toggle")>().label = "显示/隐藏设置区";
-	root.at<Id("settings"), Id("hint")>().text = "设置组（VBox 编译期子控件）";
-	root.at<Id("settings"), Id("volume")>().name = "音量";
-	root.at<Id("settings"), Id("volume")>().value = &volume;
-	root.at<Id("settings"), Id("mute")>().name = "静音";
-	root.at<Id("settings"), Id("mute")>().checked = &mute;
+		window["listwin"_id].height = 200.0f;
+		window["listwin"_id].idname = "listwin";
 
-	root.at<Id("listwin")>().height = 200.0f;
-	root.at<Id("listwin")>().idname = "listwin";
+		// 动态能力只在 RuntimeList 中 opt-in
+		window["toolbar"_id]["add"_id].onClick = [&] {
+			++added;
+			auto label = std::make_unique<Label<Id("item")>>(
+				"列表项 #" + std::to_string(added));
+			AnyWidget any = AnyWidget::own(std::move(label));
+			any.idname = "item" + std::to_string(added);
+			window["listwin"_id]["list"_id].add(std::move(any));
+		};
 
-	// 动态能力只在 RuntimeList 中 opt-in
-	root.at<Id("toolbar"), Id("add")>().onClick = [&] {
-		++added;
-		auto label = std::make_unique<Label<Id("item")>>(
-			"列表项 #" + std::to_string(added));
-		AnyWidget any = AnyWidget::own(std::move(label));
-		any.idname = "item" + std::to_string(added);
-		root.at<Id("listwin"), Id("list")>().add(std::move(any));
-	};
+		window["toolbar"_id]["del"_id].onClick = [&] {
+			window["listwin"_id]["list"_id].removeLast();
+		};
 
-	root.at<Id("toolbar"), Id("del")>().onClick = [&] {
-		root.at<Id("listwin"), Id("list")>().removeLast();
-	};
+		window["toolbar"_id]["toggle"_id].onClick = [&] {
+			showSettings = !showSettings;
+			setVisible(window["settings"_id], showSettings);   // 事件式：只在切换时改（原 .state.visible）
+		};
+	}
+};
 
-	root.at<Id("toolbar"), Id("toggle")>().onClick = [&] {
-		showSettings = !showSettings;
-		setVisible(root.at<Id("settings")>(), showSettings);   // 事件式：只在切换时改（原 .state.visible）
-	};
-
-	mainWindow.setCentralWidget(root);
-
-	Mk::mkui<Mk::window>::run();
-	return 0;
+export int run() {
+	auto& engine = Mk::engine();
+	auto screen = engine.create<Lesson13>("教程13：wg2 静态树 + 动态列表", 1280, 800);
+	screen.show();
+	return engine.run();
 }

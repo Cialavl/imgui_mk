@@ -1,5 +1,5 @@
 module;
-#include <imgui.h>
+#include "native_texture.h"
 
 module mkui;
 
@@ -8,12 +8,7 @@ import :types;
 import :backend;
 import :controls_display;
 
-// controls_display 分区的原生补齐实现。
-//
-// 后端接口分区没有「在绘制列表上贴图」的入口（backend::Image 走的是原生 item 语义，
-// 会提交 item 并推进光标，与 Image 控件旧的直接绘制行为不同）；这里只补一个最小的
-// 列表级贴图操作，供 Image 控件保持原有绘制行为。
-
+// Image 由上层注册占位和交互状态，这里只绘制纹理。
 namespace Mk::wg2::detail {
 
 void displayDrawImage(backend::NativeDrawList list, TextureHandle texture, Vec2 a, Vec2 b,
@@ -26,7 +21,8 @@ void displayDrawImage(backend::NativeDrawList list, TextureHandle texture, Vec2 
 	const ImVec2 uvMax(uv1.x, uv1.y);
 	const ImU32 col = static_cast<ImU32>(tint);
 	// 1.92 起 AddImage/AddImageRounded 接收 ImTextureRef（ImTextureID 可隐式转换）
-	const ImTextureRef texRef(static_cast<ImTextureID>(texture.id));
+	const auto texRef = mkui_native::resolve(texture.id);
+	if (!texRef._TexData) return;
 	if (rounding > 0.0f) {
 		dl->AddImageRounded(texRef, pMin, pMax, uvMin, uvMax, col, rounding);
 	}

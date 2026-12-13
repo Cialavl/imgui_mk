@@ -1,6 +1,5 @@
 module;
-#include <glad/glad.h>
-#include <imgui.h>
+#include "native_texture.h"
 
 module mkui;
 
@@ -17,10 +16,8 @@ struct DefaultTextureRecord {
 	bool owned = false;
 };
 
-std::unordered_map<ImGuiContext*, DefaultTextureRecord>& defaultTextureStore() {
-	static std::unordered_map<ImGuiContext*, DefaultTextureRecord> store;
-	return store;
-}
+// 在 engine() 的局部静态实例之前建立，退出时仍可供窗口关闭回调使用。
+std::unordered_map<ImGuiContext*, DefaultTextureRecord> defaultTextures;
 
 TextureHandle createPlaceholderTexture() {
 	static unsigned char px[16 * 16 * 4];
@@ -37,51 +34,85 @@ TextureHandle createPlaceholderTexture() {
 } // namespace
 
 TextureHandle loadTextureRGBA(std::span<const std::uint8_t> pixels, int width, int height) {
-	GLuint tex = 0;
-	glGenTextures(1, &tex);
-	glBindTexture(GL_TEXTURE_2D, tex);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-	return TextureHandle{static_cast<std::uintptr_t>(tex)};
+	auto* ctx = ImGui::GetCurrentContext();
+	if (!ctx || width <= 0 || height <= 0 || width > 65535 || height > 65535) return {};
+	const auto bytes = std::size_t(width) * height * 4;
+	if (pixels.size() < bytes || bytes > std::numeric_limits<int>::max()) return {};
+	mkui_native::collectTextures();
+	auto& table = mkui_native::textures;
+	std::size_t i = 0;
+	while (i < table.size() && (table[i].data || table[i].generation == UINT32_MAX)) ++i;
+	if (i == table.size()) table.emplace_back();
+	auto& slot = table[i];
+	++slot.generation;
+	slot.owner = ctx;
+	slot.domain = mkui_native::textureDomain;
+	slot.data = std::make_unique<ImTextureData>();
+	slot.data->Create(ImTextureFormat_RGBA32, width, height);
+	std::memcpy(slot.data->Pixels, pixels.data(), bytes);
+	slot.data->UseColors = true;
+	ImGui::RegisterUserTexture(slot.data.get());
+	return TextureHandle{slot.id(i)};
 }
 
 void deleteTexture(TextureHandle texture) {
-	if (!texture) return;
-	GLuint t = static_cast<GLuint>(texture.id);
-	glDeleteTextures(1, &t);
+	if (auto* slot = mkui_native::lookup(texture.id)) {
+		slot->data->WantDestroyNextFrame = true;
+		detail::bumpCacheGeneration();
+	}
 }
 
 TextureHandle defaultTexture() {
 	ImGuiContext* ctx = ImGui::GetCurrentContext();
 	if (!ctx) return TextureHandle{};
-	auto& store = defaultTextureStore();
+	auto& store = defaultTextures;
 	const auto it = store.find(ctx);
-	if (it != store.end()) return it->second.tex;
+	if (it != store.end()) {
+		const auto tex = it->second.tex;
+		if (tex && !(tex.id >> 32) && !ImGui::GetIO().BackendRendererUserData) return tex;
+		if (auto* slot = mkui_native::lookup(tex.id); slot && slot->owner == ctx) return tex;
+		store.erase(it);
+	}
 	if (!ImGui::GetIO().BackendRendererUserData) return TextureHandle{};
+	mkui_native::DomainScope perHost(nullptr);
 	const TextureHandle tex = createPlaceholderTexture();
-	store[ctx] = DefaultTextureRecord{tex, true};
+	if (tex) store[ctx] = DefaultTextureRecord{tex, true};
 	return tex;
 }
 
 void setDefaultTexture(TextureHandle tex) {
 	if (ImGuiContext* ctx = ImGui::GetCurrentContext()) {
-		defaultTextureStore()[ctx] = DefaultTextureRecord{tex, false};
+		auto& record = defaultTextures[ctx];
+		if (record.tex == tex) return;
+		if (record.owned) deleteTexture(record.tex);
+		record = DefaultTextureRecord{tex, false};
 	}
 }
 
 void releaseDefaultTexture(NativeContextHandle handle) {
 	if (!handle) return;
-	auto& store = defaultTextureStore();
+	auto& store = defaultTextures;
 	const auto it = store.find(static_cast<ImGuiContext*>(handle));
 	if (it == store.end()) return;
 	if (it->second.owned && it->second.tex) deleteTexture(it->second.tex);
 	store.erase(it);
 }
 
-TextureHandle textureOr(TextureHandle tex) { return tex ? tex : defaultTexture(); }
+TextureHandle textureOr(TextureHandle tex) {
+	if (auto* slot = mkui_native::lookup(tex.id); slot && slot->owner == ImGui::GetCurrentContext()) return tex;
+	if (tex && !(tex.id >> 32)) {
+		// 离线布局保留外部标识。Vulkan 渲染时只接受本窗口登记的纹理。
+		if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendRendererUserData) return defaultTexture();
+		return tex;
+	}
+	return defaultTexture();
+}
 
-void clearTextures() { defaultTextureStore().clear(); }
+void clearTextures() {
+	auto& store = defaultTextures;
+	for (const auto& entry : store)
+		if (entry.second.owned) deleteTexture(entry.second.tex);
+	store.clear();
+}
 
 } // namespace Mk::wg2

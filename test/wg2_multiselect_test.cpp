@@ -85,3 +85,140 @@ TEST(Wg2P1, NativeMultiSelectTableKeepsSelectionAcrossSortOrder) {
 	EXPECT_TRUE(selection.contains(1));  // 原始行 1 仍被选中
 	EXPECT_FALSE(selection.contains(2));
 }
+
+TEST(Wg2P1, NativeMultiSelectBusinessKeysSurviveFilterAndShiftRange) {
+	Harness h;
+	h.enableKeyboardNav();
+	MultiSelectModel selection;
+	VirtualList<"stable"> list;
+	list.rowCount = 5;
+	list.rowKeys = {70, 99, 30, 811, 28};
+	list.rowHeight = 20;
+	list.text = [&](int row) { return std::to_string(list.rowKeys[row]); };
+	list.multiSelect = &selection;
+	const Rect bounds{20, 20, 260, 200};
+	auto body = [&] { layout(list, bounds); };
+	auto y = [&](int row) {
+		return bounds.y + backend::Style().windowPadding.y + 10 + row * (20 + backend::Style().itemSpacing.y);
+	};
+	h.click(40, y(1), body);
+	EXPECT_EQ(selection.size(), 1);
+	EXPECT_TRUE(selection.contains(99));
+	list.rowKeys = {99, 28, 811, 30};
+	list.rowCount = 4;
+	h.inFrame(body);
+	EXPECT_TRUE(selection.contains(99));
+	h.modifierDown(Modifier::Shift);
+	h.inFrame(body);
+	h.click(40, y(2), body);
+	h.modifierUp(Modifier::Shift);
+	h.inFrame(body);
+	EXPECT_TRUE(selection.contains(99));
+	EXPECT_TRUE(selection.contains(28));
+	EXPECT_TRUE(selection.contains(811));
+	EXPECT_EQ(selection.size(), 3);
+}
+
+TEST(Wg2P1, NativeMultiSelectTableDoesNotRetainBorrowedMapping) {
+	Harness h;
+	MultiSelectModel selection;
+	int tag{};
+	selection.userData = &tag;
+	selection.storageIdFor = [](int key) { return std::int64_t(key + 20); };
+	selection.setSelected(17, true);
+	{
+		DataTable<"keyed"> table;
+		table.headers = {"number"};
+		table.rowKeys = {17, 300, 9};
+		table.rowCount = 3;
+		table.cell = [](int row, int) { return std::to_string(3 - row); };
+		table.multiSelect = &selection;
+		h.layoutFrame(table, {0, 0, 360, 200});
+		EXPECT_EQ(selection.userData, &tag);
+		EXPECT_TRUE(selection.contains(17));
+		EXPECT_EQ(selection.storageIdFor(1), 21);
+	}
+	EXPECT_TRUE(selection.contains(17));
+	EXPECT_FALSE(selection.contains(9));
+}
+
+TEST(Wg2P1, SelectionModelUsesVisualRangeWithSparseSortedKeys) {
+	detail::RowKeys keys, order;
+	keys = {70, 99, 30, 811, 28};
+	order = {4, 1, 3, 0, 2};
+	detail::RowProjection rows;
+	EXPECT_TRUE(rows.sync(5, keys, &order));
+	EXPECT_FALSE(rows.sync(5, keys, &order));
+	SelectionModel selection;
+	rows.click(selection, 1, false, false);
+	rows.click(selection, 3, false, true);
+	EXPECT_EQ(selection.items, (std::vector<int>{70, 99, 811}));
+	EXPECT_EQ(selection.primary, 70);
+	order = {1, 3, 2, 0, 4};
+	EXPECT_TRUE(rows.sync(5, keys, &order));
+	EXPECT_EQ(rows.position(selection.anchor), 0);
+	rows.click(selection, 1, false, true);
+	EXPECT_EQ(selection.items, (std::vector<int>{99, 811}));
+	keys = {70, 99, 99, 811, 28};
+	EXPECT_THROW(rows.sync(5, keys, &order), std::invalid_argument);
+	EXPECT_EQ(rows.key(1), 811);
+	EXPECT_THROW(rows.sync(4, keys), std::invalid_argument);
+}
+
+TEST(Wg2P1, InconsistentRowKeysSkipDrawingAndRecoverNextFrame) {
+	Harness h;
+	int calls{};
+	VirtualList<"partial"> list;
+	list.rowCount = 3;
+	list.rowKeys = {1, 2};
+	list.text = [&](int i) { ++calls; return std::to_string(i); };
+	DataTable<"duplicate"> table;
+	table.headers = {"column"};
+	table.rowCount = 3;
+	table.rowKeys = {1, 1, 2};
+	table.cell = [&](int i, int) { ++calls; return std::to_string(i); };
+	auto body = [&] {
+		const auto before = backend::GetID("sentinel");
+		layout(list, {0, 0, 300, 150});
+		layout(table, {0, 155, 300, 150});
+		EXPECT_EQ(before, backend::GetID("sentinel"));
+	};
+	h.inFrame(body);
+	EXPECT_EQ(calls, 0);
+	list.rowKeys = {1, 2, -1};
+	table.rowKeys = {1, 2, 3};
+	table.order = {1, 2, 3};
+	h.inFrame(body);
+	EXPECT_EQ(calls, 0);
+	list.rowKeys = {1, 2, 3};
+	table.order = {0, 1, 2};
+	h.inFrame(body);
+	EXPECT_GE(calls, 6);
+}
+
+TEST(Wg2P1, NativeMultiSelectRebindAndScrollFromCallbackTakeEffectNextFrame) {
+	Harness h;
+	MultiSelectModel first, second;
+	VirtualList<"rebind"> list;
+	list.rowCount = 3;
+	list.rowKeys = {21, 33, 45};
+	list.rowHeight = 20;
+	list.multiSelect = &first;
+	first.setSelected(45, true);
+	bool rebind = true;
+	list.text = [&](int row) {
+		if (std::exchange(rebind, false)) {
+			EXPECT_TRUE(first.contains(45));
+			list.multiSelect = &second;
+			list.scrollTo = 2;
+		}
+		return std::to_string(row);
+	};
+	const Rect bounds{20, 20, 260, 200};
+	h.layoutFrame(list, bounds);
+	EXPECT_EQ(list.scrollTo.get(), 2);
+	h.layoutFrame(list, bounds);
+	EXPECT_EQ(list.scrollTo.get(), -1);
+	EXPECT_TRUE(first.contains(45));
+	EXPECT_TRUE(second.empty());
+}

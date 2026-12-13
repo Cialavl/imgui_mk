@@ -1,57 +1,52 @@
-# 第 11 课：异步文件对话框
+# 第 11 课　异步文件对话框
 
-配套程序：`modules/lesson11.cppm` + `src/tutorial11_filedialog.cpp`，构建目标 `tutorial11`。
-文件对话框（Windows 系统对话框的异步封装）在 `imgui_mk/modules/controls_container.cppm`
-（`mkui:controls_container`）里，公开类型是 `Mk::wg2::FileDialog`——已经接进主接口，
-`import mkui;` 就能用，不再包含任何 `file.h`。
+配套程序位于 [lesson11.cppm](../modules/lesson11.cppm)，构建目标为 `tutorial11`。通过 `import mkui;` 使用 `Mk::wg2::FileDialog`。
 
-## 11.1 打开对话框
+## 11.1 绑定发起窗口
 
-```cpp
-Mk::wg2::FileDialog dlg;   // 对象必须活过整个 run()
-
-dlg.open("选择一个文件", {
-    {"文本文件", "*.txt;*.md;*.cpp;*.h"},
-    {"所有文件", "*.*"},
-});
-
-// 其他入口：
-// dlg.save("保存为", "untitled.txt", {{"文本文件", "*.txt"}});
-// dlg.pickFolder("选择曲库目录");
-```
-
-`open/save/pickFolder` 都是**立即返回**：真正的系统对话框跑在专用 worker 线程
-（STA COM），主循环继续逐帧渲染。
-
-## 11.2 每帧轮询
-
-两种等价写法，二选一：
+把对话框和显示路径的字符串作为窗口业务对象的成员。在构造函数中绑定一次，随后由按钮回调发起选择。
 
 ```cpp
-// A. 引擎托管：窗口每帧替调用 poll，完成时回调（空串 = 用户取消）
-mainWindow.watchFileDialog(dlg, [&](std::string path) {
-    lastPath = path.empty() ? "（用户取消了）" : path;
-});
+using Dialog = Mk::wg2::FileDialog;
+// 成员变量
+Dialog dlg;
+std::string lastPath;
 
-// B. 自己每帧 poll（等价，但需要自己保证每帧调用一次）
-mainWindow.onFrame([&] {
-    std::string path;
-    if (!dlg.poll(path)) return;          // 未完成：本帧什么都不做
-    if (path.empty()) { /* 用户取消 */ }
-    else { /* 打开文件 */ }
-});
+void configure(Mk::window& mainWindow) {
+    mainWindow.watchFileDialog(dlg, [this](Dialog::Result result) {
+        switch (result.status) {
+        case Dialog::Status::Selected:
+            lastPath = std::move(result.path);
+            break;
+        case Dialog::Status::Cancelled:
+            lastPath = "已取消";
+            break;
+        case Dialog::Status::Failed:
+            lastPath = "打开失败 " + result.error;
+            break;
+        }
+    });
+}
 ```
 
-`dlg.busy()` 返回是否仍在工作中（`true` 期间重复 `open()` 是空操作）。
+## 11.2 发起请求
 
-## 11.3 生命周期
+```cpp
+dlg.open("选择文件", {{"文本", "*.txt;*.md"}, {"所有文件", "*.*"}});
+// 保存文件可用 dlg.save("保存为", "untitled.txt")
+// 目录选择可用 dlg.pickFolder("选择目录")
+```
 
-- 对话框对象必须与 `run()` 同寿（`watchFileDialog` 内部按引用捕获）；
-- worker 线程在主循环不冻结的前提下等待用户选择，完成后由主线程回调；
-- 拿到结果路径后主线程再做文件 IO / 解析——不要在 worker 线程碰 UI；
-- 取消返回空串；`busy()` 为 `true` 期间界面照常响应，可用 `Spinner` 显示"工作中"。
+三种调用均异步返回。每次打开前会重新查找逻辑窗口当前的原生宿主，面板浮动或停回后无需重新绑定。`busy()` 表示系统选择尚未完成。上一次结果未消费时，重复打开请求会被忽略。
+
+## 11.3 回调和生命周期
+
+SDL 回调复制路径或错误信息，随后向发起窗口的队列投递。选择结果在 UI 线程处理，窗口隐藏时也可收到。队列暂满时保留结果并重试。窗口关闭或对话框销毁后，迟到结果无法再调用业务回调。
+
+需要读取文件内容时，将路径交给后台任务，把处理结果投递回窗口。Gallery 的文件对话框页面演示了异步读取文件头。
+
+未使用 `watchFileDialog` 的独立对话框可在 UI 线程调用 `dlg.poll(result)`。托管和手动获取两种方式应选用一种，避免提前取走已投递的结果。
 
 ## 练习
 
-在页面里加选文件按钮和路径显示；再加一个 `Spinner`，用 `dlg.busy()` 驱动它的显隐
-（`setVisibleFn(spinner, [&] { return dlg.busy(); })`）。
+添加一个选择目录按钮。取消时保留上次路径，失败时在单独的文本控件中显示 `result.error`。

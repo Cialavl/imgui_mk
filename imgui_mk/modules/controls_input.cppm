@@ -29,27 +29,22 @@ inline int editCallbackTrampoline(TextEditData* data, void* userData) {
 	return owner->callback ? owner->callback(data) : 0;
 }
 
-template<class Owner>
-inline int resizeEditCallbackTrampoline(TextEditData* data, void* userData) {
-	auto* owner = static_cast<Owner*>(userData);
-	if (data->isResizeEvent()) {
-		owner->text.resize(static_cast<std::size_t>(data->bufferLength()));
-		textEditSetBuffer(*data, owner->text.data());
-	}
-	return owner->callback ? owner->callback(data) : 0;
-}
 } // namespace Mk::wg2::detail
 
 export namespace Mk::wg2 {
 
 // ============ 勾选 ============
 
-template<FixedString Id>
-struct CheckBox {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct CheckBox;
+
+template<FixedString Id, class R, class... Bases>
+struct CheckBox<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	std::string name;
-	bool* checked = nullptr;
+	void bindProperties(detail::PropertyLink link) { link(name, checked); }
+	Property<std::string, Dirty::Measure> name;
+	Property<bool*, Dirty::Paint> checked{nullptr};
 	// 勾选状态变化时回调（事件式，不必每帧轮询）
 	std::function<void(bool)> onChange;
 
@@ -65,24 +60,33 @@ struct CheckBox {
 		if (!checked) return;
 		if (backend::Checkbox(name, checked) && onChange) onChange(*checked);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ 单行文本输入（固定缓冲区） ============
 
-template<FixedString Id, std::size_t N = 64>
-struct InputText {
+template<FixedString Id, std::size_t N = 64, class R = void, class = detail::ResourceBases<R>>
+struct InputText;
+
+template<FixedString Id, std::size_t N, class R, class... Bases>
+struct InputText<Id, N, R, std::tuple<Bases...>> : Bases... {
 	static_assert(N > 0);
 	static constexpr auto id = Id;
 
-	std::string name;
-	std::string placeholder;
-	std::array<char, N> buf{};
-	InputTextFlags flags = 0;   // 固定缓冲区不支持 CallbackResize；动态扩容用 InputTextString
+	void bindProperties(detail::PropertyLink link) { link(name, placeholder, buf, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<std::string, Dirty::Paint> placeholder;
+	Property<std::array<char, N>, Dirty::Paint, InputText> buf;
+	Property<InputTextFlags, Dirty::Paint> flags{0};   // 固定缓冲区不支持 CallbackResize；动态扩容用 InputTextString
 	std::function<int(TextEditData*)> callback;
 	std::function<void(const std::string&)> onChange;
 
-	void setName(const char* t) { std::snprintf(buf.data(), N, "%s", t); }
+	void setName(const char* t) {
+		std::array<char, N> next{};
+		std::snprintf(next.data(), N, "%s", t);
+		buf = next;
+	}
 	void setName(const std::string& t) { setName(t.c_str()); }
 	void setText(const std::string& t) { setName(t); }
 	const char* c_str() const { return buf.data(); }
@@ -95,28 +99,44 @@ struct InputText {
 	void draw(const Rect& r) {
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
 		const InputTextFlags effective = flags & ~inputtextflags::CallbackResize;
-		const std::string previous = onChange ? c_str() : std::string{};
 		const auto cb = callback ? &detail::editCallbackTrampoline<InputText> : nullptr;
 		bool changed = false;
-		if (placeholder.empty()) changed = backend::InputText(name, buf.data(), N, effective, cb, this);
-		else changed = backend::InputTextWithHint(name, placeholder, buf.data(), N, effective, cb, this);
-		if (changed && onChange && previous != c_str()) onChange(c_str());
+		if (placeholder.empty()) changed = backend::InputText(name, buf.edit().data(), N, effective, cb, this);
+		else changed = backend::InputTextWithHint(name, placeholder, buf.edit().data(), N, effective, cb, this);
+		if (changed) {
+			buf.changed();
+			if (onChange) onChange(c_str());
+		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 动态字符串输入：始终启用原生 CallbackResize，文本长度不再受固定缓冲区限制。
-template<FixedString Id>
-struct InputTextString {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct InputTextString;
+
+template<FixedString Id, class R, class... Bases>
+struct InputTextString<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	std::string name;
-	std::string placeholder;
-	std::string text;
-	InputTextFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, placeholder, text, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<std::string, Dirty::Paint> placeholder;
+	Property<std::string, Dirty::Paint, InputTextString> text;
+	Property<InputTextFlags, Dirty::Paint> flags{0};
 	std::function<int(TextEditData*)> callback;
 	std::function<void(const std::string&)> onChange;
 
+	static int resizeCallback(TextEditData* data, void* userData) {
+		auto& self = *static_cast<InputTextString*>(userData);
+		if (data->isResizeEvent()) {
+			auto& buffer = self.text.edit();
+			buffer.resize(static_cast<std::size_t>(data->bufferLength()));
+			detail::textEditSetBuffer(*data, buffer.data());
+		}
+		return self.callback ? self.callback(data) : 0;
+	}
 	void setText(std::string value) { text = std::move(value); }
 	const char* c_str() const { return text.c_str(); }
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 220.0f, detail::frameH()}; }
@@ -124,44 +144,55 @@ struct InputTextString {
 
 	void draw(const Rect& r) {
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
-		const std::string previous = onChange ? text : std::string{};
 		const InputTextFlags effective = flags | inputtextflags::CallbackResize;
 		bool changed = false;
 		if (placeholder.empty()) {
-			changed = backend::InputText(name, text.data(), text.size() + 1,
-				effective, &detail::resizeEditCallbackTrampoline<InputTextString>, this);
+			changed = backend::InputText(name, text.edit().data(), text.size() + 1,
+				effective, &resizeCallback, this);
 		}
 		else {
-			changed = backend::InputTextWithHint(name, placeholder, text.data(), text.size() + 1,
-				effective, &detail::resizeEditCallbackTrampoline<InputTextString>, this);
+			changed = backend::InputTextWithHint(name, placeholder, text.edit().data(), text.size() + 1,
+				effective, &resizeCallback, this);
 		}
-		if (changed && onChange && previous != text) onChange(text);
+		if (changed) {
+			text.changed();
+			if (onChange) onChange(text.get());
+		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // ============ 多行文本输入 ============
 
 // 多行文本输入（IME 候选框由窗口层平台回调定位）
-template<FixedString Id, std::size_t N = 4096>
-struct InputTextMultiline {
+template<FixedString Id, std::size_t N = 4096, class R = void, class = detail::ResourceBases<R>>
+struct InputTextMultiline;
+
+template<FixedString Id, std::size_t N, class R, class... Bases>
+struct InputTextMultiline<Id, N, R, std::tuple<Bases...>> : Bases... {
 	static_assert(N > 0);
 	static constexpr auto id = Id;
 
-	std::string name;
-	std::array<char, N> buf{};
-	int lines = 5;           // <=0：用 height
-	float height = 0.0f;     // >0 优先
-	bool allowTab = false;
-	InputTextFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, buf, lines, height, allowTab, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<std::array<char, N>, Dirty::Paint, InputTextMultiline> buf;
+	Property<int, Dirty::Measure> lines{5};   // <=0：用 height
+	Property<float, Dirty::Measure> height{0.0f};   // >0 优先
+	Property<bool, Dirty::Paint> allowTab{false};
+	Property<InputTextFlags, Dirty::Paint> flags{0};
 	std::function<int(TextEditData*)> callback;
 	std::function<void(const std::string&)> onChange;
 
-	void setText(const std::string& t) { std::snprintf(buf.data(), N, "%s", t.c_str()); }
+	void setText(const std::string& t) {
+		std::array<char, N> next{};
+		std::snprintf(next.data(), N, "%s", t.c_str());
+		buf = next;
+	}
 	const char* c_str() const { return buf.data(); }
 
 	Size hint(const Size& avail) const {
-		const float h = height > 0.0f ? height
+		const float h = height > 0.0f ? height.get()
 			: (lines > 0 ? static_cast<float>(lines) * backend::GetTextLineHeightWithSpacing()
 				: backend::GetTextLineHeightWithSpacing() * 5.0f);
 		return Size{avail.w > 0.0f ? avail.w : 320.0f, h};
@@ -171,12 +202,15 @@ struct InputTextMultiline {
 	void draw(const Rect& r) {
 		const InputTextFlags tabFlag = allowTab ? inputtextflags::AllowTabInput : 0;
 		const InputTextFlags effective = (flags | tabFlag) & ~inputtextflags::CallbackResize;
-		const std::string previous = onChange ? c_str() : std::string{};
 		const auto cb = callback ? &detail::editCallbackTrampoline<InputTextMultiline> : nullptr;
-		const bool changed = backend::InputTextMultiline(name, buf.data(), N,
+		const bool changed = backend::InputTextMultiline(name, buf.edit().data(), N,
 			Vec2{r.w, r.h}, effective, cb, this);
-		if (changed && onChange && previous != c_str()) onChange(c_str());
+		if (changed) {
+			buf.changed();
+			if (onChange) onChange(c_str());
+		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
@@ -218,19 +252,23 @@ bool scalarValueChanged(const T& before, const T& after) {
 
 } // namespace detail
 
-template<FixedString Id, ScalarLike T, std::size_t N = 1>
-struct InputScalar {
+template<FixedString Id, ScalarLike T, std::size_t N = 1, class R = void, class = detail::ResourceBases<R>>
+struct InputScalar;
+
+template<FixedString Id, ScalarLike T, std::size_t N, class R, class... Bases>
+struct InputScalar<Id, T, N, R, std::tuple<Bases...>> : Bases... {
 	static_assert(N > 0 && N <= static_cast<std::size_t>(std::numeric_limits<int>::max()), "wg2: component count must fit int");
 	static constexpr auto id = Id;
 	using Value = detail::ScalarValue<T, N>;
 
-	std::string name;
-	Value* value = nullptr;
-	T step = (N == 1 && std::is_integral_v<T>) ? T{1} : T{};
-	T stepFast = (N == 1 && std::is_integral_v<T>) ? T{100} : T{};
-	std::string format;             // 空 = 使用后端对应类型的默认格式
-	bool hideValue = false;   // true = 不显示数值文本（format 传空串）
-	InputTextFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, value, step, stepFast, format, hideValue, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<Value*, Dirty::Paint> value{nullptr};
+	Property<T, Dirty::Paint> step{(N == 1 && std::is_integral_v<T>) ? T{1} : T{}};
+	Property<T, Dirty::Paint> stepFast{(N == 1 && std::is_integral_v<T>) ? T{100} : T{}};
+	Property<std::string, Dirty::Paint> format;   // 空 = 使用后端对应类型的默认格式
+	Property<bool, Dirty::Paint> hideValue{false};   // true = 不显示数值文本（format 传空串）
+	Property<InputTextFlags, Dirty::Paint> flags{0};
 	std::function<void(const Value&)> onChange;
 
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 160.0f, detail::frameH()}; }
@@ -242,8 +280,8 @@ struct InputScalar {
 		if constexpr (N == 1 && std::same_as<T, std::int32_t>) {
 			if (!fmt && (flags & inputtextflags::CharsHexadecimal)) fmt = "%08X";
 		}
-		const T* stepPtr = step > T{} ? &step : nullptr;
-		const T* fastPtr = stepFast > T{} ? &stepFast : nullptr;
+		const T* stepPtr = step > T{} ? &step.get() : nullptr;
+		const T* fastPtr = stepFast > T{} ? &stepFast.get() : nullptr;
 		Value previous{};
 		if (onChange) previous = *value;
 		bool changed = false;
@@ -257,25 +295,30 @@ struct InputScalar {
 		}
 		if (changed && onChange && detail::scalarValueChanged(previous, *value)) onChange(*value);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id, ScalarLike T, std::size_t N>
-using InputScalarN = InputScalar<Id, T, N>;
+template<FixedString Id, ScalarLike T, std::size_t N, class R = void>
+using InputScalarN = InputScalar<Id, T, N, R>;
 
-template<FixedString Id, ScalarLike T, std::size_t N = 1>
-struct SliderScalar {
+template<FixedString Id, ScalarLike T, std::size_t N = 1, class R = void, class = detail::ResourceBases<R>>
+struct SliderScalar;
+
+template<FixedString Id, ScalarLike T, std::size_t N, class R, class... Bases>
+struct SliderScalar<Id, T, N, R, std::tuple<Bases...>> : Bases... {
 	static_assert(N > 0 && N <= static_cast<std::size_t>(std::numeric_limits<int>::max()), "wg2: component count must fit int");
 	static constexpr auto id = Id;
 	using Value = detail::ScalarValue<T, N>;
 
-	std::string name;
-	Value* value = nullptr;
-	T mn = T{};
-	T mx = std::is_floating_point_v<T> ? T{1} : T{100};
-	std::string format;
-	bool hideValue = false;   // true = 不显示数值文本（format 传空串）
-	SliderFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, value, mn, mx, format, hideValue, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<Value*, Dirty::Paint> value{nullptr};
+	Property<T, Dirty::Paint> mn{T{}};
+	Property<T, Dirty::Paint> mx{std::is_floating_point_v<T> ? T{1} : T{100}};
+	Property<std::string, Dirty::Paint> format;
+	Property<bool, Dirty::Paint> hideValue{false};   // true = 不显示数值文本（format 传空串）
+	Property<SliderFlags, Dirty::Paint> flags{0};
 	std::function<void(const Value&)> onChange;
 
 	Size hint(const Size& avail) const {
@@ -292,34 +335,39 @@ struct SliderScalar {
 		bool changed = false;
 		if constexpr (N == 1) {
 			changed = backend::SliderScalar(name, detail::scalarDataType<T>(), value,
-				&mn, &mx, fmt, flags);
+				&mn.get(), &mx.get(), fmt, flags);
 		}
 		else {
 			changed = backend::SliderScalarN(name, detail::scalarDataType<T>(), value->data(),
-				static_cast<int>(N), &mn, &mx, fmt, flags);
+				static_cast<int>(N), &mn.get(), &mx.get(), fmt, flags);
 		}
 		if (changed && onChange && detail::scalarValueChanged(previous, *value)) onChange(*value);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id, ScalarLike T, std::size_t N>
-using SliderScalarN = SliderScalar<Id, T, N>;
+template<FixedString Id, ScalarLike T, std::size_t N, class R = void>
+using SliderScalarN = SliderScalar<Id, T, N, R>;
 
-template<FixedString Id, ScalarLike T, std::size_t N = 1>
-struct DragScalar {
+template<FixedString Id, ScalarLike T, std::size_t N = 1, class R = void, class = detail::ResourceBases<R>>
+struct DragScalar;
+
+template<FixedString Id, ScalarLike T, std::size_t N, class R, class... Bases>
+struct DragScalar<Id, T, N, R, std::tuple<Bases...>> : Bases... {
 	static_assert(N > 0 && N <= static_cast<std::size_t>(std::numeric_limits<int>::max()), "wg2: component count must fit int");
 	static constexpr auto id = Id;
 	using Value = detail::ScalarValue<T, N>;
 
-	std::string name;
-	Value* value = nullptr;
-	float speed = std::is_floating_point_v<T> ? 0.01f : 1.0f;
-	T mn = T{};
-	T mx = std::is_floating_point_v<T> ? T{10} : static_cast<T>(sizeof(T) == 1 ? 100 : 1000);
-	std::string format;
-	bool hideValue = false;   // true = 不显示数值文本（format 传空串）
-	SliderFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, value, speed, mn, mx, format, hideValue, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<Value*, Dirty::Paint> value{nullptr};
+	Property<float, Dirty::Paint> speed{std::is_floating_point_v<T> ? 0.01f : 1.0f};
+	Property<T, Dirty::Paint> mn{T{}};
+	Property<T, Dirty::Paint> mx{std::is_floating_point_v<T> ? T{10} : static_cast<T>(sizeof(T) == 1 ? 100 : 1000)};
+	Property<std::string, Dirty::Paint> format;
+	Property<bool, Dirty::Paint> hideValue{false};   // true = 不显示数值文本（format 传空串）
+	Property<SliderFlags, Dirty::Paint> flags{0};
 	std::function<void(const Value&)> onChange;
 
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 160.0f, detail::frameH()}; }
@@ -333,35 +381,42 @@ struct DragScalar {
 		bool changed = false;
 		if constexpr (N == 1) {
 			changed = backend::DragScalar(name, detail::scalarDataType<T>(), value,
-				speed, &mn, &mx, fmt, flags);
+				speed, &mn.get(), &mx.get(), fmt, flags);
 		}
 		else {
 			changed = backend::DragScalarN(name, detail::scalarDataType<T>(), value->data(),
-				static_cast<int>(N), speed, &mn, &mx, fmt, flags);
+				static_cast<int>(N), speed, &mn.get(), &mx.get(), fmt, flags);
 		}
 		if (changed && onChange && detail::scalarValueChanged(previous, *value)) onChange(*value);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id, ScalarLike T, std::size_t N>
-using DragScalarN = DragScalar<Id, T, N>;
+template<FixedString Id, ScalarLike T, std::size_t N, class R = void>
+using DragScalarN = DragScalar<Id, T, N, R>;
 
 // 范围拖拽只由原生后端提供 float/int 两种版本。
-template<FixedString Id, class T>
+template<FixedString Id, class T, class R = void, class = detail::ResourceBases<R>>
 requires (std::same_as<T, float> || std::same_as<T, std::int32_t>)
-struct DragRange {
+struct DragRange;
+
+template<FixedString Id, class T, class R, class... Bases>
+struct DragRange<Id, T, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	T* currentMin = nullptr;
-	T* currentMax = nullptr;
-	float speed = std::is_floating_point_v<T> ? 0.01f : 1.0f;
-	T mn = T{};
-	T mx = std::is_floating_point_v<T> ? T{10} : static_cast<T>(sizeof(T) == 1 ? 100 : 1000);
-	std::string format;
-	bool hideValue = false;   // true = 不显示数值文本（format 传空串）
-	std::string formatMax;
-	SliderFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) {
+		link(name, currentMin, currentMax, speed, mn, mx, format, hideValue, formatMax, flags);
+	}
+	Property<std::string, Dirty::Paint> name;
+	Property<T*, Dirty::Paint> currentMin{nullptr};
+	Property<T*, Dirty::Paint> currentMax{nullptr};
+	Property<float, Dirty::Paint> speed{std::is_floating_point_v<T> ? 0.01f : 1.0f};
+	Property<T, Dirty::Paint> mn{T{}};
+	Property<T, Dirty::Paint> mx{std::is_floating_point_v<T> ? T{10} : static_cast<T>(sizeof(T) == 1 ? 100 : 1000)};
+	Property<std::string, Dirty::Paint> format;
+	Property<bool, Dirty::Paint> hideValue{false};   // true = 不显示数值文本（format 传空串）
+	Property<std::string, Dirty::Paint> formatMax;
+	Property<SliderFlags, Dirty::Paint> flags{0};
 	std::function<void(const T&, const T&)> onChange;
 
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 200.0f, detail::frameH()}; }
@@ -385,45 +440,58 @@ struct DragRange {
 		if (changed && onChange && (detail::scalarValueChanged(previousMin, *currentMin)
 			|| detail::scalarValueChanged(previousMax, *currentMax))) onChange(*currentMin, *currentMax);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id, ScalarLike T>
-struct VSliderScalar {
+template<FixedString Id, ScalarLike T, class R = void, class = detail::ResourceBases<R>>
+struct VSliderScalar;
+
+template<FixedString Id, ScalarLike T, class R, class... Bases>
+struct VSliderScalar<Id, T, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	T* value = nullptr;
-	Size size{40.0f, 160.0f};
-	T mn = T{};
-	T mx = std::is_floating_point_v<T> ? T{1} : T{100};
-	std::string format;
-	bool hideValue = false;   // true = 不显示数值文本（format 传空串）
-	SliderFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, value, size, mn, mx, format, hideValue, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<T*, Dirty::Paint> value{nullptr};
+	Property<Size, Dirty::Measure> size{Size{40.0f, 160.0f}};
+	Property<T, Dirty::Paint> mn{T{}};
+	Property<T, Dirty::Paint> mx{std::is_floating_point_v<T> ? T{1} : T{100}};
+	Property<std::string, Dirty::Paint> format;
+	Property<bool, Dirty::Paint> hideValue{false};   // true = 不显示数值文本（format 传空串）
+	Property<SliderFlags, Dirty::Paint> flags{0};
 	std::function<void(const T&)> onChange;
 
-	Size hint(const Size&) const { return Size{size.w, size.h}; }
+	Size hint(const Size&) const { return Size{size.get().w, size.get().h}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect& r) {
 		if (!value) return;
-		const Vec2 sz{r.w > 0.0f ? r.w : size.w, r.h > 0.0f ? r.h : size.h};
+		const Vec2 sz{r.w > 0.0f ? r.w : size.get().w, r.h > 0.0f ? r.h : size.get().h};
 		const char* fmt = hideValue ? "" : (format.empty() ? nullptr : format.c_str());
 		const T previous = onChange ? *value : T{};
 		const bool changed = backend::VSliderScalar(name, sz, detail::scalarDataType<T>(), value,
-			&mn, &mx, fmt, flags);
+			&mn.get(), &mx.get(), fmt, flags);
 		if (changed && onChange && detail::scalarValueChanged(previous, *value)) onChange(*value);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct SliderAngle {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct SliderAngle;
+
+template<FixedString Id, class R, class... Bases>
+struct SliderAngle<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	float* valueRad = nullptr;
-	float degMin = -360.0f, degMax = 360.0f;
-	std::string format;
-	bool hideValue = false;   // true = 不显示数值文本（format 传空串）
-	SliderFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) {
+		link(name, valueRad, degMin, degMax, format, hideValue, flags);
+	}
+	Property<std::string, Dirty::Paint> name;
+	Property<float*, Dirty::Paint> valueRad{nullptr};
+	Property<float, Dirty::Paint> degMin{-360.0f};
+	Property<float, Dirty::Paint> degMax{360.0f};
+	Property<std::string, Dirty::Paint> format;
+	Property<bool, Dirty::Paint> hideValue{false};   // true = 不显示数值文本（format 传空串）
+	Property<SliderFlags, Dirty::Paint> flags{0};
 	std::function<void(float)> onChange;
 
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 160.0f, detail::frameH()}; }
@@ -436,55 +504,60 @@ struct SliderAngle {
 		const bool changed = backend::SliderAngle(name, valueRad, degMin, degMax, fmt, flags);
 		if (changed && onChange && detail::scalarValueChanged(previous, *valueRad)) onChange(*valueRad);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 兼容既有名称，同时提供与标量控件对应的完整向量/范围别名。
-template<FixedString Id> using InputInt = InputScalar<Id, std::int32_t>;
-template<FixedString Id> using InputFloat = InputScalar<Id, float>;
-template<FixedString Id> using InputDouble = InputScalar<Id, double>;
-template<FixedString Id> using InputInt2 = InputScalar<Id, std::int32_t, 2>;
-template<FixedString Id> using InputInt3 = InputScalar<Id, std::int32_t, 3>;
-template<FixedString Id> using InputInt4 = InputScalar<Id, std::int32_t, 4>;
-template<FixedString Id> using InputFloat2 = InputScalar<Id, float, 2>;
-template<FixedString Id> using InputFloat3 = InputScalar<Id, float, 3>;
-template<FixedString Id> using InputFloat4 = InputScalar<Id, float, 4>;
+template<FixedString Id, class R = void> using InputInt = InputScalar<Id, std::int32_t, 1, R>;
+template<FixedString Id, class R = void> using InputFloat = InputScalar<Id, float, 1, R>;
+template<FixedString Id, class R = void> using InputDouble = InputScalar<Id, double, 1, R>;
+template<FixedString Id, class R = void> using InputInt2 = InputScalar<Id, std::int32_t, 2, R>;
+template<FixedString Id, class R = void> using InputInt3 = InputScalar<Id, std::int32_t, 3, R>;
+template<FixedString Id, class R = void> using InputInt4 = InputScalar<Id, std::int32_t, 4, R>;
+template<FixedString Id, class R = void> using InputFloat2 = InputScalar<Id, float, 2, R>;
+template<FixedString Id, class R = void> using InputFloat3 = InputScalar<Id, float, 3, R>;
+template<FixedString Id, class R = void> using InputFloat4 = InputScalar<Id, float, 4, R>;
 
-template<FixedString Id> using SliderF = SliderScalar<Id, float>;
-template<FixedString Id> using SliderInt = SliderScalar<Id, std::int32_t>;
-template<FixedString Id> using SliderFloat = SliderScalar<Id, float>;
-template<FixedString Id> using SliderFloat2 = SliderScalar<Id, float, 2>;
-template<FixedString Id> using SliderFloat3 = SliderScalar<Id, float, 3>;
-template<FixedString Id> using SliderFloat4 = SliderScalar<Id, float, 4>;
-template<FixedString Id> using SliderInt2 = SliderScalar<Id, std::int32_t, 2>;
-template<FixedString Id> using SliderInt3 = SliderScalar<Id, std::int32_t, 3>;
-template<FixedString Id> using SliderInt4 = SliderScalar<Id, std::int32_t, 4>;
+template<FixedString Id, class R = void> using SliderF = SliderScalar<Id, float, 1, R>;
+template<FixedString Id, class R = void> using SliderInt = SliderScalar<Id, std::int32_t, 1, R>;
+template<FixedString Id, class R = void> using SliderFloat = SliderScalar<Id, float, 1, R>;
+template<FixedString Id, class R = void> using SliderFloat2 = SliderScalar<Id, float, 2, R>;
+template<FixedString Id, class R = void> using SliderFloat3 = SliderScalar<Id, float, 3, R>;
+template<FixedString Id, class R = void> using SliderFloat4 = SliderScalar<Id, float, 4, R>;
+template<FixedString Id, class R = void> using SliderInt2 = SliderScalar<Id, std::int32_t, 2, R>;
+template<FixedString Id, class R = void> using SliderInt3 = SliderScalar<Id, std::int32_t, 3, R>;
+template<FixedString Id, class R = void> using SliderInt4 = SliderScalar<Id, std::int32_t, 4, R>;
 
-template<FixedString Id> using DragF = DragScalar<Id, float>;
-template<FixedString Id> using DragI = DragScalar<Id, std::int32_t>;
-template<FixedString Id> using DragFloat = DragScalar<Id, float>;
-template<FixedString Id> using DragInt = DragScalar<Id, std::int32_t>;
-template<FixedString Id> using DragFloat2 = DragScalar<Id, float, 2>;
-template<FixedString Id> using DragFloat3 = DragScalar<Id, float, 3>;
-template<FixedString Id> using DragFloat4 = DragScalar<Id, float, 4>;
-template<FixedString Id> using DragInt2 = DragScalar<Id, std::int32_t, 2>;
-template<FixedString Id> using DragInt3 = DragScalar<Id, std::int32_t, 3>;
-template<FixedString Id> using DragInt4 = DragScalar<Id, std::int32_t, 4>;
-template<FixedString Id> using DragFloatRange2 = DragRange<Id, float>;
-template<FixedString Id> using DragIntRange2 = DragRange<Id, std::int32_t>;
-template<FixedString Id> using VSliderFloat = VSliderScalar<Id, float>;
-template<FixedString Id> using VSliderInt = VSliderScalar<Id, std::int32_t>;
+template<FixedString Id, class R = void> using DragF = DragScalar<Id, float, 1, R>;
+template<FixedString Id, class R = void> using DragI = DragScalar<Id, std::int32_t, 1, R>;
+template<FixedString Id, class R = void> using DragFloat = DragScalar<Id, float, 1, R>;
+template<FixedString Id, class R = void> using DragInt = DragScalar<Id, std::int32_t, 1, R>;
+template<FixedString Id, class R = void> using DragFloat2 = DragScalar<Id, float, 2, R>;
+template<FixedString Id, class R = void> using DragFloat3 = DragScalar<Id, float, 3, R>;
+template<FixedString Id, class R = void> using DragFloat4 = DragScalar<Id, float, 4, R>;
+template<FixedString Id, class R = void> using DragInt2 = DragScalar<Id, std::int32_t, 2, R>;
+template<FixedString Id, class R = void> using DragInt3 = DragScalar<Id, std::int32_t, 3, R>;
+template<FixedString Id, class R = void> using DragInt4 = DragScalar<Id, std::int32_t, 4, R>;
+template<FixedString Id, class R = void> using DragFloatRange2 = DragRange<Id, float, R>;
+template<FixedString Id, class R = void> using DragIntRange2 = DragRange<Id, std::int32_t, R>;
+template<FixedString Id, class R = void> using VSliderFloat = VSliderScalar<Id, float, R>;
+template<FixedString Id, class R = void> using VSliderInt = VSliderScalar<Id, std::int32_t, R>;
 
 // ============ 下拉 / 单选 / 列表 ============
 
-template<FixedString Id>
-struct Combo {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct Combo;
+
+template<FixedString Id, class R, class... Bases>
+struct Combo<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	int* current = nullptr;
-	const char* const* items = nullptr;
-	int count = 0;
-	int popupMaxHeightInItems = -1;
+	void bindProperties(detail::PropertyLink link) { link(name, current, items, count, popupMaxHeightInItems); }
+	Property<std::string, Dirty::Paint> name;
+	Property<int*, Dirty::Paint> current{nullptr};
+	Property<const char* const*, Dirty::Paint> items{nullptr};
+	Property<int, Dirty::Paint> count{0};
+	Property<int, Dirty::Paint> popupMaxHeightInItems{-1};
 
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 220.0f, detail::frameH()}; }
 	Policy policy() const { return Policy{}; }
@@ -493,14 +566,19 @@ struct Combo {
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
 		backend::Combo(name, current, items, count, popupMaxHeightInItems);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct RadioButton {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct RadioButton;
+
+template<FixedString Id, class R, class... Bases>
+struct RadioButton<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	bool* active = nullptr;
+	void bindProperties(detail::PropertyLink link) { link(name, active); }
+	Property<std::string, Dirty::Measure> name;
+	Property<bool*, Dirty::Paint> active{nullptr};
 
 	Size hint(const Size&) const {
 		const float w = backend::CalcTextSize(name).x
@@ -511,15 +589,20 @@ struct RadioButton {
 	void draw(const Rect&) {
 		if (active) backend::RadioButtonPtr(name, active);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct RadioGroup {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct RadioGroup;
+
+template<FixedString Id, class R, class... Bases>
+struct RadioGroup<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	const char* const* items = nullptr;
-	int count = 0;
-	int* current = nullptr;
+	void bindProperties(detail::PropertyLink link) { link(items, count, current); }
+	Property<const char* const*, Dirty::Measure> items{nullptr};
+	Property<int, Dirty::Measure> count{0};
+	Property<int*, Dirty::Paint> current{nullptr};
 
 	Size hint(const Size&) const {
 		const float h = static_cast<float>(count) * detail::frameH()
@@ -530,26 +613,32 @@ struct RadioGroup {
 	void draw(const Rect&) {
 		if (!items || !current) return;
 		for (int i = 0; i < count; ++i) {
-			bool sel = (i == *current);
-			if (backend::RadioButtonPtr(items[i], &sel)) *current = i;
+			backend::PushID(i);
+			if (backend::RadioButton(items[i], i == *current)) *current = i;
+			backend::PopID();
 		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct ListBox {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct ListBox;
+
+template<FixedString Id, class R, class... Bases>
+struct ListBox<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	const char* const* items = nullptr;
-	int count = 0;
-	int* current = nullptr;
-	int heightInItems = -1;
+	void bindProperties(detail::PropertyLink link) { link(name, items, count, current, heightInItems); }
+	Property<std::string, Dirty::Paint> name;
+	Property<const char* const*, Dirty::Measure> items{nullptr};
+	Property<int, Dirty::Measure> count{0};
+	Property<int*, Dirty::Paint> current{nullptr};
+	Property<int, Dirty::Measure> heightInItems{-1};
 
 	Size hint(const Size&) const {
 		// 与原生 ListBox / BeginListBox 的实际尺寸一致（见引擎 widgets 源码）：
 		// 缺省行数 = min(count, 7)；行高用「行数 + 0.25」保留滚动边界；纵向内边距是 FramePadding.y
-		const int rows = heightInItems < 0 ? std::min(count, 7) : heightInItems;
+		const int rows = heightInItems < 0 ? std::min(count.get(), 7) : heightInItems.get();
 		const float h = backend::Style().framePadding.y * 2.0f
 			+ backend::GetTextLineHeightWithSpacing() * (static_cast<float>(rows) + 0.25f);
 		return Size{160.0f, static_cast<float>(static_cast<int>(h))};
@@ -574,6 +663,7 @@ struct ListBox {
 		}
 		backend::EndListBox();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
@@ -609,16 +699,20 @@ inline std::vector<int> filterItems(const std::vector<std::string>& items, const
 }
 } // namespace detail
 
-template<FixedString Id>
-struct SearchCombo {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct SearchCombo;
+
+template<FixedString Id, class R, class... Bases>
+struct SearchCombo<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	std::string name;
-	std::vector<std::string> items;
-	int* selected = nullptr;                 // 选中索引（可空）
-	std::string placeholder = "搜索...";
+	void bindProperties(detail::PropertyLink link) { link(name, items, selected, placeholder, query); }
+	Property<std::string, Dirty::Paint> name;
+	Property<std::vector<std::string>, Dirty::Paint> items;
+	Property<int*, Dirty::Paint> selected{nullptr};   // 选中索引（可空）
+	Property<std::string, Dirty::Paint> placeholder{"搜索..."};
 	std::function<void(int)> onChange;
-	char query[128]{};
+	Property<std::array<char, 128>, Dirty::Paint, SearchCombo> query;
 
 	Size hint(const Size& avail) const {
 		return Size{avail.w > 0.0f ? avail.w : 220.0f, backend::GetFrameHeight()};
@@ -632,9 +726,9 @@ struct SearchCombo {
 		}
 		const char* cid = name.empty() ? id.data : name.c_str();
 		if (backend::BeginCombo(cid, preview)) {
-			backend::InputTextWithHint("##filter", placeholder, query, sizeof(query), 0, nullptr, nullptr);
+			if (backend::InputTextWithHint("##filter", placeholder, query.edit().data(), query.size(), 0, nullptr, nullptr)) query.changed();
 			backend::Separator();
-			const std::vector<int> shown = detail::filterItems(items, query);
+			const std::vector<int> shown = detail::filterItems(items.get(), query.data());
 			if (shown.empty()) backend::TextDisabled("（无匹配）");
 			for (int idx : shown) {
 				const bool cur = selected && *selected == idx;
@@ -647,6 +741,7 @@ struct SearchCombo {
 			backend::EndCombo();
 		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 

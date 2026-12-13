@@ -7,3 +7,4 @@ import mkui_test_support;
 // 实现在实现单元 bench_wg2.cpp；入口 runBench() 由普通 TU bench_main.cpp 调用。
 
 export int runBench();
+export int runAcceptanceBench(std::string_view scenario, int warmup, int seconds, int rounds);

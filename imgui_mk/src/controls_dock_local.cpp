@@ -3,6 +3,8 @@ module;
 
 module mkui;
 
+import std;
+import :types;
 import :controls_dock;
 
 // controls_dock 分区的原生操作补充实现。
@@ -10,9 +12,18 @@ import :controls_dock;
 
 namespace Mk::wg2::detail {
 
-// 是否有拖放负载在飞：用于拖拽期间显示叶子四边的停靠热区
-bool isDragDropActive() {
-	return ImGui::GetDragDropPayload() != nullptr;
+bool readDockDrag(const char* type, void* target, std::size_t size, bool& released) {
+	const auto* payload = ImGui::GetDragDropPayload();
+	if (!payload || !payload->IsDataType(type) || payload->DataSize != int(size) ||
+		!ImGui::IsMousePosValid() || ImGui::GetIO().AppFocusLost) return false;
+	std::memcpy(target, payload->Data, size);
+	released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+	return true;
+}
+
+void previewDock(const Rect& area) {
+	ImGui::GetForegroundDrawList()->AddRectFilled({area.x, area.y}, {area.x + area.w, area.y + area.h},
+		ImGui::GetColorU32(ImGuiCol_HeaderActive, .42f));
 }
 
 } // namespace Mk::wg2::detail

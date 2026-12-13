@@ -8,47 +8,58 @@ import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
+
+namespace Lesson99UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		separatorText("secA"_id),
+		labelText("win"_id),
+		labelText("font"_id),
+		labelText("frame"_id),
+		separatorText("secB"_id),
+		labelText("flag"_id),
+		label("note"_id, ""));
+}
+using View = decltype(layout())::View;
+}
+
+struct Lesson99 {
+	Lesson99UI::View window;
+
+	explicit Lesson99(Mk::window& win) : window(win.mountLayout(Lesson99UI::layout())) {
+		auto& mainWindow = win;
+		window["secA"_id].name = "运行环境";
+		window["win"_id].name = "窗口";
+		window["win"_id].valueFn = [&] {
+			const Rect r = mainWindow.contentRect();
+			char buf[96];
+			std::snprintf(buf, sizeof buf, "内容区 %.0f x %.0f", r.w, r.h);
+			return std::string(buf);
+		};
+		window["font"_id].name = "字号 / DPI";
+		window["font"_id].valueFn = [&] {
+			char buf[96];
+			std::snprintf(buf, sizeof buf, "%.0f px / 缩放 %.2f", mainWindow.fontSize(), dpiScale());
+			return std::string(buf);
+		};
+		window["frame"_id].name = "已运行帧";
+		window["frame"_id].valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
+
+		window["secB"_id].name = "窗口状态";
+		window["flag"_id].name = "可见 / 待关闭";
+		window["flag"_id].valueFn = [&] {
+			return std::string(mainWindow.visible() ? "可见" : "已隐藏")
+				+ " | " + (mainWindow.shouldClose() ? "等待引擎销毁" : "运行中");
+		};
+		window["note"_id].text = "这个面板就是 docs 里排查问题的第一站：先看这里，再看崩溃日志";
+	}
+};
 
 export int run() {
-	Mk::MainWindow<> mainWindow("教程99：诊断面板", 1000, 720);
-
-	VBox<Id("root"),
-		SeparatorText<Id("secA")>,
-		LabelText<Id("win")>,
-		LabelText<Id("font")>,
-		LabelText<Id("frame")>,
-		SeparatorText<Id("secB")>,
-		LabelText<Id("flag")>,
-		Label<Id("note")>>
-		root;
-
-	root.at<Id("secA")>().name = "运行环境";
-	root.at<Id("win")>().name = "窗口";
-	root.at<Id("win")>().valueFn = [&] {
-		const Rect r = mainWindow.contentRect();
-		char buf[96];
-		std::snprintf(buf, sizeof buf, "内容区 %.0f x %.0f", r.w, r.h);
-		return std::string(buf);
-	};
-	root.at<Id("font")>().name = "字号 / DPI";
-	root.at<Id("font")>().valueFn = [&] {
-		char buf[96];
-		std::snprintf(buf, sizeof buf, "%.0f px / 缩放 %.2f", mainWindow.fontSize(), dpiScale());
-		return std::string(buf);
-	};
-	root.at<Id("frame")>().name = "已运行帧";
-	root.at<Id("frame")>().valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
-
-	root.at<Id("secB")>().name = "窗口状态";
-	root.at<Id("flag")>().name = "可见 / 待关闭";
-	root.at<Id("flag")>().valueFn = [&] {
-		return std::string(mainWindow.visible() ? "可见" : "已隐藏")
-			+ " | " + (mainWindow.shouldClose() ? "等待引擎销毁" : "运行中");
-	};
-	root.at<Id("note")>().text = "这个面板就是 docs 里排查问题的第一站：先看这里，再看崩溃日志";
-
-	mainWindow.setCentralWidget(root);
-
-	Mk::mkui<Mk::window>::run();
-	return 0;
+	auto& engine = Mk::engine();
+	auto screen = engine.create<Lesson99>("教程99：诊断面板", 1000, 720);
+	screen.show();
+	return engine.run();
 }

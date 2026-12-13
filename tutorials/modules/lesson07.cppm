@@ -1,72 +1,84 @@
 // 教程 07：布局系统。文档：lessons/lesson-07-layout.md
 // VBox / HBox / Grid / Wrap / Overlay；尺寸覆盖（fixed / min / max / stretch）与外边距。
 //
-// 模块化（新框架 API）：原 .state.size / .state.stretch 改为 sizeOf() / setStretch()。
+// 模块化（新框架 API）：原 .state.size / .state.stretch 改为 setSizeOverrides() / setStretch()。
 export module mkui_tutorial.lesson07;
 
 import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
+
+namespace Lesson07UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		label("note1"_id, ""),
+		row("rowA"_id).children(
+			button("fixedBtn"_id, ""),
+			button("stretchBtn"_id, "")),
+		label("note2"_id, ""),
+		row("rowB"_id).children(
+			button("s1"_id, ""),
+			button("s2"_id, "")),
+		label("note3"_id, ""),
+		grid("grid"_id, button("g0"_id, ""), button("g1"_id, ""), button("g2"_id, ""),
+			button("g3"_id, "")),
+		label("note4"_id, ""),
+		wrap("wrap"_id, button("w0"_id, ""), button("w1"_id, ""), button("w2"_id, ""),
+			button("w3"_id, ""), button("w4"_id, "")),
+		label("note5"_id, ""),
+		overlay("ov"_id).children(
+			label("ovText"_id, ""),
+			offset("ovOff"_id, button("ovBtn"_id, ""))));
+}
+using View = decltype(layout())::View;
+}
+
+struct Lesson07 {
+	Lesson07UI::View window;
+
+	explicit Lesson07(Mk::window& win) : window(win.mountLayout(Lesson07UI::layout())) {
+		window["note1"_id].text = "HBox：固定宽 220 + 剩余空间给 stretch";
+		window["rowA"_id]["fixedBtn"_id].label = "固定 220";
+		setSizeOverrides(window["rowA"_id]["fixedBtn"_id], {.fixedW = 220.0f});   // 原 .state.size.fixedW
+		window["rowA"_id]["stretchBtn"_id].label = "占领剩余宽度";
+		setStretch(window["rowA"_id]["stretchBtn"_id], 1.0f);        // 原 .state.stretch
+
+		window["note2"_id].text = "HBox：1 : 2 的伸缩比例";
+		window["rowB"_id]["s1"_id].label = "1 份";
+		setStretch(window["rowB"_id]["s1"_id], 1.0f);
+		window["rowB"_id]["s2"_id].label = "2 份";
+		setStretch(window["rowB"_id]["s2"_id], 2.0f);
+
+		window["note3"_id].text = "Grid：两列，行高取该行最大子项";
+		window["grid"_id].cols = 2;
+		window["grid"_id].spacing = 10.0f;
+		window["grid"_id]["g0"_id].label = "(0,0)";
+		window["grid"_id]["g1"_id].label = "(0,1)";
+		window["grid"_id]["g2"_id].label = "(1,0)";
+		window["grid"_id]["g3"_id].label = "(1,1)";
+
+		window["note4"_id].text = "Wrap：宽度不够自动换行（拖窄窗口试试）";
+		window["wrap"_id].spacing = 8.0f;
+		window["wrap"_id]["w0"_id].label = "项 0";
+		window["wrap"_id]["w1"_id].label = "项 1";
+		window["wrap"_id]["w2"_id].label = "项 2";
+		window["wrap"_id]["w3"_id].label = "项 3";
+		window["wrap"_id]["w4"_id].label = "项 4";
+
+		window["note5"_id].text = "Overlay：叠放，用 Offset 把按钮往右下挪 8em / 1.2em";
+		window["ov"_id]["ovText"_id].text = "底层文本（被按钮盖住的是它）";
+		window["ov"_id]["ovOff"_id].dxEm = 8.0f;
+		window["ov"_id]["ovOff"_id].dyEm = 1.2f;
+		window["ov"_id]["ovOff"_id].child.label = "浮在上层的按钮";
+	}
+};
 
 export int run() {
-	Mk::MainWindow<> mainWindow("教程07：布局", 1280, 800);
-
-	VBox<Id("root"),
-		Label<Id("note1")>,
-		HBox<Id("rowA"), Button<Id("fixedBtn")>, Button<Id("stretchBtn")>>,
-		Label<Id("note2")>,
-		HBox<Id("rowB"), Button<Id("s1")>, Button<Id("s2")>>,
-		Label<Id("note3")>,
-		Grid<Id("grid"),
-			Button<Id("g0")>, Button<Id("g1")>,
-			Button<Id("g2")>, Button<Id("g3")>>,
-		Label<Id("note4")>,
-		Wrap<Id("wrap"),
-			Button<Id("w0")>, Button<Id("w1")>, Button<Id("w2")>,
-			Button<Id("w3")>, Button<Id("w4")>>,
-		Label<Id("note5")>,
-		Overlay<Id("ov"),
-			Label<Id("ovText")>,
-			Offset<Id("ovOff"), Button<Id("ovBtn")>>>>
-		root;
-
-	root.at<Id("note1")>().text = "HBox：固定宽 220 + 剩余空间给 stretch";
-	root.at<Id("rowA"), Id("fixedBtn")>().label = "固定 220";
-	sizeOf(root.at<Id("rowA"), Id("fixedBtn")>()).fixedW = 220.0f;   // 原 .state.size.fixedW
-	root.at<Id("rowA"), Id("stretchBtn")>().label = "占领剩余宽度";
-	setStretch(root.at<Id("rowA"), Id("stretchBtn")>(), 1.0f);        // 原 .state.stretch
-
-	root.at<Id("note2")>().text = "HBox：1 : 2 的伸缩比例";
-	root.at<Id("rowB"), Id("s1")>().label = "1 份";
-	setStretch(root.at<Id("rowB"), Id("s1")>(), 1.0f);
-	root.at<Id("rowB"), Id("s2")>().label = "2 份";
-	setStretch(root.at<Id("rowB"), Id("s2")>(), 2.0f);
-
-	root.at<Id("note3")>().text = "Grid：两列，行高取该行最大子项";
-	root.at<Id("grid")>().cols = 2;
-	root.at<Id("grid")>().spacing = 10.0f;
-	root.at<Id("grid"), Id("g0")>().label = "(0,0)";
-	root.at<Id("grid"), Id("g1")>().label = "(0,1)";
-	root.at<Id("grid"), Id("g2")>().label = "(1,0)";
-	root.at<Id("grid"), Id("g3")>().label = "(1,1)";
-
-	root.at<Id("note4")>().text = "Wrap：宽度不够自动换行（拖窄窗口试试）";
-	root.at<Id("wrap")>().spacing = 8.0f;
-	root.at<Id("wrap"), Id("w0")>().label = "项 0";
-	root.at<Id("wrap"), Id("w1")>().label = "项 1";
-	root.at<Id("wrap"), Id("w2")>().label = "项 2";
-	root.at<Id("wrap"), Id("w3")>().label = "项 3";
-	root.at<Id("wrap"), Id("w4")>().label = "项 4";
-
-	root.at<Id("note5")>().text = "Overlay：叠放，用 Offset 把按钮往右下挪 8em / 1.2em";
-	root.at<Id("ov"), Id("ovText")>().text = "底层文本（被按钮盖住的是它）";
-	root.at<Id("ov"), Id("ovOff")>().dxEm = 8.0f;
-	root.at<Id("ov"), Id("ovOff")>().dyEm = 1.2f;
-	root.at<Id("ov"), Id("ovOff")>().child.label = "浮在上层的按钮";
-
-	mainWindow.setCentralWidget(root);
-
-	Mk::mkui<Mk::window>::run();
-	return 0;
+	auto& engine = Mk::engine();
+	auto screen = engine.create<Lesson07>("教程07：布局", 1280, 800);
+	screen.show();
+	return engine.run();
 }

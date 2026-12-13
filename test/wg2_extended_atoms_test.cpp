@@ -106,3 +106,107 @@ TEST(Wg2Component, ColorButtonAndExtendedColorOptionsDraw) {
 		layout(picker, Rect{20.0f, 100.0f, 260.0f, 320.0f});
 	});
 }
+
+TEST(Wg2Component, NaturalButtonAndSeparatorMatchNativeMetrics) {
+	Harness h;
+	Button<"button"> button{"Go"};
+	Separator<"sep"> separator;
+	h.inFrame([&] {
+		layout(button, {10, 10, 180, 24});
+		EXPECT_FLOAT_EQ(button.hint({}).w, itemStateOf(button).rect.w);
+		EXPECT_FLOAT_EQ(separator.hint({}).h, backend::Style().itemSpacing.y);
+	});
+}
+
+TEST(Wg2Component, FixedInvisibleButtonAndImageHaveIndependentItemBounds) {
+	Harness h;
+	InvisibleButton<"zone"> zone;
+	int clicks{};
+	zone.onClick = [&] { ++clicks; };
+	setFixedSize(zone, 120, 36);
+	Image<"preview"> preview;
+	setFixedSize(preview, 92, 27);
+	auto body = [&] {
+		layout(zone, {20, 20, 120, 36});
+		layout(preview, {20, 72, 92, 27});
+	};
+	h.click(123, 48, body);
+	EXPECT_EQ(clicks, 1);
+	EXPECT_FLOAT_EQ(itemStateOf(zone).rect.w, 120);
+	EXPECT_FLOAT_EQ(itemStateOf(zone).rect.h, 36);
+	EXPECT_FLOAT_EQ(itemStateOf(preview).rect.w, 92);
+	EXPECT_FLOAT_EQ(itemStateOf(preview).rect.h, 27);
+	EXPECT_NE(itemStateOf(zone).rect.y, itemStateOf(preview).rect.y);
+}
+
+TEST(Wg2Component, EllipsisUsesLongestCompletePrefixThatFits) {
+	Harness h;
+	h.inFrame([&] {
+		const std::string text = "中中文本截断测试示例";
+		const float dots = detail::cachedTextSize("...").x;
+		const float one = detail::cachedTextSize("中").x;
+		EXPECT_EQ(detail::ellipsize(text, dots + one), "中...");
+		const char raw[] = {'A'};
+		EXPECT_EQ(detail::ellipsize(std::string_view(raw, 1), 1), "...");
+	});
+}
+
+TEST(Wg2Component, NumericFormatsMatchOneArgumentAndKeepLiteralPercents) {
+	using backend::NumericFormat;
+	using enum ScalarDataType;
+	EXPECT_STREQ(NumericFormat(Float, "gain %.2f%%"), "gain %.2f%%");
+	EXPECT_STREQ(NumericFormat(S32, "%04d"), "%04d");
+	EXPECT_STREQ(NumericFormat(U64, "%016llx"), "%016llx");
+	EXPECT_STREQ(NumericFormat(Double, ""), "");
+	EXPECT_EQ(NumericFormat(S32, "%lld"), nullptr);
+	EXPECT_EQ(NumericFormat(U64, "%d"), nullptr);
+	for (const auto* bad : {"%s", "%n", "%f %f", "%*f", "%.*f", "%d", "%", "%99999999999f"})
+		EXPECT_EQ(NumericFormat(Float, bad), nullptr);
+	Harness h;
+	h.inFrame([&] {
+		Value<"ratio", float> value;
+		value.floatFormat = "%s";
+		layout(value, {20, 20, 100, 40});
+		backend::TextUnformattedRange("safe", 0, std::string_view::npos);
+		backend::TextUnformattedRange("safe", 5, 1);
+		backend::TextUnformattedRange({}, 0, 0);
+	});
+}
+
+TEST(Wg2Component, WidgetCallbacksRestoreIdAndDisabledScopeOnExit) {
+	Harness h;
+	wg2test::FnProbe<"guard"> probe;
+	Button<"next"> button{"next"};
+	int clicks{};
+	button.onClick = [&] { ++clicks; };
+	auto body = [&] {
+		const auto before = backend::GetID("survivor");
+		setEnabled(probe, false);
+		probe.fn = [&] { setEnabled(probe, true); };
+		layout(probe, {1, 1, 32, 12});
+		setEnabled(probe, false);
+		probe.fn = [] { throw std::runtime_error("expected"); };
+		EXPECT_THROW(drawFlow(probe), std::runtime_error);
+		EXPECT_EQ(backend::GetID("survivor"), before);
+		layout(button, {20, 20, 70, 32});
+	};
+	h.click(28, 27, body);
+	EXPECT_EQ(clicks, 1);
+}
+
+TEST(Wg2Component, ClippedAnimationsDoNotKeepWindowAwake) {
+	Harness h;
+	Spinner<"spin"> spin;
+	ToastHost notices;
+	notices.toast("saved");
+	h.inFrame([&] {
+		consumeFrameRequests();
+		layout(spin, {20, 9000, 24, 24});
+		layout(notices, {60, 9000, 140, 60});
+		EXPECT_EQ(consumeFrameRequests(), 0);
+		layout(spin, {20, 20, 24, 24});
+		EXPECT_GT(consumeFrameRequests(), 0);
+		layout(notices, {60, 20, 140, 60});
+		EXPECT_GT(consumeFrameRequests(), 0);
+	});
+}

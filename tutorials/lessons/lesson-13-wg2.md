@@ -1,45 +1,35 @@
-# 第 13 课：wg2 静态树 + 动态列表 opt-in
+# 第 13 课　静态布局与动态列表
 
-配套程序：`modules/lesson13.cppm` + `src/tutorial13_wg2.cpp`，构建目标 `tutorial13`。
-本课是全书控件篇的收束：`Mk::wg2` 是当前唯一的控件层（旧 `Mk::wg` 控件层
-及兼容层已移除），普通控件是直接模板 struct，静态树经
-`VBox<Id("..."), ...>` 编译期组合、字符串路径访问；只有真正需要运行时增删的
-列表才使用 `RuntimeList`。
+[配套程序](../modules/lesson13.cppm) 的构建目标是 `tutorial13`。工具栏、设置区和滚动区在编译期确定结构。只有滚动区内的列表需要在运行时增删项目。
 
-## 静态树
+## 布局与路径
 
 ```cpp
-// tutorials/modules/lesson13.cppm（节选）
-export module mkui_tutorial.lesson13;
-
-import std;
-import mkui;
-
-using namespace Mk::wg2;
-
-using Root = VBox<
-    Id("root"),
-    LabelText<Id("status")>,
-    HBox<Id("toolbar"),
-        Button<Id("add")>,
-        Button<Id("del")>,
-        Button<Id("toggle")>
-    >,
-    VBox<Id("settings"),
-        Label<Id("hint")>,
-        SliderF<Id("volume")>,
-        CheckBox<Id("mute")>
-    >,
-    SubWindow<Id("listwin"), RuntimeList<Id("list")>>
->;
+namespace Lesson13UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		labelText("status"_id),
+		row("toolbar"_id).children(
+			button("add"_id, ""),
+			button("del"_id, ""),
+			button("toggle"_id, "")),
+		column("settings"_id).children(
+			label("hint"_id, ""),
+			sliderF("volume"_id),
+			checkBox("mute"_id)),
+		scroll("listwin"_id, runtimeList("list"_id)));
+}
+using View = decltype(layout())::View;
+}
 ```
 
-配置全部走编译期路径，`child<数字下标>` 那种写法已经不需要：
+在屏幕中声明 `Lesson13UI::View window`，用 `window(win.mountLayout(Lesson13UI::layout()))` 初始化。构造函数体中可以按路径设置属性。
 
 ```cpp
-Root root;
-root.at<Id("toolbar"), Id("add")>().label = "添加";
-root.at<Id("settings"), Id("volume")>().value = &volume;
+using namespace Mk::ui;
+window["toolbar"_id]["add"_id].label = "添加";
+window["settings"_id]["volume"_id].value = &volume;
 ```
 
 ## 动态列表 opt-in
@@ -48,25 +38,24 @@ root.at<Id("settings"), Id("volume")>().value = &volume;
 保留渲染期安全增删（pending + 墓碑），普通控件不携带这些能力。
 
 ```cpp
-root.at<Id("toolbar"), Id("add")>().onClick = [&] {
+window["toolbar"_id]["add"_id].onClick = [&] {
     ++added;
     auto label = std::make_unique<Label<Id("item")>>("列表项 #" + std::to_string(added));
     AnyWidget any = AnyWidget::own(std::move(label));
     any.idname = "item" + std::to_string(added);
-    root.at<Id("listwin"), Id("list")>().add(std::move(any));
+    window["listwin"_id]["list"_id].add(std::move(any));
 };
 
-root.at<Id("toolbar"), Id("del")>().onClick = [&] {
-    root.at<Id("listwin"), Id("list")>().removeLast();
+window["toolbar"_id]["del"_id].onClick = [&] {
+    window["listwin"_id]["list"_id].removeLast();
 };
 ```
 
 ## 布局入口
 
 ```cpp
-mainWindow.setCentralWidget(root);   // 窗口每帧自动 layout(root, contentRect)
-Mk::mkui<Mk::window>::run();         // 引擎循环
+auto& engine = Mk::engine();
+auto screen = engine.create<Lesson13>("教程13", 1280, 800);
+screen.show();
+return engine.run();
 ```
-
-需要手动布局时（测试/自绘宿主）直接 `layout(root, hostRect)`；
-静态树本身不依赖窗口，只依赖一个每帧给它的矩形。

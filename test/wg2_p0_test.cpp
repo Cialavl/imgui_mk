@@ -10,6 +10,26 @@ using namespace Mk::wg2;
 
 // —— 数据视图 ——
 
+TEST(Wg2P0, VirtualListVariableRowsOnlyVisitViewportAndTarget) {
+	RowHeights heights(100000, 20);
+	heights.set(1, 60);
+	EXPECT_EQ(heights.rowAt(19), 0);
+	EXPECT_EQ(heights.rowAt(79), 1);
+	EXPECT_EQ(heights.rowAt(80), 2);
+	EXPECT_FLOAT_EQ(heights.offset(99999), 2000020);
+	EXPECT_THROW(heights.set(2, 0), std::invalid_argument);
+	wg2test::Harness h;
+	VirtualList<"varying"> list;
+	list.rowCount = heights.count();
+	list.heights = &heights;
+	list.scrollTo = 99999;
+	std::vector<int> rows;
+	list.text = [&](int row) { rows.push_back(row); return std::to_string(row); };
+	h.layoutFrame(list, Rect{0, 0, 400, 200});
+	EXPECT_LT(rows.size(), 20u);
+	EXPECT_TRUE(std::ranges::contains(rows, 99999));
+}
+
 TEST(Wg2P0, NaturalCellCompare) {
 	EXPECT_TRUE(detail::cellLess("2", "10"));
 	EXPECT_TRUE(detail::cellLess("file2", "file10"));
@@ -192,5 +212,64 @@ TEST(Wg2P0, DataTableSortExtractsColumnKeysOnce) {
 	EXPECT_EQ(cellCalls, 64);   // 每行只抽一次 key（旧实现比较器里反复调 cell：2*n*log n 次）
 	for (int i = 0; i < t.rowCount; ++i) {
 		EXPECT_EQ((t.order[static_cast<std::size_t>(i)] * 37) % 64, i);   // 排序结果仍正确
+	}
+}
+
+TEST(Wg2P0, VirtualListHeightCorrectionPreservesFirstVisibleRow) {
+	wg2test::Harness h;
+	RowHeights heights(1000, 24);
+	VirtualList<"anchor"> list;
+	list.rowCount = heights.count();
+	list.heights = &heights;
+	std::vector<int> rows;
+	list.text = [&](int row) { rows.push_back(row); return std::to_string(row); };
+	auto draw = [&] {
+		rows.clear();
+		h.layoutFrame(list, {0, 0, 320, 180});
+		return rows.empty() ? -1 : rows.front();
+	};
+	list.scrollTo = 500;
+	draw();
+	draw();
+	const auto before = draw();
+	ASSERT_GT(before, 480);
+	heights.set(10, 240);
+	EXPECT_EQ(draw(), before);
+	EXPECT_EQ(draw(), before);
+}
+
+TEST(Wg2P0, VirtualListStableAnchorFollowsFilteredRows) {
+	wg2test::Harness h;
+	for (const bool variable : {false, true}) {
+		VirtualList<"reorder"> list;
+		std::vector<int> keys(1000);
+		std::iota(keys.begin(), keys.end(), 1500);
+		RowHeights heights(1000, 24);
+		list.rowKeys = keys;
+		list.rowCount = 1000;
+		list.rowHeight = 20;
+		if (variable) list.heights = &heights;
+		std::vector<int> drawn;
+		list.text = [&](int row) {
+			drawn.push_back(keys.at(row));
+			return std::to_string(keys.at(row));
+		};
+		auto draw = [&] {
+			drawn.clear();
+			h.layoutFrame(list, {0, 0, 320, 180});
+			return drawn.empty() ? -1 : drawn.front();
+		};
+		list.scrollTo = 500;
+		draw();
+		draw();
+		const int anchor = draw();
+		ASSERT_GT(anchor, 1950);
+		keys.erase(keys.begin(), keys.begin() + 170);
+		list.rowKeys = keys;
+		list.rowCount = int(keys.size());
+		heights = RowHeights(int(keys.size()), 24);
+		draw();
+		EXPECT_EQ(draw(), anchor);
+		EXPECT_EQ(draw(), anchor);
 	}
 }

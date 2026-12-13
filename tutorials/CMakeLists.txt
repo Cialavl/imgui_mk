@@ -9,14 +9,6 @@ project(mkui_tutorials LANGUAGES CXX)
 #   src/tutorialNN_<name>.cpp     普通启动 TU（import 模块并定义 main）
 # 这两者一一对应，用户要求「每个可执行目标只含自己的启动 TU 和模块」。
 #
-# 依赖默认就位（本机安装习惯，2026-12 起统一在 C:/Cpp_Libs/mt/lib/Release 下）：
-#   mkui  -> C:/Cpp_Libs/mt/lib/Release/mkui（cmake --install ... --prefix C:/Cpp_Libs/mt/lib/Release/mkui）
-#   glfw3 -> C:/Cpp_Libs/mt/lib/Release/glfw（3.5.1 静态 /MT）
-#   Assimp-> C:/Cpp_Libs/mt/lib/Release/assimp（6.0.6 静态 /MT）
-# 换机器或换目录时用 -DMKUI_ROOT=... / -DGLFW3_ROOT=... / -DASSIMP_ROOT=... 覆盖即可。
-#
-# 注意：mkui 包是单一配置（Release）安装的，这里默认也用 Release，避免 CRT 不匹配（/MD vs /MDd）。
-
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -35,14 +27,8 @@ if (MSVC)
     add_compile_options(/utf-8 /Zc:preprocessor /DNOMINMAX /EHsc /bigobj)
 endif ()
 
-# ---- 依赖定位：默认使用本机安装位置，可用 -Dxxx_ROOT=... 覆盖 ----
-set(MKUI_ROOT   "C:/Cpp_Libs/mt/lib/Release/mkui" CACHE PATH "mkui 安装前缀（含 lib/cmake/mkui）")
-set(GLFW3_ROOT  "C:/Cpp_Libs/mt/lib/Release/glfw"   CACHE PATH "glfw3 安装前缀（含 lib/cmake/glfw3）")
-set(ASSIMP_ROOT "C:/Cpp_Libs/mt/lib/Release/assimp" CACHE PATH "Assimp 安装前缀（含 lib/cmake/assimp-*）")
-list(APPEND CMAKE_PREFIX_PATH "${MKUI_ROOT}" "${GLFW3_ROOT}" "${ASSIMP_ROOT}")
-
-# mkui 包：mkuiConfig.cmake 内部已 find_dependency(glfw3 / Assimp)
-find_package(mkui REQUIRED)
+# 由调用者提供 mkui_DIR 或 CMAKE_PREFIX_PATH、SDL3_DIR 和 Vulkan_ROOT。
+find_package(mkui CONFIG REQUIRED)
 message(STATUS "mkui package: ${mkui_DIR}")
 
 # 每课一个可执行文件：tutorial00..13 / tutorial99。

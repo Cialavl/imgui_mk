@@ -1,14 +1,13 @@
 # 第 12 课：扩展你自己的 wg2 控件
 
 配套程序：`modules/lesson12.cppm` + `src/tutorial12_custom.cpp`，构建目标 `tutorial12`。
-wg2 自定义控件就是满足 `StaticWidget` concept 的普通 struct——不继承、不注册、不写工厂。
+wg2 自定义控件就是满足 `StaticWidget` concept 的普通 struct。布局中的 `component` 为每个位置提供独立工厂。
 
 ## 12.1 控件协议
 
 一个控件必须提供：
 
 ```cpp
-static constexpr auto id = Id;          // 编译期身份；Id 是外层模板参数 FixedString Id
 ChromeSlot chromeSlot{};                 // 状态槽：进树控件必须持有
 Size hint(const Size& avail) const;      // 期望尺寸（可读 avail）
 Policy policy() const;                   // 伸缩策略
@@ -21,14 +20,13 @@ void draw(const Rect& r);                // 在给定矩形里绘制/交互
 一个组合式自定义控件（内部还是框架控件）：
 
 ```cpp
-template<FixedString WId>
 struct BadgeRow {
-    static constexpr auto id = WId;      // 模板参数别叫 Id，避免遮蔽全局 Id("...")
-
     ChromeSlot chromeSlot{};
     Label<Id("badge")> badge;
     Label<Id("text")> text;
     float gap = 8.0f;
+
+    void visitChildren(auto visit) { visit(badge); visit(text); }
 
     Size hint(const Size&) const {
         const Size b = badge.hint(Size{0.0f, 0.0f});
@@ -60,71 +58,61 @@ void draw(const Rect& r) {
 
 ## 12.2 放入静态树
 
-自定义控件与内置控件没有区别，直接作为模板参数进树，用 `at<...>()` 配置：
+用 `component` 将位置 ID 和工厂交给布局。工厂在挂载时调用一次。组件可以有构造参数，也可以禁止复制和移动。
 
 ```cpp
-VBox<Id("root"), MyWidget<Id("my")>, Button<Id("ok")>> root;
-root.at<Id("my")>().value = &v;
+namespace BadgeUI {
+    auto layout() {
+        using namespace Mk::ui;
+        return column("root"_id).children(
+            component("badge"_id, [] { return BadgeRow{}; }),
+            button("ok"_id, "确定"));
+    }
+    using View = decltype(layout())::View;
+}
 ```
 
-组合式控件可以暴露子控件访问器（如 `badgeRef()/textRef()`），也可以像框架容器那样
-在类内实现 `at<...>()`。窗口挂载后每帧自动 `layout(root, contentRect)`。
+屏幕保存 `BadgeUI::View window`。挂载后可用 `window["badge"_id].text.text = "就绪"` 修改徽标文字。组件内部手工持有的子节点应通过 `visitChildren` 公开，见[配套模块](../modules/lesson12.cppm)。
 
 ## 12.3 动态包装
 
 需要运行时增删时，把自定义控件交给 `AnyWidget`：
 
 ```cpp
-auto p = std::make_unique<MyWidget<Id("my")>>();
-p->value = &v;
-RuntimeList<Id("list")> list;
-AnyWidget any = AnyWidget::own(std::move(p));
-any.idname = "my";
-list.add(std::move(any));
+// 在布局中声明 runtimeList("list"_id)。
+auto item = std::make_unique<BadgeRow>();
+item->text.text = "就绪";
+auto entry = AnyWidget::own(std::move(item));
+entry.idname = "status";
+window["list"_id].add(std::move(entry));
 ```
 
-## 12.4 自定义容器
+## 12.4 组合已有布局
 
-容器的本质是"持有 `std::tuple<Children...>` 并实现 hint/draw/at"。
-路径解析可直接复用框架导出的 `Mk::wg2::detail::childIndexById`：
+需要一个能继续用下标访问的组件时，可以将静态子树作为 `root` 成员，让组件把下标转交给它。框架会沿着 `root` 绑定和解绑。手工保存多个独立子控件时，使用前面的 `visitChildren` 约定。
 
 ```cpp
-template<FixedString Id_, class... Children>
-struct MyBox {
-    static constexpr auto id = Id_;
-    std::tuple<Children...> children;
-
-    Size hint(const Size& avail) const {
-        Size s{};
-        std::apply([&](const auto&... c) {
-            (s.h += Mk::wg2::hintOf(c, avail).h, ...);
-        }, children);
-        return s;
+namespace DetailsUI {
+    auto layout() {
+        using namespace Mk::ui;
+        return row("fields"_id).children(
+            label("name"_id, "状态"),
+            label("value"_id, "就绪"));
     }
-    Policy policy() const { return Policy{}; }
+}
 
-    void draw(const Rect& r) {
-        float y = r.y;
-        std::apply([&](auto&... c) {
-            (drawWidget(c, Rect{r.x, y, r.w, Mk::wg2::hintOf(c, Size{r.w, 0.0f}).h}),
-             y += Mk::wg2::hintOf(c, Size{r.w, 0.0f}).h, ...);
-        }, children);
-    }
+struct Details {
+    Mk::wg2::ChromeSlot chromeSlot{};
+    decltype(Mk::ui::part(DetailsUI::layout())) root{DetailsUI::layout()};
 
-    template<FixedString Key>
-    constexpr decltype(auto) at() & {
-        constexpr std::size_t i = Mk::wg2::detail::childIndexById<Key, Children...>();
-        return std::get<i>(children);
-    }
-    ChromeSlot chromeSlot{};
+    decltype(auto) operator[](auto key) & { return root[key]; }
 };
 ```
 
-真实容器还要处理边距、间距、交叉轴对齐与裁剪；先看 `layout.cppm` 里的
-`VBox/HBox` 实现，再决定自己实现哪一层。
+将 `component("details"_id, [] { return Details{}; })` 放进窗口布局后，可写 `window["details"_id]["value"_id].text = "完成";`。需要自行计算子控件矩形时，参考 [layout.cppm](../../imgui_mk/modules/layout.cppm) 中的行列布局实现。
 
 ## 练习
 
 实现一个 `StatusDot` 控件：根据 `float*` 显示红/黄/绿三种颜色；
 要求 `hint()` 固定一个圆点尺寸，`draw()` 用 `Canvas::window()` 画圆，
-并让它能放进 `HBox` 与 `Label` 并排。
+通过 `component` 把它放进 `row`，与 `label` 并排。

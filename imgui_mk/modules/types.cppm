@@ -7,6 +7,80 @@ import std;
 // 控件状态槽（Chrome）与几何缓存容器。所有与渲染后端相关的操作都在
 // 其它分区声明、由 src/ 下的实现单元完成调用。
 
+export namespace Mk {
+class window;
+class EngineCore;
+
+struct WindowId {
+	std::uint32_t slot{};
+	std::uint64_t generation{};
+	explicit operator bool() const { return generation != 0; }
+	bool operator==(const WindowId&) const = default;
+};
+
+struct MountHandle {
+	WindowId owner{};
+	std::uint32_t slot{};
+	std::uint64_t generation{};
+	explicit operator bool() const { return generation != 0; }
+	bool operator==(const MountHandle&) const = default;
+};
+
+struct Embedded {
+	enum class Edge { Top, Bottom, Left, Right, Fill };
+	Edge edge;
+	float extent{};
+	float minExtent = 1.f, maxExtent = std::numeric_limits<float>::max();
+	Embedded limits(float minimum, float maximum) const {
+		Embedded result{edge, extent, minimum, maximum};
+		if (!result.valid() || edge == Edge::Fill) throw std::invalid_argument("MKUI: invalid panel limits");
+		return result;
+	}
+	static Embedded top(float h) { return {Edge::Top, h}; }
+	static Embedded bottom(float h) { return {Edge::Bottom, h}; }
+	static Embedded left(float w) { return {Edge::Left, w}; }
+	static Embedded right(float w) { return {Edge::Right, w}; }
+	static Embedded fill() { return {Edge::Fill}; }
+	bool valid() const {
+		if (edge == Edge::Fill) return extent == 0 && minExtent == 1.f && maxExtent == std::numeric_limits<float>::max();
+		return edge >= Edge::Top && edge <= Edge::Right && std::isfinite(minExtent) && std::isfinite(maxExtent)
+			&& minExtent > 0 && minExtent <= extent && extent <= maxExtent;
+	}
+};
+
+struct Floating {
+	int width = 960, height = 640;
+	bool centered{}, modalWindow{};
+	Floating& size(int w, int h) { width = w; height = h; return *this; }
+	Floating& center() { centered = true; return *this; }
+	Floating& modal() { modalWindow = true; return *this; }
+	bool valid() const { return width > 0 && height > 0; }
+};
+
+enum class Dirty : std::uint8_t { None = 0, Measure = 1, Layout = 2, MeasureLayout = 3, Paint = 4, Structure = 8 };
+enum class NodeKind { Engine, Window, Layout, Widget };
+namespace wg2 { struct Chrome; }
+
+class NodeView {
+public:
+	NodeView() = default;
+	explicit NodeView(wg2::Chrome* node) : node_(node) {}
+	explicit NodeView(Mk::window* w) : window_(w) {}
+	explicit NodeView(EngineCore* e) : engine_(e) {}
+	explicit operator bool() const;
+	NodeKind kind() const;
+	NodeView parent() const;
+	Mk::window* window() const;
+	Mk::window* rootWindow() const;
+	void visitChildren(const std::function<void(NodeView)>& visitor) const;
+	const void* address() const;
+private:
+	wg2::Chrome* node_{};
+	Mk::window* window_{};
+	EngineCore* engine_{};
+};
+}
+
 export namespace Mk::wg2 {
 
 // ============ 基础布局类型 ============
@@ -36,6 +110,7 @@ using Color32 = std::uint32_t;   // 0xAABBGGRR（与图形 API 的打包顺序�
 using Glyph = std::uint16_t;     // 字符集范围表里的码点（BMP）
 
 struct Size {
+	constexpr bool operator==(const Size&) const = default;
 	float w = 0.0f, h = 0.0f;
 };
 
@@ -180,6 +255,7 @@ inline constexpr TableFlags Resizable = 1u << 4;
 inline constexpr TableFlags RowBg = 1u << 5;
 inline constexpr TableFlags ScrollY = 1u << 6;
 inline constexpr TableFlags Sortable = 1u << 7;
+inline constexpr TableFlags SortTristate = 1u << 8;
 } // namespace tableflags
 
 namespace tablecolflags {
@@ -291,6 +367,9 @@ FixedString(const char (&)[N]) -> FixedString<N>;
 template<std::size_t N>
 constexpr FixedString<N> Id(const char (&s)[N]) { return FixedString<N>{s}; }
 
+template<FixedString Key>
+struct IdTag {};
+
 inline constexpr FixedString<1> kNoId{""};
 
 template<FixedString A, FixedString B>
@@ -313,6 +392,7 @@ struct Policy {
 };
 
 struct SizeOverrides {
+	bool operator==(const SizeOverrides&) const = default;
 	float minW = -1.0f, minH = -1.0f;
 	float maxW = -1.0f, maxH = -1.0f;
 	float prefW = -1.0f, prefH = -1.0f;
@@ -327,6 +407,7 @@ struct SizeOverrides {
 // ============ 控件样式覆盖 ============
 
 struct WidgetStyle {
+	bool operator==(const WidgetStyle&) const = default;
 	std::optional<Vec4> text;
 	std::optional<Vec4> background;
 	std::optional<Vec4> hovered;
@@ -377,6 +458,7 @@ struct CachedGeometry {
 	bool usesFontAtlas = false;
 	std::uint64_t texStamp = 0;
 	Vec2 origin{};
+	Vec4 clip{};
 	Vec2 size{};
 	std::uint64_t sig = 0;
 	std::uint64_t gen = 0;
@@ -399,20 +481,68 @@ struct HintCache {
 	Size size{0.0f, 0.0f};
 	FontHandle font{};
 	float fontPx = -1.0f;
-	std::uint64_t epoch = 0;
-	bool valid = false;
+	std::uint64_t epoch = 0, fontVersion = 0, styleVersion = 0;
+	std::uint64_t version{};
+	Vec2 padding{}, innerSpacing{}, spacing{}, windowPadding{};
+	bool valid = false, persistent = false;
 };
 
-// 冷字段：绝大多数控件不用（样式覆盖/尺寸覆盖/谓词可见性/父节点/几何缓存）
+// 冷字段：绝大多数控件不用（样式覆盖/尺寸覆盖/谓词可见性/几何缓存）
+// 只在首次取得弱引用时分配。复制控件的样式不会复制节点身份。
+struct NodeLifetime {
+	std::shared_ptr<char> token;
+	NodeLifetime() = default;
+	NodeLifetime(const NodeLifetime&) {}
+	NodeLifetime& operator=(const NodeLifetime&) { token.reset(); return *this; }
+};
+template<class T>
+class WeakNode {
+	friend struct Chrome;
+	std::weak_ptr<char> token_;
+	T* node_{};
+	WeakNode(const std::shared_ptr<char>& token, T* node) noexcept : token_(token), node_(node) {}
+public:
+	WeakNode() = default;
+	[[nodiscard]] T* get() const noexcept { return token_.expired() ? nullptr : node_; }
+};
+
 struct ChromeCold {
+	NodeLifetime lifetime;
+	mutable std::uint64_t visibilityEpoch{};
+	mutable bool visibility{};
 	std::function<bool()> visibleFn;
 	SizeOverrides size;
 	WidgetStyle style;
-	const void* parent = nullptr;
 	CachedGeometry cache;
 };
 
 struct Chrome {
+	// 仅借用已挂载对象。静态节点无需单独分配拓扑或样式数据。
+	Mk::window* owner{};
+	Chrome* parent{};
+	Chrome* first{};
+	Chrome* next{};
+	const void* object{};
+	Dirty dirty{};
+	std::uint64_t version{};
+	void invalidate(Dirty reason);
+	// 同一批变更每个节点只登记一次，解绑时可直接从所属窗口摘除。
+	Chrome* pendingNext{};
+	Chrome** pendingLink{};
+	void consumeChange() noexcept {
+		if (pendingLink) {
+			*pendingLink = pendingNext;
+			if (pendingNext) pendingNext->pendingLink = pendingLink;
+			pendingNext = nullptr;
+			pendingLink = nullptr;
+		}
+		dirty = Dirty::None;
+	}
+	void releaseInput() noexcept;
+	void releaseSubtree() noexcept {
+		releaseInput();
+		for (auto* p = first; p; p = p->next) p->releaseSubtree();
+	}
 	bool visible = true;
 	bool enabled = true;
 	bool focusRequest = false;
@@ -444,8 +574,16 @@ struct Chrome {
 	Chrome(Chrome&&) noexcept = default;
 	Chrome& operator=(Chrome&&) noexcept = default;
 
-	bool shown() const { return cold && cold->visibleFn ? cold->visibleFn() : visible; }
+	bool shown() const;
 	bool hasCold() const { return cold != nullptr; }
+	void invalidateWeak() noexcept {
+		if (cold) cold->lifetime.token.reset();
+	}
+	template<class T> WeakNode<T> weak(T& node) {
+		auto& token = ensureCold().lifetime.token;
+		if (!token) token = std::make_shared<char>();
+		return {token, &node};
+	}
 	ChromeCold& ensureCold() {
 		if (!cold) cold = std::make_unique<ChromeCold>();
 		return *cold;
@@ -460,11 +598,221 @@ struct Chrome {
 	}
 };
 
+namespace detail {
+struct TreeBinding;
+class DynamicIndex;
+
+// 只有挂载事务能建立/解除属性与节点之间的链接。
+class PropertyLink {
+	friend struct TreeBinding;
+	friend class DynamicIndex;
+class DynamicIndex;
+	Chrome* node_;
+	explicit PropertyLink(Chrome* node) : node_(node) {}
+public:
+	template<class... P>
+	void operator()(P&... properties) const noexcept {
+		((properties.node_ = node_), ...);
+	}
+};
+
+// 固定长度输入框只比较可见的 C 字符串，忽略编辑后残留的尾字节。
+template<std::size_t N>
+bool sameValue(const std::array<char, N>& a, const std::array<char, N>& b) {
+	return std::strncmp(a.data(), b.data(), N) == 0;
+}
+
+template<class T>
+bool sameValue(const T& a, const T& b) {
+	if constexpr (requires { a == b; }) return a == b;
+	else return false; // 不可比较的自定义绘制器
+}
+
+// 捕获闭包没有通用相等关系。空函数和同一普通函数指针可以识别。
+template<class Result, class... Args>
+bool sameValue(const std::function<Result(Args...)>& a, const std::function<Result(Args...)>& b) {
+	if (!a || !b) return !a && !b;
+	using Fn = Result(*)(Args...);
+	const auto* left = a.template target<Fn>();
+	const auto* right = b.template target<Fn>();
+	return left && right && *left == *right;
+}
+
+template<class T>
+bool sameValue(const std::vector<std::function<T>>& a, const std::vector<std::function<T>>& b) {
+	return std::ranges::equal(a, b, [](const auto& l, const auto& r) { return sameValue(l, r); });
+}
+// 仅结构属性需要额外记录集合的修改代次，供派生索引在未挂载时也能正确更新。
+template<Dirty D>
+struct StructureRevision { void advance() {} };
+template<>
+struct StructureRevision<Dirty::Structure> {
+	std::uint64_t number{};
+	void advance() { ++number; }
+};
+} // namespace detail
+
+// 赋值只更新目标控件，不复制节点链接。原生编辑操作仅向指定的控件实现开放。
+template<class T, Dirty Impact, class Editor = void>
+class Property : private detail::StructureRevision<Impact> {
+	friend class detail::PropertyLink;
+	friend Editor;
+	T value_{};
+	Chrome* node_{};
+	template<class U>
+	static void normalize(U&) {}
+	template<std::size_t N>
+	static void normalize(std::array<char, N>& value) {
+		static_assert(N > 0);
+		value.back() = '\0';
+	}
+	T& edit() noexcept { return value_; }
+	void changed() { this->advance(); if (node_) node_->invalidate(Impact); }
+public:
+	Property() = default;
+	explicit(!std::is_arithmetic_v<T>) Property(T initial) : value_(std::move(initial)) { normalize(value_); }
+	Property(const char* initial) requires std::same_as<T, std::string> : value_(initial) {}
+	Property(const Property& other) requires std::copy_constructible<T> : value_(other.value_) {}
+	Property(Property&& other) requires std::copy_constructible<T>
+		: value_(other.node_ ? other.value_ : std::move(other.value_)) {}
+	Property(Property&& other) requires (!std::copy_constructible<T>)
+		: value_(std::move(other.value_)) { other.changed(); }
+	Property& operator=(const Property& other) requires std::copy_constructible<T> {
+		if (this != &other) *this = other.value_;
+		return *this;
+	}
+	Property& operator=(Property&& other) requires (!std::copy_constructible<T>) {
+		if (this != &other) {
+			*this = std::move(other.value_);
+			other.changed();
+		}
+		return *this;
+	}
+	Property& operator=(T next) {
+		normalize(next);
+		if (!detail::sameValue(value_, next)) {
+			value_ = std::move(next);
+			changed();
+		}
+		return *this;
+	}
+	Property& operator=(const char* text) requires std::same_as<T, std::string> {
+		if (value_ != text) { value_ = text; changed(); }
+		return *this;
+	}
+	std::uint64_t revision() const requires (Impact == Dirty::Structure) { return this->number; }
+	const T& get() const noexcept { return value_; }
+	operator const T&() const noexcept { return value_; }
+	operator std::string_view() const requires std::same_as<T, std::string> { return value_; }
+	T operator->() const requires std::is_pointer_v<T> { return value_; }
+	explicit operator bool() const requires (!std::is_arithmetic_v<T> && !std::is_pointer_v<T>
+			&& requires(const T& v) { static_cast<bool>(v); }) {
+		return static_cast<bool>(value_);
+	}
+	template<class... Args> requires std::invocable<const T&, Args...>
+	decltype(auto) operator()(Args&&... args) const {
+		return std::invoke(value_, std::forward<Args>(args)...);
+	}
+	template<class U> requires (std::is_arithmetic_v<T> && std::is_arithmetic_v<U>)
+	bool operator==(U rhs) const { return value_ == rhs; }
+	bool operator==(const char* rhs) const requires std::same_as<T, std::string> { return value_ == rhs; }
+	bool operator==(const T& rhs) const { return detail::sameValue(value_, rhs); }
+	template<Dirty Other, class E>
+	bool operator==(const Property<T, Other, E>& rhs) const { return detail::sameValue(value_, rhs.get()); }
+
+	// 字符串与集合只提供只读视图。批量修改先复制 get()，再一次性赋回。
+	auto c_str() const requires std::same_as<T, std::string> { return value_.c_str(); }
+	bool empty() const requires requires(const T& v) { v.empty(); } { return value_.empty(); }
+	auto size() const requires requires(const T& v) { v.size(); } { return value_.size(); }
+	auto data() const requires requires(const T& v) { v.data(); } { return value_.data(); }
+	auto begin() const requires requires(const T& v) { v.begin(); } { return value_.begin(); }
+	auto end() const requires requires(const T& v) { v.end(); } { return value_.end(); }
+	decltype(auto) operator[](std::size_t i) const requires requires(const T& v) { v[i]; } {
+		return value_[i];
+	}
+	void clear() requires requires(T& v) { v.clear(); } {
+		if (!value_.empty()) { value_.clear(); changed(); }
+	}
+	template<class U = T> requires requires(T& v, typename U::value_type e) { v.push_back(std::move(e)); }
+	void push_back(typename U::value_type element) {
+		value_.push_back(std::move(element));
+		changed();
+	}
+};
+
+// 构造期保存显式初值；挂载后直接访问 Chrome，与 setEnabled/setVisible 共用状态。
+template<bool Chrome::*Field, Dirty Impact>
+class ChromeFlag {
+	Chrome* chrome_{};
+	std::optional<bool> initial_;
+public:
+	ChromeFlag() = default;
+	ChromeFlag(const ChromeFlag& other) : initial_(bool(other)) {}
+	ChromeFlag& operator=(const ChromeFlag& other) { return *this = bool(other); }
+	void bind(Chrome* chrome) noexcept {
+		if (!chrome && chrome_) initial_ = chrome_->*Field;
+		chrome_ = chrome;
+		if (chrome && initial_) chrome->*Field = *initial_;
+	}
+	operator bool() const { return chrome_ ? chrome_->*Field : initial_.value_or(true); }
+	ChromeFlag& operator=(bool value) {
+		if (!chrome_) initial_ = value;
+		else if (chrome_->*Field != value) {
+			chrome_->*Field = value;
+			if (!value) chrome_->releaseSubtree();
+			chrome_->invalidate(Impact);
+		}
+		return *this;
+	}
+};
+using EnabledFlag = ChromeFlag<&Chrome::enabled, Dirty::Paint>;
+using VisibleFlag = ChromeFlag<&Chrome::visible, Dirty::MeasureLayout>;
+
+// 控件只借用应用对象。
+template<class R>
+struct WidgetResource {
+	using ResourceType = R;
+	static_assert(std::is_object_v<R> && !std::is_pointer_v<R>,
+		"MKUI resource must be an object type, not a pointer or reference");
+	R* resource() const noexcept { return borrowed_; }
+	template<class T> requires std::convertible_to<T*, R*>
+	void rebind(this auto& self, T& value) {
+		self.borrowed_ = &value;
+		self.chromeSlot.chrome.invalidate(Dirty::MeasureLayout);
+	}
+	void detachResource() noexcept { borrowed_ = nullptr; }
+private:
+	R* borrowed_ = nullptr;
+};
+
+template<>
+struct WidgetResource<void> {};
+
+namespace detail {
+// 聚合类型必须展开为空基类列表。即使是空基类也会占用旧式 {name, ...} 的首个初值。
+template<class R>
+using ResourceBases = std::conditional_t<std::same_as<R, void>, std::tuple<>, std::tuple<WidgetResource<R>>>;
+} // namespace detail
+
 struct ChromeSlot {
 	Chrome chrome;
 };
 
 namespace detail {
+// 工厂组件占用父布局中的固定位置。构造前槽为空，完成装配后访问的始终是组件本身。
+template<FixedString Key, class W>
+struct ComponentStorage {
+	static constexpr auto id = Key;
+	std::optional<W> value;
+};
+
+template<class W>
+constexpr W& widgetRef(W& widget) { return widget; }
+template<FixedString Key, class W>
+constexpr W& widgetRef(ComponentStorage<Key, W>& slot) { return *slot.value; }
+template<FixedString Key, class W>
+constexpr const W& widgetRef(const ComponentStorage<Key, W>& slot) { return *slot.value; }
+
 template<class W>
 concept HasChromeSlot = requires(W& w) {
 	{ w.chromeSlot } -> std::convertible_to<ChromeSlot&>;
@@ -474,20 +822,18 @@ concept HasChromeSlot = requires(W& w) {
 template<class W>
 inline Chrome& widgetChrome(W&& w) {
 	using T = std::remove_cvref_t<W>;
-	return const_cast<T&>(w).chromeSlot.chrome;
+	return detail::widgetRef(const_cast<T&>(w)).chromeSlot.chrome;
 }
 
 template<class W>
-inline void setParent(W& w, const void* parent) { widgetChrome(w).ensureCold().parent = parent; }
+inline NodeView nodeOf(W& w) { return NodeView(&widgetChrome(w)); }
 
 template<class W>
-inline const void* parentOf(W& w) {
-	const Chrome& st = widgetChrome(w);
-	return st.hasCold() ? st.cold->parent : nullptr;
-}
+inline const void* parentOf(W& w) { return nodeOf(w).parent().address(); }
 
 // 布局条目（静态求解器内部使用）
 struct LayoutItem {
+	bool operator==(const LayoutItem&) const = default;
 	float hint = 0.0f;
 	float mn = 0.0f;
 	float mx = 1.0e9f;
@@ -519,19 +865,47 @@ inline int consumeFrameRequests() {
 // ============ 字体/缓存代数 ============
 
 namespace detail {
-inline std::uint64_t& fontGeneration() { static std::uint64_t gen = 1; return gen; }
-inline void bumpFontGeneration() { ++fontGeneration(); }
+std::uint64_t fontGeneration();
+void bumpFontGeneration();
+std::uint64_t cacheGeneration();
+void bumpCacheGeneration();
+void forgetGenerations();
 
-inline std::uint64_t& cacheGeneration() { static std::uint64_t gen = 1; return gen; }
-inline void bumpCacheGeneration() { ++cacheGeneration(); }
-
+inline thread_local std::uint64_t dynamicReads{};
 inline thread_local int g_LayoutDepth = 0;
 inline std::uint64_t& layoutEpoch() { static std::uint64_t epoch = 1; return epoch; }
 
+// 测量、绘制和检查器遍历共享最外层读区。撤销链接立即生效，
+// 已在调用栈上的动态控件由读区持有，最后一个读者离开时释放。
+struct RenderScope {
+	using Retired = std::unique_ptr<void, void(*)(void*)>;
+	static inline thread_local std::uint64_t epoch{};
+	static auto& retired() {
+		static thread_local std::vector<Retired> items;
+		return items;
+	}
+	RenderScope() { if (g_RenderDepth++ == 0) ++epoch; }
+	~RenderScope() {
+		if (--g_RenderDepth == 0 && !retired().empty()) {
+			auto release = std::move(retired());
+		}
+	}
+	template<class T>
+	static void remove(std::unique_ptr<T>& slot) {
+		if (!g_RenderDepth) { slot.reset(); return; }
+		if (slot) {
+			retired().emplace_back(slot.get(), [](void* p) { delete static_cast<T*>(p); });
+			slot.release();
+		}
+	}
+	RenderScope(const RenderScope&) = delete;
+	RenderScope& operator=(const RenderScope&) = delete;
+};
+
 struct LayoutScope {
+	RenderScope read;
 	LayoutScope() {
-		++g_LayoutDepth;
-		++layoutEpoch();
+		if (g_LayoutDepth++ == 0) ++layoutEpoch();
 	}
 	~LayoutScope() { --g_LayoutDepth; }
 	LayoutScope(const LayoutScope&) = delete;
@@ -542,13 +916,18 @@ inline std::uint64_t& cacheHits() { static std::uint64_t n = 0; return n; }
 inline std::uint64_t& cacheMisses() { static std::uint64_t n = 0; return n; }
 inline std::uint64_t& textMeasureMisses() { static std::uint64_t n = 0; return n; }
 
-struct RenderScope {
-	RenderScope() { ++g_RenderDepth; }
-	~RenderScope() { --g_RenderDepth; }
-	RenderScope(const RenderScope&) = delete;
-	RenderScope& operator=(const RenderScope&) = delete;
-};
 } // namespace detail
+
+inline bool Chrome::shown() const {
+	if (!cold || !cold->visibleFn) return visible;
+	++detail::dynamicReads;
+	if (!detail::g_LayoutDepth) return cold->visibleFn();
+	if (cold->visibilityEpoch != detail::layoutEpoch()) {
+		cold->visibility = cold->visibleFn();
+		cold->visibilityEpoch = detail::layoutEpoch();
+	}
+	return cold->visibility;
+}
 
 // ============ 表格排序 / 多选 / 拖放 的公开值类型 ============
 
@@ -668,6 +1047,74 @@ struct SelectionModel {
 	}
 };
 
+namespace detail {
+// 显示行号只在当前视图有效，内容和选区用稳定键。只有重排或换键时重建索引。
+using RowKeys = Property<std::vector<int>, Dirty::Structure>;
+class RowProjection {
+	int count_ = -1;
+	std::uint64_t keysRevision_{}, orderRevision_{}, version_{};
+	std::vector<int> display_;
+	std::unordered_map<int, int> positions_;
+	bool ordered_{};
+	// 校验失败保留上一次有效投影，绘制入口可跳过当前帧，待计数和行键同步。
+	const char* update(int count, const RowKeys& keys, const RowKeys* order) {
+		const auto revision = order ? order->revision() : 0;
+		if (count >= 0 && count_ == count && keysRevision_ == keys.revision() &&
+			orderRevision_ == revision && ordered_ == bool(order)) return nullptr;
+		if (count < 0 || (!keys.empty() && keys.size() != std::size_t(count)) ||
+			(order && order->size() != std::size_t(count)))
+			return "MKUI: row key/order count mismatch";
+		std::vector<int> display;
+		std::unordered_map<int, int> positions;
+		if (order || !keys.empty()) {
+			display.reserve(count);
+			positions.reserve(count);
+			for (int i = 0; i < count; ++i) {
+				const int source = order ? (*order)[i] : i;
+				if (source < 0 || source >= count) return "MKUI: invalid row index";
+				const int key = keys.empty() ? source : keys[source];
+				if (key < 0 || !positions.emplace(key, i).second)
+					return "MKUI: row keys must be unique and non-negative";
+				display.push_back(key);
+			}
+		}
+		ordered_ = bool(order);
+		count_ = count;
+		keysRevision_ = keys.revision();
+		orderRevision_ = revision;
+		display_ = std::move(display);
+		positions_ = std::move(positions);
+		++version_;
+		return nullptr;
+	}
+public:
+	bool sync(int count, const RowKeys& keys, const RowKeys* order = nullptr) {
+		const auto before = version_;
+		if (auto* error = update(count, keys, order)) throw std::invalid_argument(error);
+		return before != version_;
+	}
+	bool ready(int count, const RowKeys& keys, const RowKeys* order = nullptr) {
+		return update(count, keys, order) == nullptr;
+	}
+	std::uint64_t version() const { return version_; }
+	int key(int row) const { return display_.empty() ? row : display_.at(row); }
+	int position(int key) const {
+		if (display_.empty()) return key >= 0 && key < count_ ? key : -1;
+		auto at = positions_.find(key);
+		return at == positions_.end() ? -1 : at->second;
+	}
+	void click(SelectionModel& model, int row, bool ctrl, bool shift) const {
+		const int from = position(model.anchor);
+		if (!shift || from < 0) return model.click(key(row), ctrl, false);
+		model.items.clear();
+		for (int i = std::min(row, from); i <= std::max(row, from); ++i)
+			model.items.push_back(key(i));
+		std::ranges::sort(model.items);
+		model.primary = key(row);
+	}
+};
+} // namespace detail
+
 // 原生多选模型：持久选择键 + Begin/End 两端应用选择请求（实现见 src/models.cpp）
 class MultiSelectModel {
 public:
@@ -677,7 +1124,7 @@ public:
 	MultiSelectModel& operator=(const MultiSelectModel&) = delete;
 
 	MultiSelectFlags flags = multiselectflags::ClearOnEscape | multiselectflags::ClearOnClickVoid;
-	// 排序视图可覆盖：显示行索引 → 持久选择键（默认恒等）
+	// 将业务行键映射到存储 ID，未指定 rowKeys 时传入源行号。
 	std::function<std::int64_t(int)> storageIdFor;
 	void* userData = nullptr;
 
@@ -687,9 +1134,9 @@ public:
 	bool contains(int index);
 	void setSelected(int index, bool selected);
 
-	MultiSelectIo begin(int itemsCount);
-	void item(int index) const;
-	void end();
+	MultiSelectIo begin(int itemsCount, const detail::RowProjection* rows = nullptr);
+	void item(int key) const;
+	void end(const detail::RowProjection* rows = nullptr);
 
 private:
 	struct Impl;

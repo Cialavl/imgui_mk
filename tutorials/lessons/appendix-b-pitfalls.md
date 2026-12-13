@@ -4,33 +4,13 @@
 读它等于少走我们走过的弯路。排查问题的第一站是先跑 `tutorial99`
 （模块 `mkui_tutorial.lesson99` 的诊断面板），再看本附录。
 
-## 1. 多窗口同时关闭崩溃（WndProc 钩子竞态）
+## 1. 多窗口输入串到另一个窗口
 
-**症状**：两个窗口同帧收到关闭 → `0xC0000005` 访问违例（事件日志
-异常码 `0xC000041d`，回调中崩溃）。
+SDL 按原生窗口路由输入，内嵌面板使用宿主上下文。检查当前焦点、模态子树和逻辑窗口的 `parentId()`。同一面板浮动后会得到新的原生句柄。跨帧定位请使用 `WindowId`。
 
-**根因**：ImGui 的 GLFW 后端在 Windows 上把 WndProc 钩子装到每个窗口
-上（`ImGui_ImplGlfw_WndProc`），钩子取**当前上下文**的后端数据且无空
-指针保护。窗口 A 销毁完渲染上下文后当前上下文变 NULL，窗口 B 的钩子
-仍装着——此时任何消息到达 B 就解引用空指针。
+## 2. 回调内关闭窗口
 
-**修复**（引擎层）：关闭窗口后立即把当前渲染上下文切到任一存活窗口；
-轮询前若当前上下文为空也补设（覆盖循环外手动 `close()` 的场景）。
-实现在 `imgui_mk/modules/window.cppm` 的 `mkui<WindowT>::run()`：
-用 `backend::HasCurrentContext()` 检测、通过窗口的 `activateContext()` 切换上下文，
-并用 `requires` 能力探测，不破坏最小 Impl 契约（测试里的假窗口单测仍在跑）。
-
-**教训**：跨窗口的系统级副作用，永远要在"上下文正确"的时机处理。
-
-## 2. UI 回调内直接 close() 崩溃
-
-**症状**：按钮回调里 `window.close()` → 崩溃。
-
-**根因**：`close()` 同步销毁渲染上下文，而本帧渲染尚未结束——
-后续渲染调用会操作已销毁的上下文。
-
-**修复**：回调里用 `window.requestClose()` 请求关闭，
-引擎在帧间安全时机真销毁（第 01 课 §1.5 口诀）。
+在回调中使用 `requestClose()`。拒绝关闭或仅隐藏由 `onCloseRequest` 决定。确认关闭后，旧句柄失效，借用资源会在控件解绑阶段清空。需要读取最终状态时在构造函数登记 `onClosing`。
 
 ## 3. 菜单栏与宿主内容重叠
 
@@ -83,7 +63,7 @@ CSS 同语义：min-width 优先于 max-width。
 
 ## 7. 渲染中立即毁纹理 → 本帧悬垂
 
-**症状**：UI 回调内调 `rescale()` → 本帧 RenderDrawData 引用已删除的 GL 纹理。
+在 UI 回调中更改字号或替换纹理时，当前帧可能仍在使用旧版本。Vulkan 渲染线程通过帧快照持有相应资源，直到提交完成。
 
 **修复**：`rescale` 改为**请求制**——`window::rescale()` 只置标志，
 渲染顶部（NewFrame 前）统一执行（`m_PendingRescale`）。公共 API 仍是
@@ -149,13 +129,8 @@ CSS 同语义：min-width 优先于 max-width。
 
 ## 通用排查流程
 
-1. 先跑 `unit_tests` 的对应测试层（`--gtest_filter=Wg2Layout.*` 等），
-   再跑 `ctest --test-dir out/build/x64-Release/test --output-on-failure`；
-2. GUI 视觉问题：对照 gallery 同功能页（它是全 API 的活样例），
-   或用 `tutorial99` 诊断面板看窗口/字号/DPI/帧数；
-3. 崩溃：优先怀疑"存活期契约"（指针/引用参数）；MSVC 下开 ASan 复现，
-   或看 `onClose` 之前是否还有帧在引用已销毁资源；
-4. 布局异常：检查 em/约束/字号比例三者的交互（第 07/08 课），
-   打印 `hintOf(...)` 与最终 `Rect` 对比期望；
-5. 迁移类问题：对照 `docs/module-migration-cookbook.md` 的类型/调用映射，
-   确认没有残留 `ImGui::` 或裸原生类型进入公开模块。
+1. 根据[用例索引](../../test/README.md#按改动选择用例)确定涉及的模块和可单独筛选的行为。
+2. 对照 [Gallery](../../apps/gallery/README.md) 的对应页面。可通过 `tutorial99` 查看窗口状态、字号、DPI 和帧数。
+3. 排查控件生命周期时，确认视图仍有效、借用的对象仍存活。跨窗口或跨线程使用消息发送端。
+4. 排查布局时，对照[布局规则](lesson-07-layout.md)逐层比较 `hintOf(...)`、尺寸约束与最终矩形。
+5. 排查接口问题时，核对[窗口与视图约定](../../docs/mkui-design.md#api)以及构建时选中的 SDK 目录。

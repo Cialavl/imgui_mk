@@ -17,20 +17,16 @@ if (MSVC)
 endif()
 
 include(CMakeFindDependencyMacro)
-find_dependency(glfw3 REQUIRED)
-# Assimp 是可选依赖（见 imgui/CMakeLists.txt）：只有产出方构建时找到 Assimp，
-# mkuiTargets.cmake 里才会引用 assimp::assimp；这里用 QUIET，找不到也不拦消费方。
-find_dependency(Assimp QUIET)
-if (NOT TARGET assimp::assimp)
-    add_library(assimp::assimp INTERFACE IMPORTED)
-endif()
-
-# 导出里以包名 glfw3 记录依赖；这里映射到实际 target（glfw3 包导出的是 glfw）
-if (TARGET glfw AND NOT TARGET glfw3)
-    add_library(glfw3 INTERFACE IMPORTED)
-    set_property(TARGET glfw3 PROPERTY INTERFACE_LINK_LIBRARIES glfw)
-endif()
+find_dependency(SDL3 3.4.22 CONFIG COMPONENTS SDL3-static)
+find_dependency(Vulkan)
 
 include("${CMAKE_CURRENT_LIST_DIR}/mkuiTargets.cmake")
+
+# MSVC 的 Debug 与 Release 静态运行库不能互换。
+if (MSVC)
+    set_target_properties(Mk::mkui Mk::imgui PROPERTIES
+        MAP_IMPORTED_CONFIG_DEBUG Debug
+        MAP_IMPORTED_CONFIG_RELEASE Release)
+endif()
 
 check_required_components(mkui)

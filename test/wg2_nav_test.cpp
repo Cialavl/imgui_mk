@@ -64,7 +64,7 @@ TEST(Wg2Nav, NavTreeCollapsedGroupHidesRowsButKeepsPageIndex) {
 	nav.addPage("b1");
 
 	EXPECT_EQ(nav.visibleRows(), 5);   // 2 个分组 + 3 页
-	nav.roots[0].expanded = false;
+	nav.setExpanded(0, false);
 	EXPECT_EQ(nav.visibleRows(), 3);   // 收起 A：A、B、b1
 	EXPECT_EQ(nav.pageCount(), 3);     // 页序号不变（收起只影响显示）
 	EXPECT_STREQ(nav.pageTitle(2), "b1");
@@ -132,7 +132,7 @@ TEST(Wg2Nav, DrawRendersWithoutCrashAndHeightMatchesVisibleRows) {
 	// 统一行高：1 个分组 + 2 页（组与页同高，WinUI NavigationView 风格）
 	EXPECT_FLOAT_EQ(nav.hint(Size{300.0f, 0.0f}).h, Mk::wg2::backend::GetFrameHeight() * 3.0f);
 
-	nav.roots[0].expanded = false;   // 收起后高度跟着可见行数走
+	nav.setExpanded(0, false);   // 收起后高度跟着可见行数走
 	EXPECT_FLOAT_EQ(nav.hint(Size{300.0f, 0.0f}).h, Mk::wg2::backend::GetFrameHeight());
 
 	h.inFrame([&] { Mk::wg2::layout(nav, Rect{0.0f, 0.0f, 300.0f, 200.0f}); });   // 收起状态绘制不发散
@@ -169,4 +169,231 @@ TEST(Wg2Nav, ChildRegionDrawsBody) {
 
 	h.inFrame([&] { Mk::wg2::layout(region, Rect{0.0f, 0.0f, 120.0f, 60.0f}); });
 	EXPECT_EQ(calls, 1);
+}
+TEST(Wg2Nav, IndexFollowsStructuralEditsAndCopiedTrees) {
+	NavTree<"many"> tree;
+	tree.addGroup("A");
+	for (int i = 0; i < 1000; ++i) tree.addPage(std::to_string(i));
+	tree.addGroup("B");
+	tree.addPage("later");
+	EXPECT_EQ(tree.visibleRows(), 1003);
+	auto copy = tree;
+	tree.setExpanded(0, false);
+	EXPECT_EQ(tree.visibleRows(), 3);
+	EXPECT_EQ(copy.visibleRows(), 1003);
+	EXPECT_STREQ(tree.pageTitle(1000), "later");
+	auto nodes = tree.roots.get();
+	nodes[1].children[0].label = "renamed";
+	tree.roots = std::move(nodes);
+	EXPECT_STREQ(tree.pageTitle(1000), "renamed");
+	EXPECT_STREQ(copy.pageTitle(1000), "later");
+	tree.clear();
+	EXPECT_EQ(tree.visibleRows(), 0);
+}
+
+TEST(Wg2Nav, PageBookRemovalKeepsNestedGroupAndActivePageIdentity) {
+	wg2test::Harness h;
+	PageBook<"edit"> book;
+	std::vector<std::uint64_t> ids;
+	auto frame = [&] { h.layoutFrame(book, {0, 0, 640, 320}); };
+	book.addPage("root", [](const Rect&) {});
+	book.beginGroup("group");
+	book.addPage("A", [](const Rect&) {});
+	book.beginGroup("nested");
+	book.addPage("B", [&](const Rect&) { ids.push_back(backend::GetID("input")); });
+	book.select(2);
+	frame();
+	EXPECT_FALSE(book.removePage(-1));
+	EXPECT_FALSE(book.removePage(3));
+	EXPECT_TRUE(book.removePage(0));
+	EXPECT_STREQ(book.currentTitle(), "B");
+	book.addPage("C", [](const Rect&) {});
+	ASSERT_EQ(book.nav().roots.size(), 1u);
+	ASSERT_EQ(book.nav().roots[0].children.size(), 2u);
+	EXPECT_EQ(book.nav().roots[0].children[1].children.size(), 2u);
+	frame();
+	ASSERT_EQ(ids.size(), 2u);
+	EXPECT_EQ(ids[0], ids[1]);
+	EXPECT_TRUE(book.removePage(1));
+	EXPECT_STREQ(book.currentTitle(), "C");
+	EXPECT_EQ(book.host().page, 1);
+	EXPECT_EQ(book.nav().selected, 1);
+	EXPECT_TRUE(book.removePage(1));
+	EXPECT_STREQ(book.currentTitle(), "A");
+	book.clearPages();
+	EXPECT_EQ(book.pageCount(), 0);
+	EXPECT_EQ(book.nav().visibleRows(), 0);
+	EXPECT_EQ(book.current, 0);
+	frame();
+}
+
+TEST(Wg2Nav, PageBookDefersDestructionUntilSelfRemovalReturns) {
+	wg2test::Harness h;
+	PageBook<"self"> book;
+	auto owner = std::make_shared<int>(5);
+	std::weak_ptr<int> weak = owner;
+	std::string calls;
+	book.addPage("old", [&, held = std::move(owner)](const Rect&) {
+		calls += 'A';
+		EXPECT_TRUE(book.removePage(0));
+		EXPECT_FALSE(weak.expired());
+		book.addPage("replacement", [&](const Rect&) { calls += 'C'; });
+		book.select(1);
+		EXPECT_EQ(*held, 5);
+	});
+	book.addPage("other", [&](const Rect&) { calls += 'B'; });
+	auto frame = [&] { h.layoutFrame(book, {0, 0, 640, 320}); };
+	frame();
+	EXPECT_EQ(calls, "A");
+	EXPECT_TRUE(weak.expired());
+	EXPECT_STREQ(book.currentTitle(), "replacement");
+	frame();
+	EXPECT_EQ(calls, "AC");
+}
+
+TEST(Wg2Nav, PageBookSelectionFromCallbackAndMutablePageSurviveFrames) {
+	wg2test::Harness h;
+	PageBook<"select"> book;
+	std::string calls;
+	book.addPage("first", [&](const Rect&) { calls += 'A'; book.current = 1; });
+	book.addPage("second", [&, n = 0](const Rect&) mutable {
+		calls += std::to_string(++n);
+		if (n == 2) book.clearPages();
+	});
+	for (int i = 0; i < 4; ++i) h.layoutFrame(book, {0, 0, 640, 320});
+	EXPECT_EQ(calls, "A12");
+	EXPECT_EQ(book.nav().pageCount(), 0);
+	EXPECT_EQ(book.pageCount(), 0);
+}
+
+TEST(Wg2Nav, FailedPageRegistrationDoesNotLeaveOrphanTitle) {
+	struct ThrowOnCopy {
+		ThrowOnCopy() = default;
+		ThrowOnCopy(const ThrowOnCopy&) { throw std::runtime_error("copy"); }
+		void operator()(const Rect&) const {}
+	} render;
+	PageBook<"rollback"> book;
+	book.addPage("kept", [](const Rect&) {});
+	EXPECT_THROW(book.addPage("failed", render), std::runtime_error);
+	EXPECT_EQ(book.pageCount(), 1);
+	EXPECT_EQ(book.nav().pageCount(), 1);
+	EXPECT_STREQ(book.currentTitle(), "kept");
+}
+
+namespace {
+struct StagePage {
+	using FrameworkPage = void;
+	std::string* trace{};
+	char tag{};
+	bool fail{};
+	Label<"leaf"> root;
+	void assemblePage() {
+		*trace += tag;
+		if (fail) throw std::runtime_error("assembly");
+	}
+	void releasePage() noexcept { *trace += char(tag - 'A' + 'a'); }
+};
+struct StageRoot {
+	StagePage first, second;
+	ChromeSlot chromeSlot{};
+	template<class F> void visitChildren(F fn) { fn(first); fn(second); }
+	Size hint(const Size&) const { return {}; }
+	Policy policy() const { return {}; }
+	void draw(const Rect&) {}
+};
+}
+
+TEST(Wg2Nav, FailedPageAssemblyReleasesOnlyCompletedPages) {
+	std::string trace;
+	StageRoot root{{&trace, 'A'}, {&trace, 'B', true}};
+	detail::WindowLayoutEngine engine;
+	engine.mount(BorrowedWidget::of(root));
+	EXPECT_THROW(engine.commit(), std::runtime_error);
+	EXPECT_EQ(trace, "ABa");
+	EXPECT_FALSE(nodeOf(root.first.root));
+	EXPECT_FALSE(nodeOf(root.second.root));
+	root.second.fail = false;
+	engine.mount(BorrowedWidget::of(root));
+	engine.commit();
+	engine.clear();
+	EXPECT_EQ(trace, "ABaABba");
+}
+
+TEST(Wg2Nav, PageHostBulkAssignmentKeepsCallbackStateAndAllowsClear) {
+	wg2test::Harness h;
+	Host host;
+	std::string calls;
+	host.pages = {[&, count = 0](const Rect&) mutable {
+		calls += std::to_string(++count);
+		if (count == 2) host.clearPages();
+	}};
+	for (int i = 0; i < 3; ++i) h.layoutFrame(host, {0, 0, 480, 240});
+	EXPECT_EQ(calls, "12");
+	EXPECT_EQ(host.pageCount(), 0);
+}
+
+namespace {
+struct FramedContent {
+	static constexpr auto title = "content";
+	Label<"content"> root;
+};
+struct TestFrame {
+	Label<"frame"> root;
+	FramedContent* bound{};
+	bool releasedWhileMounted{};
+	void bind(FramedContent& content) {
+		EXPECT_TRUE(nodeOf(content.root));
+		EXPECT_TRUE(nodeOf(root));
+		bound = &content;
+	}
+	void unbind() noexcept {
+		releasedWhileMounted = bound && nodeOf(bound->root) && nodeOf(root);
+		bound = nullptr;
+	}
+	void draw(const Rect&) {}
+};
+}
+
+TEST(Wg2Nav, FramedPageUnbindsBeforeReleasingContentAndReassemblesOnce) {
+	using Pages = std::tuple<FramedPage<FramedContent, TestFrame>>;
+	PageBook<"framed", EmptyFooter, void, Pages> book;
+	auto& page = std::get<0>(book.pages);
+	detail::WindowLayoutEngine engine;
+	engine.commit();
+	for (int i = 0; i < 2; ++i) {
+		auto handle = engine.mount(BorrowedWidget::of(book));
+		EXPECT_EQ(page.frame.bound, &page.content);
+		EXPECT_EQ(book.pageCount(), 1);
+		EXPECT_TRUE(engine.remove(handle));
+		EXPECT_TRUE(page.frame.releasedWhileMounted);
+		EXPECT_EQ(page.frame.bound, nullptr);
+		EXPECT_FALSE(nodeOf(page.content.root));
+		EXPECT_EQ(book.pageCount(), 0);
+	}
+}
+
+TEST(Wg2Nav, NestedBranchesKeepPageNumbersAcrossReallocationAndExpansion) {
+	NavTree<"many-groups"> tree;
+	tree.addGroup("A");
+	tree.beginGroup("B");
+	tree.addPage("first");
+	tree.endGroup();
+	tree.addPage("second");
+	tree.addGroup("C");
+	tree.addPage("third");
+	EXPECT_EQ(tree.visibleRows(), 6);
+	tree.setExpanded(0, false);
+	for (int i = 0; i < 50; ++i) tree.addPage(std::to_string(i));
+	EXPECT_EQ(tree.visibleRows(), 53);
+	EXPECT_EQ(tree.pageCount(), 53);
+	EXPECT_STREQ(tree.pageTitle(0), "first");
+	EXPECT_STREQ(tree.pageTitle(2), "third");
+	tree.setExpanded(0, true);
+	EXPECT_EQ(tree.visibleRows(), 56);
+	auto copy = tree;
+	tree.clear();
+	EXPECT_EQ(copy.visibleRows(), 56);
+	EXPECT_STREQ(copy.pageTitle(52), "49");
+	EXPECT_TRUE(copy.removePage(0));
+	EXPECT_STREQ(copy.pageTitle(0), "second");
 }

@@ -6,103 +6,59 @@ import std;
 import mkui;
 import mkui_test_support;
 
-// 第四层 · 引擎层：单例与类型隔离、run() 调度、共享状态注册表、跨窗口广播、主题工具
-
+// 调度、窗口事件隔离和主题。
 using namespace Mk::wg2;
-using wg2test::Harness;
-using wg2test::RectProbe;
-using wg2test::LoopWindow;
-using wg2test::BroadcastWindow;
 using wg2test::LoopImpl;
-using wg2test::SharedState;
-using wg2test::OtherState;
-using wg2test::BroadcastImpl;
-using wg2test::MinimalWindow;
 
-TEST(Wg2Comm, RegistrationWindowIsSingleton) {
-	EXPECT_EQ(&Mk::mkui<LoopWindow>::RegistrationWindow(),
-		&Mk::mkui<LoopWindow>::RegistrationWindow());
-}
-
-TEST(Wg2Comm, DifferentWindowTypesHaveSeparateEngines) {
-	EXPECT_NE(static_cast<const void*>(&Mk::mkui<LoopWindow>::RegistrationWindow()),
-		static_cast<const void*>(&Mk::mkui<BroadcastWindow>::RegistrationWindow()));
+TEST(Wg2Comm, SingleEngineOwnsAllScreens) {
+	EXPECT_EQ(&Mk::engine(), &Mk::engine());
+	static_assert(!std::is_copy_constructible_v<Mk::EngineCore>);
+	static_assert(!std::is_constructible_v<Mk::window, const char*, int, int>);
+	static_assert(!std::is_copy_constructible_v<Mk::window>);
 }
 
 TEST(Wg2Comm, RunExitsWhenAllWindowsClosed) {
-	// 不需要 GLFW 初始化：引擎事件轮询在无窗口环境下是安全空操作
-
-	auto impl = std::make_shared<LoopImpl>();   // maxRenders = 0 → 立刻要求关闭
-	Mk::mkui<LoopWindow>::RegistrationWindow().Registration(impl);
-	Mk::mkui<LoopWindow>::run();
+	detail::WindowLoop<LoopImpl> loop;
+	auto impl = std::make_shared<LoopImpl>();
+	loop.add(impl);
+	loop.run();
 	EXPECT_TRUE(impl->closed);
 	EXPECT_EQ(impl->renderCount, 0);
 }
 
 TEST(Wg2Comm, RunRendersUntilClosed) {
-	auto impl = std::make_shared<LoopImpl>();
-	impl->maxRenders = 3;
-	Mk::mkui<LoopWindow>::RegistrationWindow().Registration(impl);
-	Mk::mkui<LoopWindow>::run();
-	EXPECT_EQ(impl->renderCount, 3);
+	detail::WindowLoop<LoopImpl> loop;
+	auto main = std::make_shared<LoopImpl>();
+	auto peer = std::make_shared<LoopImpl>();
+	main->maxRenders = 3;
+	peer->maxRenders = 1;
+	loop.add(main);
+	loop.add(peer);
+	loop.run();
+	EXPECT_EQ(main->renderCount, 3);
+	EXPECT_EQ(peer->renderCount, 1);
+	EXPECT_TRUE(main->closed && peer->closed);
 }
 
-TEST(Wg2Comm, StateRegistrySharesTypedState) {
-	auto& engine = Mk::mkui<LoopWindow>::RegistrationWindow();
-
-	EXPECT_THROW(engine.state<SharedState>(), std::runtime_error);   // 未注册即取用 → fail-fast
-
-	auto shared = std::make_shared<SharedState>();
-	engine.registerState(shared);
-	engine.state<SharedState>().counter = 9;
-	EXPECT_EQ(shared->counter, 9);        // 引擎与调用方是同一实例
-}
-
-namespace {
-
-// 本文件私有的状态类型：保证「按类型隔离」用例不受其它用例注册过的类型影响
-struct IsolatedState {
-	int value = 0;
-};
-
-} // namespace
-
-TEST(Wg2Comm, StateIsolatedByType) {
-	auto& engine = Mk::mkui<LoopWindow>::RegistrationWindow();
-	engine.registerState(std::make_shared<OtherState>());
-	engine.state<OtherState>().value = 2.5;
-
-	engine.registerState(std::make_shared<IsolatedState>());
-	engine.state<IsolatedState>().value = 3;
-
-	EXPECT_DOUBLE_EQ(engine.state<OtherState>().value, 2.5);
-	EXPECT_EQ(engine.state<IsolatedState>().value, 3);   // 两种类型互不覆盖
-}
-
-TEST(Wg2Comm, BroadcastReachesEveryRegisteredWindow) {
-	auto& engine = Mk::mkui<BroadcastWindow>::RegistrationWindow();
-	auto w1 = std::make_shared<BroadcastImpl>();
-	auto w2 = std::make_shared<BroadcastImpl>();
-	engine.Registration(w1);
-	engine.Registration(w2);
-
-	engine.applyThemeAll(Theme::light());
-	EXPECT_EQ(w1->themes, 1);
-	EXPECT_EQ(w2->themes, 1);
-
-	engine.rescaleAll(27.0f);
-	EXPECT_FLOAT_EQ(w1->lastScale, 27.0f);
-	EXPECT_FLOAT_EQ(w2->lastScale, 27.0f);
-
-	// 假 Impl 没有 m_Handle/m_TargetFontSize → 编译期走 0 分支
-	EXPECT_FLOAT_EQ(engine.fontSize(), 0.0f);
-}
-
-TEST(Wg2Comm, BroadcastIsCompileTimeNoOpForMinimalImpl) {
-	auto& engine = Mk::mkui<MinimalWindow>::RegistrationWindow();
-	engine.applyThemeAll(Theme::dark());     // requires 不满足 → 编译期 no-op
-	engine.rescaleAll(18.0f);
-	EXPECT_FLOAT_EQ(engine.fontSize(), 0.0f);
+TEST(Wg2Comm, NewWindowJoinsOnNextTurn) {
+	struct Window : LoopImpl {
+		std::function<void()> draw;
+		void render() { LoopImpl::render(); draw(); }
+	};
+	detail::WindowLoop<Window> loop;
+	auto main = std::make_shared<Window>();
+	auto peer = std::make_shared<Window>();
+	std::string order;
+	main->maxRenders = 2;
+	peer->maxRenders = 1;
+	main->draw = [&] {
+		order += 'A';
+		if (main->renderCount == 1) loop.add(peer);
+	};
+	peer->draw = [&] { order += 'B'; };
+	loop.add(main);
+	loop.run();
+	EXPECT_EQ(order, "AAB");
 }
 
 TEST(Wg2Comm, ThemeDefaultsAndMonitorScaling) {
@@ -119,7 +75,7 @@ TEST(Wg2Comm, ThemeDefaultsAndMonitorScaling) {
 	setDefaultTheme(saved);   // 还原，避免影响其它用例
 }
 
-// ============ 引擎事件通道 ============
+// ============ 窗口事件通道 ============
 
 namespace {
 
@@ -131,28 +87,28 @@ struct UnusedEvent {};
 
 } // namespace
 
-TEST(Wg2Comm, EngineEventBusDispatchesTypedEvents) {
-	auto& engine = Mk::mkui<LoopWindow>::RegistrationWindow();
+TEST(Wg2Comm, EventBusDispatchesTypedEvents) {
+	Mk::EventBus bus;
 
 	int got = -1;
 	int calls = 0;
-	auto subMain = engine.on<PingEvent>([&](const PingEvent& e) {
+	auto subMain = bus.on<PingEvent>([&](const PingEvent& e) {
 		got = e.value;
 		++calls;
 	});
 
-	engine.emit(PingEvent{42});
+	bus.emit(PingEvent{42});
 	EXPECT_EQ(calls, 1);
 	EXPECT_EQ(got, 42);
 
 	// 无订阅者的类型：静默 no-op（不抛、不崩）
-	engine.emit(UnusedEvent{});
+	bus.emit(UnusedEvent{});
 
 	// 多个订阅者都会被调用；后注册的也生效
 	int a = 0, b = 0;
-	auto subA = engine.on<PingEvent>([&](const PingEvent&) { ++a; });
-	auto subB = engine.on<PingEvent>([&](const PingEvent&) { ++b; });
-	engine.emit(PingEvent{7});
+	auto subA = bus.on<PingEvent>([&](const PingEvent&) { ++a; });
+	auto subB = bus.on<PingEvent>([&](const PingEvent&) { ++b; });
+	bus.emit(PingEvent{7});
 	EXPECT_EQ(a, 1);
 	EXPECT_EQ(b, 1);
 	EXPECT_EQ(got, 7);
@@ -185,4 +141,43 @@ TEST(Wg2Comm, EventSubscriptionUnsubscribes) {
 	EXPECT_TRUE(subB.valid());
 	bus.emit(PingEvent{5});
 	EXPECT_EQ(calls, 12);
+}
+TEST(Wg2Comm, EventBusPreservesListenerStateAndCancelsPendingCalls) {
+	Mk::EventBus bus;
+	Mk::EventSubscription sibling, added;
+	std::string order;
+	auto first = bus.on<PingEvent>([&, count = 0](const PingEvent&) mutable {
+		order += std::to_string(++count);
+		if (count == 1) {
+			sibling.reset();
+			added = bus.on<PingEvent>([&](const auto&) { order += 'N'; });
+		}
+		if (count == 3) bus.clear();
+	});
+	sibling = bus.on<PingEvent>([&](const auto&) { order += 'S'; });
+	bus.emit(PingEvent{});
+	EXPECT_EQ(order, "1");
+	bus.emit(PingEvent{});
+	EXPECT_EQ(order, "12N");
+	bus.emit(PingEvent{});
+	EXPECT_EQ(order, "12N3");
+	EXPECT_FALSE(first.valid());
+	EXPECT_FALSE(added.valid());
+}
+
+TEST(Wg2Comm, EventBusNestedRemovalSkipsOuterAndInnerRemainders) {
+	Mk::EventBus bus;
+	Mk::EventSubscription a, b;
+	std::string order;
+	a = bus.on<PingEvent>([&](const PingEvent& e) {
+		order += 'A';
+		if (!e.value) bus.emit(PingEvent{1});
+		else { a.reset(); b.reset(); }
+	});
+	b = bus.on<PingEvent>([&](const auto&) { order += 'B'; });
+	auto c = bus.on<PingEvent>([&](const auto&) { order += 'C'; });
+	bus.emit(PingEvent{});
+	EXPECT_EQ(order, "AACC");
+	bus.emit(PingEvent{});
+	EXPECT_EQ(order, "AACCC");
 }

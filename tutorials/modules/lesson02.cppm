@@ -8,60 +8,72 @@ import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
 
-export int run() {
-	Mk::MainWindow<> mainWindow("教程02：立即模式", 1280, 800);
+namespace Lesson02UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		labelText("frames"_id),
+		separatorText("sep1"_id),
+		row("counter"_id).children(
+			button("click"_id, ""),
+			labelText("clicks"_id)),
+		separatorText("sep2"_id),
+		checkBox("toggle"_id),
+		label("cond"_id, ""),
+		separatorText("sep3"_id),
+		progressBar("bar"_id),
+		separatorText("sep4"_id),
+		inputText<128>("edit"_id),
+		labelText("echo"_id));
+}
+using View = decltype(layout())::View;
+}
 
-	// §2.2 状态外置：定义在回调之外、活过 run() —— 本课唯一的规矩
+struct Lesson02 {
+	// §2.2 状态外置：定义为屏幕成员 —— 本课唯一的规矩
 	int clicks = 0;
 	bool showText = true;
 	float anim = 0.0f;
+	Lesson02UI::View window;
 
-	VBox<Id("root"),
-		LabelText<Id("frames")>,
-		SeparatorText<Id("sep1")>,
-		HBox<Id("counter"), Button<Id("click")>, LabelText<Id("clicks")>>,
-		SeparatorText<Id("sep2")>,
-		CheckBox<Id("toggle")>,
-		Label<Id("cond")>,
-		SeparatorText<Id("sep3")>,
-		ProgressBar<Id("bar")>,
-		SeparatorText<Id("sep4")>,
-		InputText<Id("edit"), 128>,
-		LabelText<Id("echo")>>
-		root;
+	explicit Lesson02(Mk::window& win) : window(win.mountLayout(Lesson02UI::layout())) {
+		auto& mainWindow = win;
+		window["frames"_id].name = "帧";
+		window["frames"_id].valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
 
-	root.at<Id("frames")>().name = "帧";
-	root.at<Id("frames")>().valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
+		window["sep1"_id].name = "§2.5-1 计数器：只有点击的那一帧才回调";
+		window["counter"_id]["click"_id].label = "点我";
+		window["counter"_id]["click"_id].onClick = [&] { ++clicks; };
+		window["counter"_id]["clicks"_id].name = "点击次数";
+		window["counter"_id]["clicks"_id].valueFn = [&] { return std::to_string(clicks); };
 
-	root.at<Id("sep1")>().name = "§2.5-1 计数器：只有点击的那一帧才回调";
-	root.at<Id("counter"), Id("click")>().label = "点我";
-	root.at<Id("counter"), Id("click")>().onClick = [&] { ++clicks; };
-	root.at<Id("counter"), Id("clicks")>().name = "点击次数";
-	root.at<Id("counter"), Id("clicks")>().valueFn = [&] { return std::to_string(clicks); };
+		window["sep2"_id].name = "§2.5-2 条件渲染：setVisibleFn 决定这一帧控件是否存在";
+		window["toggle"_id].name = "显示下面这行文本";
+		window["toggle"_id].checked = &showText;
+		window["cond"_id].text = "我存在与否由每帧的 setVisibleFn 决定";
 
-	root.at<Id("sep2")>().name = "§2.5-2 条件渲染：setVisibleFn 决定这一帧控件是否存在";
-	root.at<Id("toggle")>().name = "显示下面这行文本";
-	root.at<Id("toggle")>().checked = &showText;
-	root.at<Id("cond")>().text = "我存在与否由每帧的 setVisibleFn 决定";
+		window["sep3"_id].name = "§2.5-3 正弦驱动：没人更新它，它自己会动";
+		window["bar"_id].fractionFn = [&] {
+			return 0.5f + 0.5f * std::sin(static_cast<float>(mainWindow.frameIndex()) * 0.05f);
+		};
+		window["bar"_id].overlay = "自动动画";
 
-	root.at<Id("sep3")>().name = "§2.5-3 正弦驱动：没人更新它，它自己会动";
-	root.at<Id("bar")>().fractionFn = [&] {
-		return 0.5f + 0.5f * std::sin(static_cast<float>(mainWindow.frameIndex()) * 0.05f);
-	};
-	root.at<Id("bar")>().overlay = "自动动画";
+		window["sep4"_id].name = "§2.5-4 输入缓冲：状态在你手里，跨帧保留";
+		window["edit"_id].name = "可编辑";
+		window["edit"_id].setName("初始内容（可编辑）");
+		window["echo"_id].name = "缓冲区内容";
+		window["echo"_id].valueFn = [&] { return std::string(window["edit"_id].c_str()); };
 
-	root.at<Id("sep4")>().name = "§2.5-4 输入缓冲：状态在你手里，跨帧保留";
-	root.at<Id("edit")>().name = "可编辑";
-	root.at<Id("edit")>().setName("初始内容（可编辑）");
-	root.at<Id("echo")>().name = "缓冲区内容";
-	root.at<Id("echo")>().valueFn = [&] { return std::string(root.at<Id("edit")>().c_str()); };
+		// 拉取式显隐：原 When::showFn 的等价写法
+		setVisibleFn(window["cond"_id], [&] { return showText; });
+	}
+};
 
-	// 拉取式显隐：原 When::showFn 的等价写法
-	setVisibleFn(root.at<Id("cond")>(), [&] { return showText; });
-
-	mainWindow.setCentralWidget(root);
-
-	Mk::mkui<Mk::window>::run();
-	return 0;
+export int run() {
+	auto& engine = Mk::engine();
+	auto screen = engine.create<Lesson02>("教程02：立即模式", 1280, 800);
+	screen.show();
+	return engine.run();
 }

@@ -15,6 +15,28 @@ export namespace Mk::wg2 {
 // ============ 后端辅助函数（实现：src/widget_support.cpp / src/canvas.cpp） ============
 
 namespace detail {
+// 仅基准调用者在 UI 线程的采样区间内绑定，正常帧不读取计时器。
+struct LayoutSample {
+	std::uint64_t checks{}, measures{}, hits{}, arranged{}, reused{}, dirty{};
+	double measureSeconds{}, arrangeSeconds{}, drawSeconds{};
+};
+inline thread_local LayoutSample* layoutSample{};
+
+// 同一布局周期内测量和绘制共享动态文本，不回写静态属性。
+class TextSnapshot {
+	mutable std::string text_;
+	mutable std::uint64_t epoch_{};
+public:
+	std::string_view read(const std::string& fallback, const std::function<std::string()>& provider) const {
+		if (!provider) return fallback;
+		if (!g_LayoutDepth || epoch_ != layoutEpoch()) {
+			text_ = provider();
+			epoch_ = layoutEpoch();
+		}
+		return text_;
+	}
+};
+
 Vec2 cachedTextSize(std::string_view text, bool hideHash = false, float wrap = -1.0f);
 Vec2 cachedTextSizeC(const char* text);
 std::uint64_t takeTextMeasureMisses();
@@ -92,6 +114,19 @@ template<class W>
 inline Size hintOf(const W& w, const Size& avail);
 
 namespace detail {
+class StyleScope {
+public:
+	explicit StyleScope(const WidgetStyle& style);
+	~StyleScope();
+	StyleScope(const StyleScope&) = delete;
+	StyleScope& operator=(const StyleScope&) = delete;
+
+private:
+	int colors_ = 0;
+	int vars_ = 0;
+	bool fontPushed_ = false;
+};
+
 template<class W>
 inline Size hintOfUncached(const W& w, const Size& avail) {
 	if constexpr (requires { w.hint(avail); }) {
@@ -109,41 +144,71 @@ inline Size hintOfUncached(const W& w, const Size& avail) {
 } // namespace detail
 
 template<class W>
-inline Size hintOf(const W& w, const Size& avail) {
+inline Size hintOf(const W& storage, const Size& avail) {
+	const auto& w = detail::widgetRef(storage);
+	auto& st = widgetChrome(w);
+	// 测量和绘制使用相同的局部字号、内边距与间距。
+	const auto& overrides = st.styleOrEmpty();
+	std::optional<detail::StyleScope> local;
+	if (overrides.font || overrides.padding || overrides.spacing) local.emplace(overrides);
 	if (detail::g_LayoutDepth <= 0) return detail::hintOfUncached(w, avail);
 
-	auto& st = widgetChrome(w);
 	auto& cache = st.hintCache;
 	const std::uint64_t epoch = detail::layoutEpoch();
 	const FontHandle font = backend::GetFont();
 	const float fontPx = backend::GetFontSize();
-	if (cache.valid && cache.epoch == epoch && cache.font == font && cache.fontPx == fontPx
+	bool stable = false;
+	if constexpr (requires { w.stableHint(); }) stable = st.owner && w.stableHint();
+	if (!stable) ++detail::dynamicReads;
+	const auto reads = detail::dynamicReads;
+	const auto style = backend::Style();
+	if (cache.valid && (cache.epoch == epoch || (stable && cache.persistent)) && cache.version == st.version &&
+		cache.fontVersion == detail::fontGeneration() && cache.styleVersion == detail::cacheGeneration() &&
+		cache.spacing == style.itemSpacing && cache.windowPadding == style.windowPadding &&
+		cache.padding.x == style.framePadding.x && cache.padding.y == style.framePadding.y &&
+		cache.innerSpacing.x == style.itemInnerSpacing.x && cache.innerSpacing.y == style.itemInnerSpacing.y &&
+		cache.font == font && cache.fontPx == fontPx
 		&& cache.avail.w == avail.w && cache.avail.h == avail.h) {
+		if (detail::layoutSample) ++detail::layoutSample->hits;
+		if (!cache.persistent) ++detail::dynamicReads;
 		return cache.size;
 	}
+	if (detail::layoutSample) ++detail::layoutSample->measures;
 	const Size s = detail::hintOfUncached(w, avail);
 	cache.avail = avail;
 	cache.size = s;
 	cache.font = font;
 	cache.fontPx = fontPx;
 	cache.epoch = epoch;
+	cache.fontVersion = detail::fontGeneration();
+	cache.styleVersion = detail::cacheGeneration();
+	cache.version = st.version;
+	cache.padding = style.framePadding;
+	cache.innerSpacing = style.itemInnerSpacing;
+	cache.spacing = style.itemSpacing;
+	cache.windowPadding = style.windowPadding;
+	cache.persistent = stable && reads == detail::dynamicReads;
 	cache.valid = true;
 	return s;
 }
 
 template<class W>
-inline Policy policyOf(const W& w) {
+inline Policy policyOf(const W& storage) {
+	const auto& w = detail::widgetRef(storage);
 	if constexpr (requires { w.policy(); }) return w.policy();
 	else if constexpr (requires { rootOf(w); }) return policyOf(rootOf(w));
 	else return Policy{};
 }
 
 template<class W>
-concept StaticWidget = requires(const W& w, const Size& avail) {
+concept WidgetObject = requires(const W& w, const Size& avail) {
 	{ hintOf(w, avail) } -> std::convertible_to<Size>;
 	{ policyOf(w) } -> std::convertible_to<Policy>;
 } && (requires(W& mw, const Rect& rr) { mw.draw(rr); } || requires(W& mw) { rootOf(mw); })
   && detail::HasChromeSlot<std::remove_cvref_t<W>>;
+
+template<class W>
+concept StaticWidget = WidgetObject<std::remove_cvref_t<decltype(detail::widgetRef(std::declval<W&>()))>>;
 
 // ============ 尺寸权威（显式固定/填充轴影响实际控件尺寸） ============
 // 布局分配给控件的矩形可能大于控件自然尺寸（容器交叉轴铺满、窗口 Fill 锚点等）。
@@ -165,8 +230,10 @@ inline SizeAuthority& drawSizeAuthority() {
 inline bool sizeOverrideExplicit(const Chrome& st, bool horizontal) {
 	const SizeOverrides& ov = st.sizeOrEmpty();
 	return horizontal
-		? (ov.fixedW >= 0.0f || ov.prefW >= 0.0f || ov.minW >= 0.0f || ov.maxW >= 0.0f)
-		: (ov.fixedH >= 0.0f || ov.prefH >= 0.0f || ov.minH >= 0.0f || ov.maxH >= 0.0f);
+		? (ov.fixedW >= 0.0f || ov.prefW >= 0.0f || ov.minW >= 0.0f || ov.maxW >= 0.0f
+			|| ov.fixedWEm >= 0 || ov.prefWEm >= 0 || ov.minWEm >= 0 || ov.maxWEm >= 0)
+		: (ov.fixedH >= 0.0f || ov.prefH >= 0.0f || ov.minH >= 0.0f || ov.maxH >= 0.0f
+			|| ov.fixedHEm >= 0 || ov.prefHEm >= 0 || ov.minHEm >= 0 || ov.maxHEm >= 0);
 }
 
 struct SizeAuthorityScope {
@@ -180,45 +247,42 @@ struct SizeAuthorityScope {
 };
 } // namespace detail
 
-// ============ 样式作用域 ============
-
 namespace detail {
-class StyleScope {
-public:
-	explicit StyleScope(const WidgetStyle& style);
-	~StyleScope();
-	StyleScope(const StyleScope&) = delete;
-	StyleScope& operator=(const StyleScope&) = delete;
-
-private:
-	int colors_ = 0;
-	int vars_ = 0;
-	bool fontPushed_ = false;
-};
-
 template<class W>
 inline std::uint64_t widgetCacheSignature(const W& w) {
 	if constexpr (requires { w.cacheSignature(); }) return w.cacheSignature();
 	else return 0;
 }
+
+// 用户回调可修改 enabled 或提前退出。仅按进入时压入的状态退栈。
+struct WidgetScope {
+	bool disabled;
+	template<class W>
+	WidgetScope(const W& widget, bool enabled) : disabled(!enabled) {
+		pushWidgetId(widget);
+		if (disabled) backend::BeginDisabled(true);
+	}
+	~WidgetScope() {
+		if (disabled) backend::EndDisabled();
+		backend::PopID();
+	}
+	WidgetScope(const WidgetScope&) = delete;
+	WidgetScope& operator=(const WidgetScope&) = delete;
+};
 } // namespace detail
 
 // ============ 统一渲染包装 ============
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline void drawWidget(W& widget, const Rect& r) {
+inline void drawWidget(W& storage, const Rect& r) {
+	auto& widget = detail::widgetRef(storage);
 	auto& st = widgetChrome(widget);
+	if (!st.owner) st.dirty = Dirty::None;
 	detail::resetItemState(st);
-	if (!st.shown()) return;
-
+	if (!detail::renderableWith(widget, st)) return;
 	backend::SetCursorPos(Vec2{r.x, r.y});
-	detail::pushWidgetId(widget);
-	if (!detail::renderableWith(widget, st)) {
-		backend::PopID();
-		return;
-	}
-	if (!st.enabled) backend::BeginDisabled(true);
+	detail::WidgetScope widgetScope(widget, st.enabled);
 	if (r.w > 0.0f) backend::SetNextItemWidth(r.w);
 
 	if (st.focusRequest) {
@@ -260,23 +324,22 @@ inline void drawWidget(W& widget, const Rect& r) {
 	(void)styleScope;
 
 	detail::settleCursorBounds();
-	if (!st.enabled) backend::EndDisabled();
-	backend::PopID();
 }
 
 // 流式包装：跟随光标排布（弹窗/菜单/主菜单栏等流式上下文专用）
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline void drawFlow(W& widget) {
+inline void drawFlow(W& storage) {
+	auto& widget = detail::widgetRef(storage);
 	auto& st = widgetChrome(widget);
+	if (!st.owner) st.dirty = Dirty::None;
 	detail::resetItemState(st);
-	if (!st.shown()) return;
-	detail::pushWidgetId(widget);
-	if (!renderable(widget)) {
-		backend::PopID();
-		return;
+	if (!detail::renderableWith(widget, st)) return;
+	detail::WidgetScope widgetScope(widget, st.enabled);
+	if (st.focusRequest) {
+		backend::SetKeyboardFocusHere();
+		st.focusRequest = false;
 	}
-	if (!st.enabled) backend::BeginDisabled(true);
 	detail::StyleScope styleScope(st.styleOrEmpty());
 	if constexpr (requires { widget.draw(Rect{}); }) {
 		widget.draw(Rect{0.0f, 0.0f, 0.0f, 0.0f});
@@ -286,8 +349,6 @@ inline void drawFlow(W& widget) {
 	}
 	detail::captureItemState(st);
 	detail::settleCursorBounds();
-	if (!st.enabled) backend::EndDisabled();
-	backend::PopID();
 }
 
 // 根节点入口：静态树只需 layout(root, hostRect)
@@ -302,90 +363,133 @@ inline void layout(W& w, const Rect& host) {
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline void setFixedSize(W&& w, float width, float height) {
+inline void setSizeOverrides(W&& w, const SizeOverrides& next) {
 	auto& st = widgetChrome(w);
-	++detail::layoutEpoch();
-	auto& size = st.ensureCold().size;
+	if (next == st.sizeOrEmpty()) return;
+	auto axis = [](float min, float max, float pref, float fixed) {
+		return std::isfinite(min) && std::isfinite(max) && std::isfinite(pref) && std::isfinite(fixed)
+			&& (min < 0 || max < 0 || min <= max);
+	};
+	if (!axis(next.minW, next.maxW, next.prefW, next.fixedW)
+		|| !axis(next.minH, next.maxH, next.prefH, next.fixedH)
+		|| !axis(next.minWEm, next.maxWEm, next.prefWEm, next.fixedWEm)
+		|| !axis(next.minHEm, next.maxHEm, next.prefHEm, next.fixedHEm))
+		throw std::invalid_argument("MKUI: invalid size range");
+	st.ensureCold().size = next;
+	st.invalidate(Dirty::MeasureLayout);
+}
+
+template<class W>
+requires StaticWidget<std::remove_cvref_t<W>>
+inline void setFixedSize(W&& w, float width, float height) {
+	auto size = widgetChrome(w).sizeOrEmpty();
 	size.fixedW = width;
 	size.fixedH = height;
+	setSizeOverrides(w, size);
 }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void setPrefSize(W&& w, float width, float height) {
-	auto& st = widgetChrome(w);
-	++detail::layoutEpoch();
-	auto& size = st.ensureCold().size;
+	auto size = widgetChrome(w).sizeOrEmpty();
 	size.prefW = width;
 	size.prefH = height;
+	setSizeOverrides(w, size);
 }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void setMinSize(W&& w, float width, float height) {
-	auto& st = widgetChrome(w);
-	++detail::layoutEpoch();
-	auto& size = st.ensureCold().size;
+	auto size = widgetChrome(w).sizeOrEmpty();
 	size.minW = width;
 	size.minH = height;
+	setSizeOverrides(w, size);
 }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void setMaxSize(W&& w, float width, float height) {
-	auto& st = widgetChrome(w);
-	++detail::layoutEpoch();
-	auto& size = st.ensureCold().size;
+	auto size = widgetChrome(w).sizeOrEmpty();
 	size.maxW = width;
 	size.maxH = height;
+	setSizeOverrides(w, size);
 }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline void setVisible(W&& w, bool v) { widgetChrome(w).visible = v; ++detail::layoutEpoch(); }
+inline void setVisible(W&& w, bool v) {
+	auto& st = widgetChrome(w);
+	if (st.visible == v) return;
+	st.visible = v;
+	if (!v) st.releaseSubtree();
+	st.invalidate(Dirty::MeasureLayout);
+}
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline void setEnabled(W&& w, bool v) { widgetChrome(w).enabled = v; ++detail::layoutEpoch(); }
+inline void setEnabled(W&& w, bool v) {
+	auto& st = widgetChrome(w);
+	if (st.enabled == v) return;
+	st.enabled = v;
+	if (!v) st.releaseSubtree();
+	st.invalidate(Dirty::Paint);
+}
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline void setStretch(W&& w, float s) { widgetChrome(w).stretch = s; ++detail::layoutEpoch(); }
+inline void setStretch(W&& w, float s) {
+	auto& st = widgetChrome(w);
+	if (st.stretch == s) return;
+	st.stretch = s;
+	st.invalidate(Dirty::Layout);
+}
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void setVisibleFn(W&& w, std::function<bool()> fn) {
-	widgetChrome(w).ensureCold().visibleFn = std::move(fn);
-	++detail::layoutEpoch();
+	auto& st = widgetChrome(w);
+	if (st.hasCold() ? detail::sameValue(st.cold->visibleFn, fn) : !fn) return;
+	st.ensureCold().visibleFn = std::move(fn);
+	st.invalidate(Dirty::MeasureLayout);
 }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline WidgetStyle& styleOf(W&& w) {
-	auto& st = widgetChrome(w);
-	WidgetStyle& style = st.ensureCold().style;
-	++detail::layoutEpoch();
-	return style;
-}
+inline const WidgetStyle& styleOf(W&& w) { return widgetChrome(w).styleOrEmpty(); }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void setStyle(W&& w, WidgetStyle style) {
-	widgetChrome(w).ensureCold().style = std::move(style);
-	++detail::layoutEpoch();
-}
-
-template<class W>
-requires StaticWidget<std::remove_cvref_t<W>>
-inline void clearStyle(W&& w) {
 	auto& st = widgetChrome(w);
-	if (st.hasCold()) st.cold->style = WidgetStyle{};
-	++detail::layoutEpoch();
+	const auto& old = st.styleOrEmpty();
+	if (old == style) return;
+	const bool geometry = old.padding != style.padding || old.spacing != style.spacing || old.font != style.font;
+	st.ensureCold().style = std::move(style);
+	st.invalidate(geometry ? Dirty::MeasureLayout : Dirty::Paint);
 }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline void requestFocus(W&& w) { widgetChrome(w).focusRequest = true; }
+inline void clearStyle(W&& w) { setStyle(w, {}); }
+
+template<StaticWidget W>
+inline void setResource(W& w, typename W::ResourceType* resource) {
+	if (w.resource() == resource) return;
+	if (resource) w.rebind(*resource);
+	else {
+		w.detachResource();
+		widgetChrome(w).invalidate(Dirty::MeasureLayout);
+	}
+}
+
+template<class W>
+requires StaticWidget<std::remove_cvref_t<W>>
+inline void requestFocus(W&& w) {
+	auto& st = widgetChrome(w);
+	if (st.focusRequest) return;
+	st.focusRequest = true;
+	st.invalidate(Dirty::Paint);
+}
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
@@ -408,12 +512,7 @@ inline bool isVisibleInClip(W&& w) { return itemStateOf(w).visible; }
 
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
-inline SizeOverrides& sizeOf(W&& w) {
-	auto& st = widgetChrome(w);
-	SizeOverrides& size = st.ensureCold().size;
-	++detail::layoutEpoch();
-	return size;
-}
+inline const SizeOverrides& sizeOf(W&& w) { return widgetChrome(w).sizeOrEmpty(); }
 
 // ============ 画布 / 度量 / 交互 ============
 

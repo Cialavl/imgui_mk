@@ -39,7 +39,7 @@ void addDefaultFont(float sizePixels) {
 	io.LogFilename = nullptr;
 	ImFontConfig cfg;
 	cfg.SizePixels = sizePixels;
-	io.Fonts->AddFontDefault(&cfg);
+	io.Fonts->AddFontDefaultVector(&cfg);
 	io.Fonts->Build();
 }
 void setupOfflineRenderer() {
@@ -55,6 +55,13 @@ std::uint64_t lastDrawTextureId() {
 		if (commands[i].ElemCount != 0) return commands[i].GetTexID();
 	}
 	return 0;
+}
+int checkMarkVertices() {
+	const auto color = ImGui::GetColorU32(ImGuiCol_CheckMark);
+	int count{};
+	for (const auto& vertex : ImGui::GetWindowDrawList()->VtxBuffer)
+		if (vertex.col == color) ++count;
+	return count;
 }
 int fontCount() { return ImGui::GetIO().Fonts->Fonts.Size; }
 Mk::wg2::FontHandle fontAt(int index) {

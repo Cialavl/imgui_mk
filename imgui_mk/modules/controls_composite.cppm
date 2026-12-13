@@ -103,26 +103,30 @@ bool beginPopupModalWindowFlagsNative(std::string_view id, bool* open, WindowFla
 
 // ============ Tree（可折叠节点） ============
 
-template<FixedString Id, class... Children>
-struct Tree {
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicTreeStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicTreeStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
-	std::string title;
-	bool defaultOpen = false;
-	TreeNodeFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(title, defaultOpen, flags, lastOpen); }
+	Property<std::string, Dirty::Measure> title;
+	Property<bool, Dirty::MeasureLayout> defaultOpen{false};
+	Property<TreeNodeFlags, Dirty::Measure> flags{0};
 	// 上一帧是否展开：hint 据此感知开合（首帧取 defaultOpen，保证 hint/draw 顺序确定）
-	mutable bool lastOpen = defaultOpen;
+	Property<bool, Dirty::MeasureLayout> lastOpen{defaultOpen.get()};
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		float h = backend::GetFrameHeight() + backend::Style().itemSpacing.y;
 		float w = backend::CalcTextSize(title).x;
 		if (lastOpen) {   // 收起时只占表头一行，不按内容占满
 			std::apply([&](const auto&... c) {
 				auto one = [&](const auto& child) {
-					if (!widgetChrome(child).visible) return;
-					const Size s = hintOf(child, avail);
+					if (!widgetChrome(child).shown()) return;
+					const Size s = hintOf(child, {avail.w, std::max(0.f, avail.h - h)});
 					h += s.h;
 					w = std::max(w, s.w);
 				};
@@ -145,8 +149,8 @@ struct Tree {
 		float y = r.y + backend::GetFrameHeight() + backend::Style().itemSpacing.y;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (!widgetChrome(child).visible) return;
-				const Size s = hintOf(child, Size{r.w, r.h - (y - r.y)});
+				if (!widgetChrome(child).shown()) return;
+				const Size s = hintOf(child, Size{r.w, std::max(0.f, r.h - (y - r.y))});
 				drawWidget(child, Rect{r.x, y, s.w, s.h});
 				y += s.h;
 			};
@@ -161,6 +165,8 @@ struct Tree {
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -168,21 +174,32 @@ struct Tree {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+template<FixedString Id, class R, class... Children>
+using BasicTree = BasicTreeStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
+template<FixedString Id, class... Children>
+using Tree = BasicTree<Id, void, Children...>;
+
 // ============ MenuItem / Menu ============
 
-template<FixedString Id>
-struct MenuItem {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct MenuItem;
+
+template<FixedString Id, class R, class... Bases>
+struct MenuItem<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	std::string name;
-	std::string shortcut;
-	bool selected = false;
-	std::function<bool()> selectedFn;   // 拉取式勾选态（如"当前主题"菜单项）
+	void bindProperties(detail::PropertyLink link) { link(name, shortcut, selected, selectedFn); }
+	Property<std::string, Dirty::Measure> name;
+	Property<std::string, Dirty::Measure> shortcut;
+	Property<bool, Dirty::Paint> selected{false};
+	Property<std::function<bool()>, Dirty::Paint> selectedFn;   // 拉取式勾选态（如"当前主题"菜单项）
 
-	bool selectedNow() const { return selectedFn ? selectedFn() : selected; }
+	bool selectedNow() const { return selectedFn ? selectedFn() : selected.get(); }
 	std::function<void()> onClick;
 
 	template<class F>
@@ -199,22 +216,27 @@ struct MenuItem {
 			onClick();
 		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id, class... Children>
-struct Menu {
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicMenuStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicMenuStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
-	std::string name;
+	void bindProperties(detail::PropertyLink link) { link(name); }
+	Property<std::string, Dirty::Measure> name;
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		float w = 0.0f, h = 0.0f;
 		std::apply([&](const auto&... c) {
 			auto one = [&](const auto& child) {
-				if (!widgetChrome(child).visible) return;
+				if (!widgetChrome(child).shown()) return;
 				const Size s = hintOf(child, avail);
 				w = std::max(w, s.w);
 				h += s.h;
@@ -230,7 +252,7 @@ struct Menu {
 		if (!backend::BeginMenu(name)) return;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (widgetChrome(child).visible) drawFlow(child);   // 弹菜单内流式排布（含内边距）
+				if (widgetChrome(child).shown()) drawFlow(child);   // 弹菜单内流式排布（含内边距）
 			};
 			(one(c), ...);
 		}, children);
@@ -243,6 +265,8 @@ struct Menu {
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -250,11 +274,21 @@ struct Menu {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+template<FixedString Id, class R, class... Children>
+using BasicMenu = BasicMenuStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
 template<FixedString Id, class... Children>
-struct MenuBar {
+using Menu = BasicMenu<Id, void, Children...>;
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicMenuBarStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicMenuBarStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
@@ -269,7 +303,7 @@ struct MenuBar {
 		if (!backend::BeginMainMenuBar()) return;   // 浮顶独立菜单栏（宿主窗口无需 MenuBar 标志）
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (widgetChrome(child).visible) drawFlow(child);   // 流式排布：菜单从左到右跟随光标
+				if (widgetChrome(child).shown()) drawFlow(child);   // 流式排布：菜单从左到右跟随光标
 			};
 			(one(c), ...);
 		}, children);
@@ -284,6 +318,8 @@ struct MenuBar {
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -291,31 +327,42 @@ struct MenuBar {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-// ============ Popup / PopupModal ============
+template<FixedString Id, class R, class... Children>
+using BasicMenuBar = BasicMenuBarStorage<Id, R, detail::ResourceBases<R>, Children...>;
 
 template<FixedString Id, class... Children>
-struct Popup {
+using MenuBar = BasicMenuBar<Id, void, Children...>;
+
+// ============ Popup / PopupModal ============
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicPopupStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicPopupStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
-	bool open = false;              // 置 true 请求打开；绘制时消费并清回 false
-	bool alive = false;             // 上一帧弹窗是否仍打开（shouldRender 用，免查 ID 栈）
-	WindowFlags flags = 0;          // 弹窗窗口标志（winflags::X）
-	PopupFlags openFlags = 0;       // 打开标志（popupflags::X，交给 OpenPopup）
-	std::string idname;
+	void bindProperties(detail::PropertyLink link) { link(open, alive, flags, openFlags, idname, lastOpen); }
+	Property<bool, Dirty::Paint> open{false};   // 置 true 请求打开；绘制时消费并清回 false
+	Property<bool, Dirty::Paint> alive{false};   // 上一帧弹窗是否仍打开（shouldRender 用，免查 ID 栈）
+	Property<WindowFlags, Dirty::Paint> flags{0};   // 弹窗窗口标志（winflags::X）
+	Property<PopupFlags, Dirty::Paint> openFlags{0};   // 打开标志（popupflags::X，交给 OpenPopup）
+	Property<std::string, Dirty::Paint> idname;
 	// 上一帧弹窗是否可见：关闭时不占布局（弹窗本身是浮层，hint 关闭时返回 0）
-	mutable bool lastOpen = false;
+	Property<bool, Dirty::MeasureLayout> lastOpen{false};
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		if (!lastOpen) return Size{0.0f, 0.0f};
 		float w = 0.0f, h = 0.0f;
 		std::apply([&](const auto&... c) {
 			auto one = [&](const auto& child) {
-				if (!widgetChrome(child).visible) return;
+				if (!widgetChrome(child).shown()) return;
 				const Size s = hintOf(child, avail);
 				w = std::max(w, s.w);
 				h += s.h;
@@ -347,7 +394,7 @@ struct Popup {
 		lastOpen = true;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (widgetChrome(child).visible) drawFlow(child);   // 弹窗内流式排布（含内边距）
+				if (widgetChrome(child).shown()) drawFlow(child);   // 弹窗内流式排布（含内边距）
 			};
 			(one(c), ...);
 		}, children);
@@ -360,6 +407,8 @@ struct Popup {
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -367,30 +416,43 @@ struct Popup {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+template<FixedString Id, class R, class... Children>
+using BasicPopup = BasicPopupStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
 template<FixedString Id, class... Children>
-struct PopupModal {
+using Popup = BasicPopup<Id, void, Children...>;
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicPopupModalStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicPopupModalStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
-	bool open = false;              // 置 true 请求打开；绘制时消费并清回 false
-	bool alive = false;             // 上一帧弹窗是否仍打开
-	WindowFlags flags = 0;          // 弹窗窗口标志（winflags::X）
-	PopupFlags openFlags = 0;       // 打开标志（popupflags::X，交给 OpenPopup）
-	bool* windowOpen = nullptr;      // 非空时显示原生关闭按钮并回写状态
-	std::string idname;
+	void bindProperties(detail::PropertyLink link) {
+		link(open, alive, flags, openFlags, windowOpen, idname, lastOpen);
+	}
+	Property<bool, Dirty::Paint> open{false};   // 置 true 请求打开；绘制时消费并清回 false
+	Property<bool, Dirty::Paint> alive{false};   // 上一帧弹窗是否仍打开
+	Property<WindowFlags, Dirty::Paint> flags{0};   // 弹窗窗口标志（winflags::X）
+	Property<PopupFlags, Dirty::Paint> openFlags{0};   // 打开标志（popupflags::X，交给 OpenPopup）
+	Property<bool*, Dirty::Paint> windowOpen{nullptr};   // 非空时显示原生关闭按钮并回写状态
+	Property<std::string, Dirty::Paint> idname;
 	// 上一帧弹窗是否可见：关闭时不占布局
-	mutable bool lastOpen = false;
+	Property<bool, Dirty::MeasureLayout> lastOpen{false};
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		if (!lastOpen) return Size{0.0f, 0.0f};
 		float w = 0.0f, h = 0.0f;
 		std::apply([&](const auto&... c) {
 			auto one = [&](const auto& child) {
-				if (!widgetChrome(child).visible) return;
+				if (!widgetChrome(child).shown()) return;
 				const Size s = hintOf(child, avail);
 				w = std::max(w, s.w);
 				h += s.h;
@@ -423,7 +485,7 @@ struct PopupModal {
 		if (backend::IsKeyPressed(Key::Escape)) backend::CloseCurrentPopup();
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (widgetChrome(child).visible) drawFlow(child);   // 模态弹窗内流式排布（含内边距）
+				if (widgetChrome(child).shown()) drawFlow(child);   // 模态弹窗内流式排布（含内边距）
 			};
 			(one(c), ...);
 		}, children);
@@ -436,6 +498,8 @@ struct PopupModal {
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -443,28 +507,68 @@ struct PopupModal {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+template<FixedString Id, class R, class... Children>
+using BasicPopupModal = BasicPopupModalStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
+template<FixedString Id, class... Children>
+using PopupModal = BasicPopupModal<Id, void, Children...>;
+
 // ============ 表格 ============
 
-template<FixedString Id>
-struct TextTable {
+namespace detail {
+inline float tableLineHeight(int lines = 1) {
+	return backend::GetTextLineHeight() * float(lines) + 2 * backend::Style().cellPadding.y;
+}
+
+inline Size tableHint(Size avail, Vec2 outer, TableFlags flags, int count, float rowHeight, bool headers) {
+	const float content = std::max(0, count) * rowHeight + (headers ? tableLineHeight() : 0.f);
+	const bool scroll = (flags & tableflags::ScrollY) != 0;
+	const float height = scroll && outer.y > 0 ? outer.y : std::max(content, outer.y);
+	return {outer.x > 0 ? outer.x : avail.w, height};
+}
+
+template<class F>
+void visibleTableRows(int count, F&& submit) {
+	if (count <= 0) return;
+	ListClipper clipper;
+	clipper.begin(count, -1.f);
+	while (clipper.step())
+		for (int row = clipper.displayStart(); row < clipper.displayEnd(); ++row) submit(row);
+}
+} // namespace detail
+
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct TextTable;
+
+template<FixedString Id, class R, class... Bases>
+struct TextTable<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	const char* const* headers = nullptr;
-	int headerCount = 0;
-	const std::vector<std::vector<std::string>>* rows = nullptr;
-	std::string idname;
-	TableFlags flags = tableflags::Borders;
-	Vec2 outerSize{0.0f, 0.0f};
-	bool showHeaders = true;
-	float rowMinHeight = 0.0f;
+	void bindProperties(detail::PropertyLink link) {
+		link(headers, headerCount, rows, idname, flags, outerSize, showHeaders, rowMinHeight);
+	}
+	Property<const char* const*, Dirty::Structure> headers{nullptr};
+	Property<int, Dirty::Measure> headerCount{0};
+	Property<const std::vector<std::vector<std::string>>*, Dirty::Measure> rows{nullptr};
+	Property<std::string, Dirty::Paint> idname;
+	Property<TableFlags, Dirty::Measure> flags{tableflags::Borders};
+	Property<Vec2, Dirty::Measure> outerSize{Vec2{0.0f, 0.0f}};
+	Property<bool, Dirty::Measure> showHeaders{true};
+	Property<float, Dirty::Measure> rowMinHeight{0.0f};
+
+	// 借用数据原地修改且行数未变时，由业务在 UI 线程显式通知。
+	void refreshRows() {
+		indexed_ = nullptr;
+		chromeSlot.chrome.invalidate(Dirty::Measure);
+	}
 
 	Size hint(const Size& avail) const {
-		const int n = rows ? static_cast<int>(rows->size()) : 0;
-		const float line = backend::GetTextLineHeightWithSpacing();
-		return Size{avail.w, static_cast<float>(n + 1) * (line + 4.0f) + 8.0f};
+		return detail::tableHint(avail, outerSize, flags, rows ? int(rows->size()) : 0,
+			measureRow(), showHeaders);
 	}
 
 	Policy policy() const { return Policy{}; }
@@ -477,32 +581,64 @@ struct TextTable {
 		if (!backend::BeginTable(tid, headerCount, flags, outerSize)) return;
 		for (int i = 0; i < headerCount; ++i) backend::TableSetupColumn(headers[i], tablecolflags::None, 0.0f, 0);
 		if (showHeaders) backend::TableHeadersRow();
-		for (const auto& row : *rows) {
-			detail::tableNextRowNative(rowMinHeight);
+		const float stride = measureRow();
+		detail::visibleTableRows(int(rows->size()), [&](int index) {
+			const auto& row = (*rows)[index];
+			detail::tableNextRowNative(stride);
 			for (int i = 0; i < headerCount; ++i) {
 				backend::TableNextColumn();
 				if (static_cast<int>(row.size()) > i) backend::TextUnformatted(row[static_cast<std::size_t>(i)]);
 			}
-		}
+		});
 		backend::EndTable();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+private:
+	// ListClipper 使用固定步长。换数据或列数时统计一次最大行数，不在每帧扫描行文本。
+	float measureRow() const {
+		const auto* data = rows.get();
+		if (!data || data->empty()) { indexed_ = nullptr; return 0; }
+		if (indexed_ != data || indexedCount_ != data->size() || indexedCols_ != headerCount) {
+			lines_ = 1;
+			for (const auto& row : *data) {
+				const int count = std::min(headerCount.get(), int(row.size()));
+				for (int i = 0; i < count; ++i)
+					lines_ = std::max(lines_, 1 + int(std::ranges::count(row[i], '\n')));
+			}
+			indexed_ = data;
+			indexedCount_ = data->size();
+			indexedCols_ = headerCount;
+		}
+		return std::max(detail::tableLineHeight(lines_), rowMinHeight.get());
+	}
+	mutable const std::vector<std::vector<std::string>>* indexed_{};
+	mutable std::size_t indexedCount_{};
+	mutable int indexedCols_{}, lines_{1};
 };
 
-template<FixedString Id>
-struct FnTable {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct FnTable;
+
+template<FixedString Id, class R, class... Bases>
+struct FnTable<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	const char* const* headers = nullptr;
-	int headerCount = 0;
-	int rowCount = 0;
-	std::function<std::string(int, int)> cell;
-	std::function<void(int, int)> cellWidget;
-	std::string idname;
-	TableFlags flags = tableflags::Borders;
-	Vec2 outerSize{0.0f, 0.0f};
-	bool showHeaders = true;
-	float rowMinHeight = 0.0f;
+	void bindProperties(detail::PropertyLink link) {
+		link(rowKeys, headers, headerCount, rowCount, cell, cellWidget, idname, flags, outerSize, showHeaders,
+			rowMinHeight);
+	}
+	Property<const char* const*, Dirty::Structure> headers{nullptr};
+	Property<int, Dirty::Measure> headerCount{0};
+	Property<int, Dirty::Measure> rowCount{0};
+	detail::RowKeys rowKeys;
+	Property<std::function<std::string(int, int)>, Dirty::Paint> cell;
+	Property<std::function<void(int, int)>, Dirty::Paint> cellWidget;
+	Property<std::string, Dirty::Paint> idname;
+	Property<TableFlags, Dirty::Measure> flags{tableflags::Borders};
+	Property<Vec2, Dirty::Measure> outerSize{Vec2{0.0f, 0.0f}};
+	Property<bool, Dirty::Measure> showHeaders{true};
+	Property<float, Dirty::Measure> rowMinHeight{0.0f};
 
 	template<class F>
 	void setCell(F&& fn) { cell = std::forward<F>(fn); }
@@ -510,10 +646,9 @@ struct FnTable {
 	void setCellWidget(F&& fn) { cellWidget = std::forward<F>(fn); }
 
 	Size hint(const Size& avail) const {
-		const float line = backend::GetTextLineHeightWithSpacing();
-		return Size{avail.w, static_cast<float>(rowCount + 1) * (line + 4.0f) + 8.0f};
+		return detail::tableHint(avail, outerSize, flags, rowCount,
+			std::max(detail::tableLineHeight(), rowMinHeight.get()), showHeaders);
 	}
-
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect&) {
@@ -521,26 +656,40 @@ struct FnTable {
 		const std::string_view tid = idname.empty()
 			? std::string_view(id.data, id.size)
 			: std::string_view(idname);
+		if (!rows_.ready(rowCount, rowKeys)) return;
 		if (!backend::BeginTable(tid, headerCount, flags, outerSize)) return;
 		for (int i = 0; i < headerCount; ++i) backend::TableSetupColumn(headers[i], tablecolflags::None, 0.0f, 0);
 		if (showHeaders) backend::TableHeadersRow();
-		for (int r = 0; r < rowCount; ++r) {
+		detail::visibleTableRows(rowCount, [&](int r) {
 			detail::tableNextRowNative(rowMinHeight);
+			backend::PushID(rows_.key(r));
 			for (int c = 0; c < headerCount; ++c) {
 				backend::TableNextColumn();
-				if (cellWidget) cellWidget(r, c);
+				if (cellWidget) {
+					backend::PushID(c);
+					cellWidget(r, c);
+					backend::PopID();
+				}
 				else backend::TextUnformatted(cell(r, c));
 			}
-		}
+			backend::PopID();
+		});
 		backend::EndTable();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+private:
+	detail::RowProjection rows_;
 };
 
 // 通用表格作用域：列定义由控件持有，行内容回调可提交任意控件。
-template<FixedString Id>
-struct Table {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct Table;
+
+template<FixedString Id, class R, class... Bases>
+struct Table<Id, R, std::tuple<Bases...>> : Bases... {
 	struct Column {
+		bool operator==(const Column&) const = default;
 		std::string label;
 		TableColumnFlags flags = 0;
 		float width = 0.0f;
@@ -548,24 +697,28 @@ struct Table {
 	};
 
 	static constexpr auto id = Id;
-	std::string idname;
-	std::vector<Column> columns;
-	std::function<void(int)> row;
-	int rowCount = 0;
-	TableFlags flags = tableflags::Borders | tableflags::RowBg;
-	Vec2 outerSize{0.0f, 0.0f};
-	int freezeCols = 0;
-	int freezeRows = 0;
-	bool showHeaders = true;
-	bool angledHeaders = false;        // 列需带 tablecolflags::AngledHeader
-	std::vector<bool> columnEnabled;   // 需启用 tableflags::Hideable
-	std::function<void()> headerRow;   // 自定义表头；为空时用默认/斜表头
-	float rowMinHeight = 0.0f;
+	void bindProperties(detail::PropertyLink link) {
+		link(rowKeys, idname, columns, row, rowCount, flags, outerSize, freezeCols, freezeRows, showHeaders,
+			angledHeaders, columnEnabled, headerRow, rowMinHeight);
+	}
+	Property<std::string, Dirty::Paint> idname;
+	Property<std::vector<Column>, Dirty::Structure> columns;
+	Property<std::function<void(int)>, Dirty::Paint> row;
+	Property<int, Dirty::Measure> rowCount{0};
+	detail::RowKeys rowKeys;
+	Property<TableFlags, Dirty::Measure> flags{tableflags::Borders | tableflags::RowBg};
+	Property<Vec2, Dirty::Measure> outerSize{Vec2{0.0f, 0.0f}};
+	Property<int, Dirty::Paint> freezeCols{0};
+	Property<int, Dirty::Paint> freezeRows{0};
+	Property<bool, Dirty::Measure> showHeaders{true};
+	Property<bool, Dirty::Paint> angledHeaders{false};   // 列需带 tablecolflags::AngledHeader
+	Property<std::vector<bool>, Dirty::Structure> columnEnabled;   // 需启用 tableflags::Hideable
+	Property<std::function<void()>, Dirty::Paint> headerRow;   // 自定义表头；为空时用默认/斜表头
+	Property<float, Dirty::Measure> rowMinHeight{0.0f};
 
 	Size hint(const Size& avail) const {
-		const float line = backend::GetTextLineHeightWithSpacing();
-		const float rows = static_cast<float>(rowCount) * std::max(line, rowMinHeight);
-		return Size{avail.w, rows + (showHeaders ? line : 0.0f) + 8.0f};
+		return detail::tableHint(avail, outerSize, flags, rowCount,
+			std::max(detail::tableLineHeight(), rowMinHeight.get()), showHeaders);
 	}
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) {
@@ -574,6 +727,7 @@ struct Table {
 			? std::string_view(id.data, id.size)
 			: std::string_view(idname);
 		const int count = static_cast<int>(columns.size());
+		if (!rows_.ready(rowCount, rowKeys)) return;
 		if (!backend::BeginTable(tid, count, flags, outerSize)) return;
 		for (const Column& column : columns) {
 			backend::TableSetupColumn(column.label, column.flags, column.width, column.userId);
@@ -587,110 +741,237 @@ struct Table {
 			else if (angledHeaders) backend::TableAngledHeadersRow();
 			else backend::TableHeadersRow();
 		}
-		for (int r = 0; r < rowCount; ++r) {
+		detail::visibleTableRows(rowCount, [&](int r) {
 			detail::tableNextRowNative(rowMinHeight);
+			backend::PushID(rows_.key(r));
 			row(r);
-		}
+			backend::PopID();
+		});
 		backend::EndTable();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+private:
+	detail::RowProjection rows_;
 };
 
 // ============ 虚拟列表 ============
+// 行高是相邻行起点的距离。树状数组支持单行高度修正和按滚动偏移定位。
+class RowHeights {
+	std::vector<double> sums_{0};
+	std::uint64_t revision_{};
+	std::vector<float> heights_;
+	static void validate(float h) {
+		if (!std::isfinite(h) || h <= 0) throw std::invalid_argument("MKUI: invalid row height");
+	}
+public:
+	explicit RowHeights(int count, float estimate) {
+		validate(estimate);
+		if (count < 0) throw std::invalid_argument("MKUI: negative row count");
+		heights_.assign(count, estimate);
+		sums_.resize(heights_.size() + 1);
+		for (std::size_t i = 1; i < sums_.size(); ++i) sums_[i] = double(estimate) * (i & -i);
+	}
+	int count() const { return int(heights_.size()); }
+	std::uint64_t revision() const { return revision_; }
+	float height(int row) const { return heights_.at(row); }
+	void set(int row, float h) {
+		validate(h);
+		const double delta = double(h) - std::exchange(heights_.at(row), h);
+		if (!delta) return;
+		++revision_;
+		for (std::size_t i = std::size_t(row) + 1; i < sums_.size(); i += i & -i) sums_[i] += delta;
+	}
+	float offset(int row) const {
+		double sum{};
+		for (std::size_t i = std::clamp(row, 0, count()); i; i &= i - 1) sum += sums_[i];
+		return float(sum);
+	}
+	int rowAt(float y) const {
+		std::size_t pos{};
+		double sum{};
+		for (auto step = std::bit_floor(heights_.size()); step; step >>= 1) {
+			const auto next = pos + step;
+			if (next < sums_.size() && sum + sums_[next] <= y) {
+				sum += sums_[next];
+				pos = next;
+			}
+		}
+		return int(pos);
+	}
+};
+
+namespace detail {
+// 保存第一可见行的业务键和行内偏移。行高变化和重新排序可以同时发生。
+struct RowAnchor {
+	std::uint64_t projection{};
+	const RowHeights* index{};
+	std::uint64_t revision{};
+	int key = -1;
+	float offset{}, stride{};
+	float update(const RowProjection& rows, int count, float origin,
+			float height, const RowHeights* heights = nullptr, bool explicitScroll = false) {
+		auto top = backend::GetScrollY() - origin;
+		auto start = [&](int row) { return heights ? heights->offset(row) : row * height; };
+		const auto current = heights ? heights->revision() : 0;
+		if (key >= 0 && !explicitScroll && (projection != rows.version() || heights != index || revision != current || stride != height)) {
+			const int moved = rows.position(key);
+			if (moved >= 0) {
+				top += start(moved) - offset;
+				backend::SetScrollY(std::max(0.f, top + origin));
+			}
+		}
+		const int first = heights ? heights->rowAt(top) : std::max(0, int(top / height));
+		*this = {rows.version(), heights, current, first < count ? rows.key(first) : -1, start(first), height};
+		return top;
+	}
+};
+} // namespace detail
+
 // 行文本可用静态数组或 text(i) 回调；支持单选、双击激活、滚动定位。
-template<FixedString Id>
-struct VirtualList {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct VirtualList;
+
+template<FixedString Id, class R, class... Bases>
+struct VirtualList<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	std::string idname;
-	int rowCount = 0;
-	float rowHeight = 0.0f;                  // <=0：按字高 + 行距
-	const char* const* items = nullptr;      // 静态行文本（与 text 二选一）
-	std::function<std::string(int)> text;    // 行文本回调
-	int* selected = nullptr;                 // 选中行（可空）
-	SelectionModel* selection = nullptr;     // 旧鼠标多选模型（优先于 selected）
-	MultiSelectModel* multiSelect = nullptr; // 原生多选（最高优先级）
+	void bindProperties(detail::PropertyLink link) {
+		link(idname, rowCount, rowKeys, heights, rowHeight, items, text, selected, selection, multiSelect,
+			scrollTo, border, height);
+	}
+	Property<std::string, Dirty::Paint> idname;
+	Property<int, Dirty::Paint> rowCount{0};
+	detail::RowKeys rowKeys;
+	Property<const RowHeights*, Dirty::Paint> heights{nullptr};
+	Property<float, Dirty::Measure> rowHeight{0.0f};   // <=0：按字高 + 行距
+	Property<const char* const*, Dirty::Paint> items{nullptr};   // 静态行文本（与 text 二选一）
+	Property<std::function<std::string(int)>, Dirty::Paint> text;   // 行文本回调
+	Property<int*, Dirty::Paint> selected{nullptr};   // 选中行（可空）
+	Property<SelectionModel*, Dirty::Paint> selection{nullptr};   // 旧鼠标多选模型（优先于 selected）
+	Property<MultiSelectModel*, Dirty::Paint> multiSelect{nullptr};   // 原生多选（最高优先级）
 	std::function<void(int)> onSelect;       // 单击
 	std::function<void(int)> onActivate;     // 双击
-	int scrollTo = -1;                       // >=0：本帧滚动到该行（一次性）
-	bool border = true;
-	float height = 0.0f;                     // <=0：填满可用高度
+	Property<int, Dirty::Layout> scrollTo{-1};   // >=0：本帧滚动到该行（一次性）
+	Property<bool, Dirty::Paint> border{true};
+	Property<float, Dirty::Measure> height{0.0f};   // <=0：填满可用高度
 
 	Size hint(const Size& avail) const {
-		const float h = height > 0.0f ? height : (avail.h > 0.0f ? avail.h : 240.0f);
+		const float h = height > 0.0f ? height.get() : (avail.h > 0.0f ? avail.h : 240.0f);
 		return Size{avail.w > 0.0f ? avail.w : 260.0f, h};
 	}
 
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		const float rh = rowHeight > 0.0f ? rowHeight : backend::GetTextLineHeightWithSpacing();
+		if (!rows_.ready(rowCount, rowKeys)) return;
+		const float rh = rowHeight > 0.0f ? rowHeight.get() : backend::GetTextLineHeightWithSpacing();
 		const std::string_view cid = idname.empty()
 			? std::string_view(id.data, id.size)
 			: std::string_view(idname);
 		backend::SetCursorPos(Vec2{r.x, r.y});
 		const ChildFlags childFlags = border ? childflags::Borders : childflags::None;
 		if (backend::BeginChild(cid, Vec2{r.w, r.h}, childFlags, winflags::AlwaysVerticalScrollbar)) {
+			auto* multi = multiSelect.get();
+			const int target = scrollTo;
+			if (target >= 0) scrollTo = -1;
 			MultiSelectIo ms{};
-			if (multiSelect) ms = multiSelect->begin(rowCount);
-			ListClipper clipper;
-			clipper.begin(rowCount, rh);
-			if (multiSelect && ms.rangeSrcItem != -1)
-				clipper.includeItem(static_cast<int>(ms.rangeSrcItem));
-			// 目标行在可见区外时 clipper 不会提交它，下面的 SetScrollHereY 永远轮不到：
-			// 提交前先把目标行纳入本帧范围，Step 出来后即可滚动定位（本帧末尾清位）
-			if (scrollTo >= 0 && scrollTo < rowCount) clipper.includeItem(scrollTo);
-			while (clipper.step()) {
-				for (int i = clipper.displayStart(); i < clipper.displayEnd(); ++i) {
-					const std::string label = text ? text(i)
-						: (items && i >= 0 && i < rowCount ? std::string(items[i]) : std::string());
-					const bool sel = multiSelect ? multiSelect->contains(i)
-						: (selection ? selection->contains(i) : (selected && *selected == i));
-					if (multiSelect) multiSelect->item(i);
-					backend::PushID(i);
-					if (backend::Selectable(label, sel,
-							selectableflags::AllowDoubleClick, Vec2{0.0f, rh})) {
-						if (multiSelect) { /* 原生 Begin/EndMultiSelect 负责写入 */ }
-						else if (selection) selection->click(i, backend::IO().keyCtrl, backend::IO().keyShift);
-						else if (selected) *selected = i;
-						if (onSelect) onSelect(i);
-						if (backend::IsMouseDoubleClicked() && onActivate) onActivate(i);
-					}
-					if (i == scrollTo) backend::SetScrollHereY(0.5f);
-					backend::PopID();
+			if (multi) ms = multi->begin(rowCount, &rows_);
+			const int count = rowCount;
+			const auto* sizes = heights && heights->count() == count ? heights.get() : nullptr;
+			const Vec2 origin = backend::GetCursorPos();
+			const float stride = rh + backend::Style().itemSpacing.y;
+			const float top = anchor_.update(rows_, count, origin.y, stride, sizes, target >= 0);
+			auto submit = [&](int i, float rh) {
+				const int key = rows_.key(i);
+				std::string label = text ? text(i)
+					: (items && i >= 0 && i < rowCount ? std::string(items[i]) : std::string());
+				const bool sel = multi ? multi->contains(key)
+					: (selection ? selection->contains(key) : (selected && *selected == key));
+				if (multi) multi->item(key);
+				backend::PushID(key);
+				label += "###row";
+				if (backend::Selectable(label, sel,
+						selectableflags::AllowDoubleClick, Vec2{0.0f, rh})) {
+					if (multi) { /* 原生 Begin/EndMultiSelect 负责写入 */ }
+					else if (selection) rows_.click(*selection, i, backend::IO().keyCtrl, backend::IO().keyShift);
+					else if (selected) *selected = key;
+					if (onSelect) onSelect(i);
+					if (backend::IsMouseDoubleClicked() && onActivate) onActivate(i);
 				}
+				if (i == target) backend::SetScrollHereY(0.5f);
+				backend::PopID();
+			};
+			if (sizes) {
+				const int head = sizes->rowAt(top);
+				const int first = std::max(0, head - 1);
+				const int last = std::min(count, sizes->rowAt(top + r.h) + 2);
+				auto row = [&](int i, float offset) {
+					backend::SetCursorPos({origin.x, origin.y + offset});
+					submit(i, std::max(1.f, sizes->height(i) - backend::Style().itemSpacing.y));
+				};
+				const int anchor = multi ? int(ms.rangeSrcItem) : -1;
+				const int low = std::min(anchor, target), high = std::max(anchor, target);
+				if (low >= 0 && low < first) row(low, sizes->offset(low));
+				if (high >= 0 && high != low && high < first) row(high, sizes->offset(high));
+				float offset = sizes->offset(first);
+				for (int i = first; i < last; ++i) {
+					row(i, offset);
+					offset += sizes->height(i);
+				}
+				if (low >= last && low < count) row(low, sizes->offset(low));
+				if (high >= last && high != low && high < count) row(high, sizes->offset(high));
+				backend::SetCursorPos({origin.x, origin.y + sizes->offset(count)});
+				backend::Dummy({0, 0});
+			} else {
+				ListClipper clipper;
+				clipper.begin(count, stride);
+				if (multi && ms.rangeSrcItem != -1) clipper.includeItem(int(ms.rangeSrcItem));
+				if (target >= 0 && target < count) clipper.includeItem(target);
+				while (clipper.step())
+					for (int i = clipper.displayStart(); i < clipper.displayEnd(); ++i) submit(i, rh);
 			}
-			if (multiSelect) multiSelect->end();
+			if (multi) multi->end(&rows_);
 		}
 		backend::EndChild();
-		scrollTo = -1;
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+private:
+	detail::RowProjection rows_;
+	detail::RowAnchor anchor_;
 };
 
 // ============ 数据表格 ============
 // 可排序表头、可拖列宽、行选中、双击激活；行数很大也只画可见行。
-template<FixedString Id>
-struct DataTable {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct DataTable;
+
+template<FixedString Id, class R, class... Bases>
+struct DataTable<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	std::string idname;
-	std::vector<std::string> headers;
-	int rowCount = 0;
-	std::function<std::string(int row, int col)> cell;   // 单元格文本
-	int* selected = nullptr;                             // 选中行（可空）
-	SelectionModel* selection = nullptr;                 // 旧鼠标多选模型（优先于 selected）
-	MultiSelectModel* multiSelect = nullptr;             // 原生多选（最高优先级）
+	void bindProperties(detail::PropertyLink link) {
+		link(idname, headers, rowCount, rowKeys, cell, selected, selection, multiSelect, height, rowHeight,
+			extraFlags, zebra, order);
+	}
+	Property<std::string, Dirty::Paint> idname;
+	Property<std::vector<std::string>, Dirty::Structure> headers;
+	Property<int, Dirty::Measure> rowCount{0};
+	detail::RowKeys rowKeys;
+	Property<std::function<std::string(int row, int col)>, Dirty::Structure> cell;   // 单元格文本
+	Property<int*, Dirty::Paint> selected{nullptr};   // 选中行（可空）
+	Property<SelectionModel*, Dirty::Paint> selection{nullptr};   // 旧鼠标多选模型（优先于 selected）
+	Property<MultiSelectModel*, Dirty::Paint> multiSelect{nullptr};   // 原生多选（最高优先级）
 	std::function<void(int)> onActivate;                 // 双击
-	float height = 0.0f;                                 // <=0：按可用高度（有上限）
-	float rowHeight = 0.0f;                              // <=0：按字高 + 行距
-	TableFlags extraFlags = 0;
-	bool zebra = true;
+	Property<float, Dirty::Measure> height{0.0f};   // <=0：按可用高度（有上限）
+	Property<float, Dirty::Measure> rowHeight{0.0f};   // <=0：按字高 + 行距
+	Property<TableFlags, Dirty::Paint> extraFlags{0};
+	Property<bool, Dirty::Paint> zebra{true};
 
 	Size hint(const Size& avail) const {
-		const float line = backend::GetTextLineHeightWithSpacing();
-		const float wanted = (static_cast<float>(rowCount) + 1.0f) * line + 10.0f;
-		const float h = height > 0.0f ? height
+		const float wanted = detail::tableLineHeight() + stride() * std::max(0, rowCount.get());
+		const float h = height > 0.0f ? height.get()
 			: (avail.h > 0.0f ? std::min(wanted, avail.h) : wanted);
 		return Size{avail.w > 0.0f ? avail.w : 480.0f, h};
 	}
@@ -699,10 +980,13 @@ struct DataTable {
 
 	void draw(const Rect& r) {
 		if (headers.empty() || !cell) return;
-		ensureOrder();
+		const bool dataChanged = count_ != rowCount.get() || keysRevision_ != rowKeys.revision()
+			|| cellRevision_ != cell.revision() || headerRevision_ != headers.revision();
+		if (!order.empty() && int(order.size()) != rowCount) order.clear();
+		if (!project()) return;
 
 		TableFlags flags = tableflags::Borders | tableflags::Resizable
-			| tableflags::Reorderable | tableflags::Sortable | tableflags::ScrollY;
+			| tableflags::Reorderable | tableflags::Sortable | tableflags::SortTristate | tableflags::ScrollY;
 		if (zebra) flags |= tableflags::RowBg;
 		flags |= extraFlags;
 		const std::string_view tid = idname.empty()
@@ -715,49 +999,54 @@ struct DataTable {
 		backend::TableSetupScrollFreeze(0, 1);
 		for (int c = 0; c < cols; ++c) {
 			backend::TableSetupColumn(headers[static_cast<std::size_t>(c)],
-				tablecolflags::DefaultSort, 0.0f, static_cast<std::uint64_t>(c + 1));
+				tablecolflags::None, 0.0f, static_cast<std::uint64_t>(c + 1));
 		}
 		backend::TableHeadersRow();
 
 		const SortState sortState = backend::TableGetSortState();
-		if (sortState.dirty) {
+		if (sortState.dirty || dataChanged) {
 			rebuildOrder(sortState);
+			if (!project()) {
+				backend::EndTable();
+				return;
+			}
+			count_ = rowCount;
+			keysRevision_ = rowKeys.revision();
+			headerRevision_ = headers.revision();
+			cellRevision_ = cell.revision();
 			detail::clearTableSortDirtyNative();
 		}
 
+		auto* multi = multiSelect.get();
 		MultiSelectIo ms{};
-		if (multiSelect) {
-			// 请求里的索引是当前显示行；持久选择键是排序后的原始行号。
-			multiSelect->userData = this;
-			multiSelect->storageIdFor = [this](int index) {
-				return static_cast<std::int64_t>(order[static_cast<std::size_t>(index)]);
-			};
-			ms = multiSelect->begin(rowCount);
-		}
+		if (multi) ms = multi->begin(rowCount, &rows_);
 
-		const float line = rowHeight > 0.0f ? rowHeight : backend::GetTextLineHeightWithSpacing();
+		const float line = rowHeight > 0.0f ? rowHeight.get() : backend::GetTextLineHeightWithSpacing();
 		ListClipper clipper;
-		clipper.begin(rowCount, line);
-		if (multiSelect && ms.rangeSrcItem != -1)
+		const float stride = this->stride();
+		anchor_.update(rows_, rowCount, 0.f, stride);
+		clipper.begin(rowCount, stride);
+		if (multi && ms.rangeSrcItem != -1)
 			clipper.includeItem(static_cast<int>(ms.rangeSrcItem));
 		while (clipper.step()) {
 			for (int i = clipper.displayStart(); i < clipper.displayEnd(); ++i) {
-				const int row = order[static_cast<std::size_t>(i)];
+				const int row = order.empty() ? i : order[static_cast<std::size_t>(i)];
+				const int key = rows_.key(i);
 				backend::TableNextRow();
-				const bool sel = multiSelect ? multiSelect->contains(i)
-					: (selection ? selection->contains(row) : (selected && *selected == row));
+				const bool sel = multi ? multi->contains(key)
+					: (selection ? selection->contains(key) : (selected && *selected == key));
 				for (int c = 0; c < cols; ++c) {
 					backend::TableSetColumnIndex(c);
 					const std::string val = cell(row, c);
 					if (c == 0) {
-						if (multiSelect) multiSelect->item(i);
-						backend::PushID(row);
-						if (backend::Selectable(val, sel,
+						if (multi) multi->item(key);
+						backend::PushID(key);
+						if (backend::Selectable(val + "###row", sel,
 								selectableflags::SpanAllColumns | selectableflags::AllowDoubleClick,
 								Vec2{0.0f, line})) {
-							if (multiSelect) { /* 原生 Begin/EndMultiSelect 负责写入 */ }
-							else if (selection) selection->click(row, backend::IO().keyCtrl, backend::IO().keyShift);
-							else if (selected) *selected = row;
+							if (multi) { /* 原生 Begin/EndMultiSelect 负责写入 */ }
+							else if (selection) rows_.click(*selection, i, backend::IO().keyCtrl, backend::IO().keyShift);
+							else if (selected) *selected = key;
 							if (backend::IsMouseDoubleClicked() && onActivate) onActivate(row);
 						}
 						backend::PopID();
@@ -768,52 +1057,80 @@ struct DataTable {
 				}
 			}
 		}
-		if (multiSelect) multiSelect->end();
+		if (multi) multi->end(&rows_);
 		backend::EndTable();
 	}
 
 	// 排序后的行索引（测试可直接用）
 	void ensureOrder() {
 		if (static_cast<int>(order.size()) != rowCount) {
-			order.resize(static_cast<std::size_t>(rowCount));
-			for (int i = 0; i < rowCount; ++i) order[static_cast<std::size_t>(i)] = i;
+			std::vector<int> rows(std::max(0, rowCount.get()));
+			std::iota(rows.begin(), rows.end(), 0);
+			order = std::move(rows);
 		}
 	}
 
 	void rebuildOrder(const SortState& specs) {
-		ensureOrder();
-		if (specs.specs.empty() || !cell) return;
+		// 空映射表示原始行序。未要求排序时不创建 N 项排列，也不遍历单元格。
+		if (specs.specs.empty() || specs.specs.front().direction == SortDirection::None) {
+			if (sorted_) order.clear();
+			sorted_ = false;
+			return;
+		}
+		if (!cell) return;
 		const SortSpec& spec = specs.specs[0];
 		const int col = spec.columnUserId - 1;
 		if (col < 0 || col >= static_cast<int>(headers.size())) return;
+		ensureOrder();
 		const bool asc = spec.direction != SortDirection::Descending;
 		// key 一次性抽取：旧实现比较器里调 cell()，2*n*log n 次 std::function 调用 + string 分配。
 		// 这里每行只取一次，比较阶段只读缓存；stable_sort 让同 key 保持当前显示顺序（与旧行为一致）。
 		std::vector<std::pair<std::string, int>> keys;
 		keys.reserve(order.size());
-		for (const int row : order) keys.emplace_back(cell(row, col), row);
+		for (const int row : order) {
+			if (row < 0 || row >= rowCount) throw std::invalid_argument("MKUI: invalid sort row");
+			keys.emplace_back(cell(row, col), row);
+		}
 		std::stable_sort(keys.begin(), keys.end(), [asc](const auto& a, const auto& b) {
 			return asc ? detail::cellLess(a.first, b.first) : detail::cellLess(b.first, a.first);
 		});
-		for (std::size_t i = 0; i < keys.size(); ++i) {
-			order[i] = keys[i].second;
-		}
+		std::vector<int> sorted;
+		sorted.reserve(keys.size());
+		for (const auto& key : keys) sorted.push_back(key.second);
+		order = std::move(sorted);
+		sorted_ = true;
 	}
 
-	std::vector<int> order;
+	Property<std::vector<int>, Dirty::Structure> order;
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+private:
+	detail::RowProjection rows_;
+	detail::RowAnchor anchor_;
+	bool project() { return rows_.ready(rowCount, rowKeys, order.empty() ? nullptr : &order); }
+	float stride() const {
+		const float line = rowHeight > 0.f ? rowHeight.get() : backend::GetTextLineHeightWithSpacing();
+		return std::max(line, backend::GetTextLineHeight()) + 2 * backend::Style().cellPadding.y;
+	}
+	int count_ = -1;
+	bool sorted_{};
+	std::uint64_t keysRevision_{}, cellRevision_{}, headerRevision_{};
 };
 
 // ============ 颜色控件与位标志 ============
 
 inline void setColorEditOptions(ColorEditFlags flags) { backend::SetColorEditOptions(flags); }
 
-template<FixedString Id>
-struct ColorEdit3 {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct ColorEdit3;
+
+template<FixedString Id, class R, class... Bases>
+struct ColorEdit3<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	std::array<float, 3>* color = nullptr;
-	ColorEditFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, color, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<std::array<float, 3>*, Dirty::Paint> color{nullptr};
+	Property<ColorEditFlags, Dirty::Paint> flags{0};
 
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 260.0f, detail::frameH()}; }
 	Policy policy() const { return Policy{}; }
@@ -822,15 +1139,20 @@ struct ColorEdit3 {
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
 		detail::colorEdit3Native(name, color->data(), flags);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct ColorEdit4 {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct ColorEdit4;
+
+template<FixedString Id, class R, class... Bases>
+struct ColorEdit4<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	std::array<float, 4>* color = nullptr;
-	ColorEditFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, color, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<std::array<float, 4>*, Dirty::Paint> color{nullptr};
+	Property<ColorEditFlags, Dirty::Paint> flags{0};
 
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 260.0f, detail::frameH()}; }
 	Policy policy() const { return Policy{}; }
@@ -839,15 +1161,20 @@ struct ColorEdit4 {
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
 		backend::ColorEdit4(name, color->data(), flags);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct ColorPicker3 {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct ColorPicker3;
+
+template<FixedString Id, class R, class... Bases>
+struct ColorPicker3<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	std::array<float, 3>* color = nullptr;
-	ColorEditFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, color, flags); }
+	Property<std::string, Dirty::Measure> name;
+	Property<std::array<float, 3>*, Dirty::Paint> color{nullptr};
+	Property<ColorEditFlags, Dirty::Paint> flags{0};
 
 	Size hint(const Size&) const { return Size{260.0f, 320.0f}; }
 	Policy policy() const { return Policy{}; }
@@ -856,16 +1183,21 @@ struct ColorPicker3 {
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
 		detail::colorPicker3Native(name, color->data(), flags);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct ColorPicker4 {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct ColorPicker4;
+
+template<FixedString Id, class R, class... Bases>
+struct ColorPicker4<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	std::array<float, 4>* color = nullptr;
-	ColorEditFlags flags = 0;
-	const std::array<float, 4>* refColor = nullptr;
+	void bindProperties(detail::PropertyLink link) { link(name, color, flags, refColor); }
+	Property<std::string, Dirty::Measure> name;
+	Property<std::array<float, 4>*, Dirty::Paint> color{nullptr};
+	Property<ColorEditFlags, Dirty::Paint> flags{0};
+	Property<const std::array<float, 4>*, Dirty::Paint> refColor{nullptr};
 
 	Size hint(const Size&) const { return Size{260.0f, 320.0f}; }
 	Policy policy() const { return Policy{}; }
@@ -874,22 +1206,27 @@ struct ColorPicker4 {
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
 		detail::colorPicker4Native(name, color->data(), flags, refColor ? refColor->data() : nullptr);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 
-template<FixedString Id>
-struct ColorButton {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct ColorButton;
+
+template<FixedString Id, class R, class... Bases>
+struct ColorButton<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string idname;
-	Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
-	ColorEditFlags flags = 0;
-	Vec2 size{0.0f, 0.0f};
+	void bindProperties(detail::PropertyLink link) { link(idname, color, flags, size); }
+	Property<std::string, Dirty::Paint> idname;
+	Property<Vec4, Dirty::Paint> color{Vec4{1.0f, 1.0f, 1.0f, 1.0f}};
+	Property<ColorEditFlags, Dirty::Paint> flags{0};
+	Property<Vec2, Dirty::Measure> size{Vec2{0.0f, 0.0f}};
 	std::function<void()> onClick;
 
 	Size hint(const Size&) const {
-		const float side = size.y > 0.0f ? size.y : backend::GetFrameHeight();
-		return Size{size.x > 0.0f ? size.x : side, side};
+		const float side = size.get().y > 0.0f ? size.get().y : backend::GetFrameHeight();
+		return Size{size.get().x > 0.0f ? size.get().x : side, side};
 	}
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) {
@@ -898,15 +1235,20 @@ struct ColorButton {
 			: std::string_view(idname);
 		if (backend::ColorButton(cid, color, flags, size) && onClick) onClick();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct CheckboxFlags {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct CheckboxFlags;
+
+template<FixedString Id, class R, class... Bases>
+struct CheckboxFlags<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string name;
-	int* flags = nullptr;
-	int mask = 1;
+	void bindProperties(detail::PropertyLink link) { link(name, flags, mask); }
+	Property<std::string, Dirty::Measure> name;
+	Property<int*, Dirty::Paint> flags{nullptr};
+	Property<int, Dirty::Paint> mask{1};
 
 	Size hint(const Size&) const {
 		const float w = backend::CalcTextSize(name).x
@@ -917,6 +1259,7 @@ struct CheckboxFlags {
 	void draw(const Rect&) {
 		if (flags) backend::CheckboxFlags(name, flags, mask);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 

@@ -1,63 +1,96 @@
-// 教程 09：多窗口与共享状态。文档：lessons/lesson-09-multi-window.md
-// 主窗口 + 检查器子窗口（mountChild：父关随关、子 X 只隐藏），共享状态经引擎注册表联动。
-//
-// 模块化：依赖来自 import std; / import mkui;，接口单元导出 run()。
+// 教程 09：主窗口拥有状态，检查器按窗口 ID 读取，父窗口关闭后一起退出。
 export module mkui_tutorial.lesson09;
-
 import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
 
-// 共享状态：主窗口构造时创建并注册进引擎，任何窗口都能取到同一实例
 struct AppState {
-	int clicks = 0;
+	int clicks{};
 	float volume = 0.5f;
 };
 
+namespace DashboardUI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		label("intro"_id, ""),
+		labelText("stats"_id),
+		button("count"_id, ""),
+		sliderF("vol"_id),
+		button("show"_id, ""));
+}
+using View = decltype(layout())::View;
+}
+
+struct Dashboard {
+	AppState state;
+	Mk::WindowId inspector;
+	DashboardUI::View window;
+
+	explicit Dashboard(Mk::window& win) : window(win.mountLayout(DashboardUI::layout())) {
+		window["intro"_id].text = "检查器关闭时隐藏，主窗口关闭时两者一起退出。";
+		window["stats"_id].name = "主窗口统计";
+		window["stats"_id].valueFn = [this] {
+			return std::format("帧 {} | 点击 {} | 音量 {:.0f}%", window.frameIndex(), state.clicks, state.volume * 100);
+		};
+		window["count"_id].label = "计数";
+		window["count"_id].onClick = [this] { ++state.clicks; refreshInspector(); };
+		window["vol"_id].name = "音量";
+		window["vol"_id].value = &state.volume;
+		window["vol"_id].onChange = [this](float) { refreshInspector(); };
+		window["show"_id].label = "显示检查器";
+		window["show"_id].onClick = [this] {
+			if (auto* child = Mk::engine().getWindow(inspector)) child->show();
+		};
+	}
+
+	void refreshInspector() {
+		if (auto* child = Mk::engine().getWindow(inspector)) child->requestFrame();
+	}
+};
+
+namespace InspectorUI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("ins"_id).children(
+		label("title"_id, ""),
+		labelText("stats"_id),
+		progressBar("bar"_id));
+}
+using View = decltype(layout())::View;
+}
+
+struct Inspector {
+	Mk::WindowId owner;
+	InspectorUI::View window;
+
+	explicit Inspector(Mk::window& win) : window(win.mountLayout(InspectorUI::layout())) {
+		win.onCloseRequest([this] { return onCloseRequest(); });
+		window["title"_id].text = "检查器读取主窗口的状态";
+		window["stats"_id].name = "状态";
+		window["stats"_id].valueFn = [this] {
+			auto* host = Mk::engine().find<Dashboard>(owner);
+			return host ? std::format("点击 {} 次 | 本窗口帧 {}", host->state.clicks, window.frameIndex()) : "-";
+		};
+		window["bar"_id].fractionFn = [this] {
+			auto* host = Mk::engine().find<Dashboard>(owner);
+			return host ? host->state.volume : 0.0f;
+		};
+		window["bar"_id].overlay = "音量";
+	}
+
+	Mk::CloseAction onCloseRequest() const { return Mk::CloseAction::Hide; }
+};
+
 export int run() {
-	Mk::MainWindow<Mk::window, AppState> mainWindow("教程09：多窗口", 1100, 800);
-	AppState& s = mainWindow.state<AppState>();
-
-	VBox<Id("root"),
-		Label<Id("intro")>,
-		LabelText<Id("stats")>,
-		Button<Id("count")>,
-		SliderF<Id("vol")>>
-		root;
-
-	root.at<Id("intro")>().text = "关闭主窗口会带着检查器一起退出；检查器点 X 只是隐藏";
-	root.at<Id("stats")>().name = "主窗口统计";
-	root.at<Id("stats")>().valueFn = [&] {
-		return "帧 " + std::to_string(mainWindow.frameIndex()) + " | 点击 " + std::to_string(s.clicks)
-			+ " | 音量 " + std::to_string(static_cast<int>(s.volume * 100.0f)) + "%";
-	};
-	root.at<Id("count")>().label = "计数（检查器里同步看得到）";
-	root.at<Id("count")>().onClick = [&] { ++s.clicks; };
-	root.at<Id("vol")>().name = "音量（共享状态）";
-	root.at<Id("vol")>().value = &s.volume;
-
-	// —— 检查器子窗口：独立上下文，同一份共享状态 ——
-	Mk::window inspector("检查器", 460, 640);
-	AppState& is = Mk::mkui<Mk::window>::RegistrationWindow().state<AppState>();
-
-	VBox<Id("ins"), Label<Id("insTitle")>, LabelText<Id("insStats")>, ProgressBar<Id("insBar")>>
-		ins;
-	ins.at<Id("insTitle")>().text = "检查器：读取同一份 AppState";
-	ins.at<Id("insStats")>().name = "状态";
-	ins.at<Id("insStats")>().valueFn = [&] {
-		return "点击 " + std::to_string(is.clicks) + " 次；本窗口帧 " + std::to_string(inspector.frameIndex());
-	};
-	ins.at<Id("insBar")>().fraction = &is.volume;
-	ins.at<Id("insBar")>().overlay = "音量";
-
-	inspector.setCentralWidget(ins);
-	inspector.setCloseHides(true);       // 检查器点 X 只隐藏，不退出程序
-
-	mainWindow.mountChild(inspector);    // 主窗口关闭时检查器随之一并退出
-
-	mainWindow.setCentralWidget(root);
-
-	Mk::mkui<Mk::window>::run();
-	return 0;
+	auto& engine = Mk::engine();
+	auto main = engine.create<Dashboard>("教程09：多窗口", 1100, 800);
+	auto inspector = main.createChild<Inspector>("检查器", Mk::Floating().size(460, 640).center());
+	main.get()->inspector = inspector.id();
+	inspector.get()->owner = main.id();
+	main.show();
+	inspector.show();
+	return engine.run();
 }

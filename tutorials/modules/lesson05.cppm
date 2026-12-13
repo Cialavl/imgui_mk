@@ -9,84 +9,96 @@ import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
 
-export int run() {
-	Mk::MainWindow<> mainWindow("教程05：组合与装饰件", 1280, 800);
+namespace Lesson05UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		separatorText("sec1"_id),
+		row("row1"_id).children(
+			checkBox("mute"_id),
+			checkBox("admin"_id),
+			sliderF("vol"_id)),
+		textColored("dangerText"_id),
+		separatorText("sec2"_id),
+		row("row2"_id).children(
+			button("btnA"_id, ""),
+			button("btnB"_id, "")),
+		labelText("ltA"_id),
+		labelText("ltB"_id),
+		itemWidth("iw"_id, inputText<64>("iwIn"_id)),
+		tooltip("tip"_id, colored("col"_id, indent("ind"_id, label("nested"_id, "")))),
+		ellipsisLabel("path"_id),
+		dragF("advDrag"_id),
+		labelText("ltFrame"_id));
+}
+using View = decltype(layout())::View;
+}
 
+struct Lesson05 {
 	bool mute = false, showAdvanced = false, isAdmin = false;
 	float volume = 0.6f, dragV = 1.0f;
 	int clicksA = 0, clicksB = 0;
 	const std::string longPath =
 		"C:\\Examples\\Documents\\projects\\very\\deep\\dir\\file.txt";
-
 	// 原 When<danger> / When<adv> 包装删除：子控件直接进树，显隐用 setVisibleFn
-	VBox<Id("root"),
-		SeparatorText<Id("sec1")>,
-		HBox<Id("row1"),
-			CheckBox<Id("mute")>,
-			CheckBox<Id("admin")>,
-			SliderF<Id("vol")>>,
-		TextColored<Id("dangerText")>,
-		SeparatorText<Id("sec2")>,
-		HBox<Id("row2"), Button<Id("btnA")>, Button<Id("btnB")>>,
-		LabelText<Id("ltA")>,
-		LabelText<Id("ltB")>,
-		ItemWidth<Id("iw"), InputText<Id("iwIn"), 64>>,
-		Tooltip<Id("tip"), Colored<Id("col"), Indent<Id("ind"), Label<Id("nested")>>>>,
-		EllipsisLabel<Id("path")>,
-		DragF<Id("advDrag")>,
-		LabelText<Id("ltFrame")>>
-		root;
+	Lesson05UI::View window;
 
-	root.at<Id("sec1")>().name = "disabled vs 显隐";
-	root.at<Id("row1"), Id("mute")>().name = "静音";
-	root.at<Id("row1"), Id("mute")>().checked = &mute;
-	root.at<Id("row1"), Id("admin")>().name = "管理员模式";
-	root.at<Id("row1"), Id("admin")>().checked = &isAdmin;
-	root.at<Id("row1"), Id("vol")>().name = "音量（静音时禁用，仍渲染）";
-	root.at<Id("row1"), Id("vol")>().value = &volume;
+	explicit Lesson05(Mk::window& win) : window(win.mountLayout(Lesson05UI::layout())) {
+		auto& mainWindow = win;
+		window["sec1"_id].name = "disabled vs 显隐";
+		window["row1"_id]["mute"_id].name = "静音";
+		window["row1"_id]["mute"_id].checked = &mute;
+		window["row1"_id]["admin"_id].name = "管理员模式";
+		window["row1"_id]["admin"_id].checked = &isAdmin;
+		window["row1"_id]["vol"_id].name = "音量（静音时禁用，仍渲染）";
+		window["row1"_id]["vol"_id].value = &volume;
 
-	root.at<Id("dangerText")>().text = "危险操作：仅管理员可见（setVisibleFn 整段隐藏）";
-	root.at<Id("dangerText")>().color = Vec4(0.9f, 0.4f, 0.4f, 1.0f);
+		window["dangerText"_id].text = "危险操作：仅管理员可见（setVisibleFn 整段隐藏）";
+		window["dangerText"_id].color = Vec4(0.9f, 0.4f, 0.4f, 1.0f);
 
-	root.at<Id("sec2")>().name = "装饰件嵌套";
-	root.at<Id("row2"), Id("btnA")>().label = "确认 A";
-	root.at<Id("row2"), Id("btnA")>().onClick = [&] { ++clicksA; };
-	root.at<Id("row2"), Id("btnB")>().label = "确认 B";
-	root.at<Id("row2"), Id("btnB")>().onClick = [&] { ++clicksB; };
-	root.at<Id("ltA")>().name = "A 点击";
-	root.at<Id("ltA")>().valueFn = [&] { return std::to_string(clicksA); };
-	root.at<Id("ltB")>().name = "B 点击";
-	root.at<Id("ltB")>().valueFn = [&] { return std::to_string(clicksB); };
+		window["sec2"_id].name = "装饰件嵌套";
+		window["row2"_id]["btnA"_id].label = "确认 A";
+		window["row2"_id]["btnA"_id].onClick = [&] { ++clicksA; };
+		window["row2"_id]["btnB"_id].label = "确认 B";
+		window["row2"_id]["btnB"_id].onClick = [&] { ++clicksB; };
+		window["ltA"_id].name = "A 点击";
+		window["ltA"_id].valueFn = [&] { return std::to_string(clicksA); };
+		window["ltB"_id].name = "B 点击";
+		window["ltB"_id].valueFn = [&] { return std::to_string(clicksB); };
 
-	root.at<Id("iw")>().width = 220.0f;
-	root.at<Id("iw")>().child.name = "定宽 220";
-	root.at<Id("iw")>().child.setName("A");
+		window["iw"_id].width = 220.0f;
+		window["iw"_id].child.name = "定宽 220";
+		window["iw"_id].child.setName("A");
 
-	// 装饰件是单子容器：逐层 child 取下去（tip → colored → indent → label）
-	auto& tip = root.at<Id("tip")>();
-	tip.text = "三层嵌套：colored+indent+tooltip";
-	auto& colored = tip.child;
-	colored.color = Vec4(0.4f, 0.9f, 0.6f, 1.0f);
-	auto& indent = colored.child;
-	indent.amount = 24.0f;
-	indent.child.text = "悬停我可看提示：colored+indent+tooltip";
+		// 装饰件是单子容器：逐层 child 取下去（tip → colored → indent → label）
+		auto& tip = window["tip"_id];
+		tip.text = "三层嵌套：colored+indent+tooltip";
+		auto& colored = tip.child;
+		colored.color = Vec4(0.4f, 0.9f, 0.6f, 1.0f);
+		auto& indent = colored.child;
+		indent.amount = 24.0f;
+		indent.child.text = "悬停我可看提示：colored+indent+tooltip";
 
-	root.at<Id("path")>().text = longPath;
+		window["path"_id].text = longPath;
 
-	root.at<Id("advDrag")>().name = "高级参数";
-	root.at<Id("advDrag")>().value = &dragV;
+		window["advDrag"_id].name = "高级参数";
+		window["advDrag"_id].value = &dragV;
 
-	root.at<Id("ltFrame")>().name = "帧";
-	root.at<Id("ltFrame")>().valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
-	setVisibleFn(root.at<Id("dangerText")>(), [&] { return isAdmin; });
-	setVisibleFn(root.at<Id("advDrag")>(), [&] { return showAdvanced; });
-	root.at<Id("row1"), Id("mute")>().onChange = [&](bool v) {
-		setEnabled(root.at<Id("row1"), Id("vol")>(), !v);   // 原 .state.enabled
-	};
+		window["ltFrame"_id].name = "帧";
+		window["ltFrame"_id].valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
+		setVisibleFn(window["dangerText"_id], [&] { return isAdmin; });
+		setVisibleFn(window["advDrag"_id], [&] { return showAdvanced; });
+		window["row1"_id]["mute"_id].onChange = [&](bool v) {
+			setEnabled(window["row1"_id]["vol"_id], !v);   // 原 .state.enabled
+		};
+	}
+};
 
-	mainWindow.setCentralWidget(root);
-
-	Mk::mkui<Mk::window>::run();
-	return 0;
+export int run() {
+	auto& engine = Mk::engine();
+	auto screen = engine.create<Lesson05>("教程05：组合与装饰件", 1280, 800);
+	screen.show();
+	return engine.run();
 }

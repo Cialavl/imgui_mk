@@ -1,76 +1,48 @@
-# 第 09 课：多窗口编程
+# 第 09 课　多窗口与共享状态
 
-配套程序：`modules/lesson09.cppm` + `src/tutorial09_multiwindow.cpp`，构建目标 `tutorial09`。
-每个顶层窗口拥有独立的渲染上下文（GLFW 窗口与 ImGui 上下文由 `window::Impl`
-在实现单元里持有）；窗口之间不共享控件树，但可以共享**外置状态**或引擎注册表中的
-共享对象，从而实时联动。
+[配套程序](../modules/lesson09.cppm) 用一个主窗口和一个检查器展示同一组点击次数和音量。主窗口可以修改数据，检查器负责读取。
 
 ## §9.1 创建子窗口
 
 ```cpp
-Mk::window inspector("Inspector", 420, 640);
-inspector.setAutoScaleFont(true);
+auto& engine = Mk::engine();
+auto main = engine.create<Dashboard>("教程09：多窗口", 1100, 800);
+auto inspector = main.createChild<Inspector>("检查器", Mk::Floating().size(460, 640).center());
+main.get()->inspector = inspector.id();
+inspector.get()->owner = main.id();
+main.show();
+inspector.show();
+return engine.run();
 ```
 
-`Mk::window` 构造即创建原生窗口并注册进 `Mk::mkui<Mk::window>` 引擎；
-`MainWindow` 只是"创建 + 转发 API + 挂中央视图"的便捷组件，二者可混用。
+`createChild` 确定父子关系，`Floating` 决定承载方式。改成 `Mk::Embedded::right(320)` 可以让检查器停靠在父窗口右侧。子窗口也可在运行中调用 `floatOut` 或 `dock`，期间保留逻辑 ID。
 
-## §9.2 wg2 中央挂载
+## §9.2 每个窗口拥有自己的控件树
 
-```cpp
-VBox<Id("ins"), Label<Id("title")>, LabelText<Id("stats")>> insRoot;
-inspector.setCentralWidget(insRoot);
-```
-
-`setCentralWidget` 保存根对象地址，窗口每帧自动 `layout(root, contentRect)`，
-应用侧零回调。需要"每帧逻辑"（拉数据、计时、动画推进）时用注册式回调，
-不要往树里塞伪控件：
-
-```cpp
-inspector.onFrame([&] { /* 每帧、布局之前执行，改状态后本帧几何立即用新值 */ });
-```
+`Dashboard` 保存 `DashboardUI::View window`，`Inspector` 保存 `InspectorUI::View window`。两个构造函数分别通过 `win.mountLayout(...)` 创建本窗内容并绑定事件和值。每个窗口有自己的事件通道、帧计数和调度节奏。
 
 ## §9.3 共享状态
 
-两种做法：
+`Dashboard` 持有 `AppState state`。检查器只保存主窗口 ID，在 UI 线程按需读取当前实例。
 
 ```cpp
-// A. 简单共享：两个窗口的控件绑同一批外部变量（变量须活过 run()）
-float volume = 0.6f;
-root.at<Id("volume")>().value = &volume;
-insRoot.at<Id("volume")>().value = &volume;
-
-// B. 引擎注册表：主窗口构造时创建并注册，任何窗口都能取到同一实例
-struct AppState { int clicks = 0; float volume = 0.5f; };
-
-Mk::MainWindow<Mk::window, AppState> mainWindow("主窗口", 1100, 800);
-AppState& s = mainWindow.state<AppState>();
-AppState& same = Mk::mkui<Mk::window>::RegistrationWindow().state<AppState>();
+window["bar"_id].fractionFn = [this] {
+    auto* host = Mk::engine().find<Dashboard>(owner);
+    return host ? host->state.volume : 0.0f;
+};
 ```
 
-B 方案不要求变量在 `main` 栈上，适合 gallery 那种"30 个页面共享主题/设置"的场景；
-未注册就取用会抛异常（fail-fast），比空指针更早暴露装配顺序问题。
+主窗口更新数据后调用 `refreshInspector()`，通过 `getWindow(inspector)` 取回检查器并调用 `requestFrame()`。检查器即使处于空闲状态也能看到更新。窗口失效时跳过本次通知。后台线程用 `handle.endpoint<Message>()`，避免跨线程访问界面对象。
 
-## §9.4 挂载与隐藏
+## §9.4 隐藏与退出
 
 ```cpp
-// 子窗口挂到父窗口：父关闭 → 子跟随关闭；子窗口点 X = 隐藏（生命周期随父）
-mainWindow.mountChild(inspector);
-
-inspector.setCloseHides(true);   // X 否决模式：点 X 只隐藏
-inspector.hide();                // 程序主动隐藏
-inspector.show();                // 重新显示
-const bool alive = inspector.valid();
-const bool shown = inspector.visible();
-
-// 原生句柄只作诊断/打印：返回 std::uintptr_t（关闭后为 0），不再暴露原生指针类型
-const std::uintptr_t h = inspector.nativeWindowHandle();
+win.onCloseRequest([] { return Mk::CloseAction::Hide; });
 ```
 
-检查器窗口的典型模式：`setCloseHides(true)` + 主窗口 `mountChild(inspector)`，
-用户点 X 只是隐藏；主窗口关闭时引擎会带着子窗口一起退出。
+检查器收到关闭请求时返回 `Hide`，保持窗口和订阅。主窗口的“显示检查器”按钮调用 `show()` 恢复它。主窗口真正退出时，引擎先清理检查器，再销毁主窗口的状态。此时不会因检查器的隐藏策略而阻止退出。
 
 ## 练习
 
-在两个窗口各放一个 `SliderF` 和 `LabelText`，全部绑定 `volume`；
-再把 `LabelText` 换成 `ProgressBar`，观察两个窗口是否同帧刷新。
+1. 隐藏检查器后多次点击计数按钮，重新显示时核对数值。
+2. 新建第二个独立主窗口及其检查器，验证两组状态互不影响。

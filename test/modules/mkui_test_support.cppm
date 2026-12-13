@@ -2,7 +2,7 @@ export module mkui_test_support;
 import std;
 import mkui;
 
-// 测试夹具模块：离线 ImGui 上下文 + 帧循环 + 输入注入（不依赖 GLFW/GL）。
+// 测试夹具模块：离线 ImGui 上下文 + 帧循环 + 输入注入（不依赖 原生窗口）。
 // 公开接口用框架类型；原生上下文/字体图集等白盒操作在实现单元里完成。
 // 白盒用例可以直接调用 Mk::wg2::backend:: 的框架化入口（随 mkui 导出）。
 
@@ -20,6 +20,7 @@ void addDefaultFont(float sizePixels);
 void setupOfflineRenderer();
 void setAtlasTextureId(std::uint64_t id);
 std::uint64_t lastDrawTextureId();
+int checkMarkVertices();
 int fontCount();
 Mk::wg2::FontHandle fontAt(int index);
 Mk::wg2::FontHandle defaultFontHandle();
@@ -173,15 +174,7 @@ struct CaptureProbe {
 	Mk::wg2::ChromeSlot chromeSlot{};
 };
 
-// ============ 引擎层假窗口（不创建 GLFW/GL） ============
-
-struct SharedState {
-	int counter = 7;
-};
-
-struct OtherState {
-	double value = 0.0;
-};
+// ============ 引擎层假窗口（不创建 原生窗口） ============
 
 struct LoopImpl {
 	int renderCount = 0;
@@ -191,25 +184,6 @@ struct LoopImpl {
 	bool shouldClose() const { return closed || maxRenders == 0 || renderCount >= maxRenders; }
 	void close() { closed = true; }
 };
-struct LoopWindow { using Impl = LoopImpl; };
-
-struct BroadcastImpl {
-	int themes = 0;
-	float lastScale = 0.0f;
-	void requestTheme(const Mk::wg2::Theme&) { ++themes; }
-	void requestRescale(float s) { lastScale = s; }
-	void render() {}
-	bool shouldClose() const { return true; }
-	void close() {}
-};
-struct BroadcastWindow { using Impl = BroadcastImpl; };
-
-struct MinimalImpl {
-	void render() {}
-	bool shouldClose() const { return true; }
-	void close() {}
-};
-struct MinimalWindow { using Impl = MinimalImpl; };
 
 inline bool isValidUtf8(const std::string& s) {
 	std::size_t i = 0;

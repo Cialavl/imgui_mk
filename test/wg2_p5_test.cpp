@@ -42,9 +42,7 @@ TEST(Wg2P5, StyleOverridesAppliedDuringDrawAndRestored) {
 	const float baseRounding = Mk::wg2::backend::Style().frameRounding;
 	const float baseSpacing = Mk::wg2::backend::Style().itemSpacing.y;
 
-	styleOf(probe).rounding = 12.0f;
-	styleOf(probe).text = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
-	styleOf(probe).spacing = Vec2(3.0f, 4.0f);
+	setStyle(probe, {.text = Vec4(1.0f, 0.0f, 0.0f, 1.0f), .rounding = 12.0f, .spacing = Vec2(3.0f, 4.0f)});
 
 	h.layoutFrame(probe, Rect{0.0f, 0.0f, 20.0f, 20.0f});
 
@@ -57,7 +55,7 @@ TEST(Wg2P5, StyleOverridesAppliedDuringDrawAndRestored) {
 
 TEST(Wg2P5, StyleOfReturnsSameSlotAndClearWorks) {
 	StyleProbe probe;
-	styleOf(probe).rounding = 3.0f;
+	setStyle(probe, {.rounding = 3.0f});
 	ASSERT_TRUE(styleOf(probe).rounding.has_value());
 	EXPECT_FLOAT_EQ(*styleOf(probe).rounding, 3.0f);
 
@@ -70,7 +68,7 @@ TEST(Wg2P5, CompositeStyleReachesRoot) {
 	StyleComposite comp;
 	const float baseRounding = Mk::wg2::backend::Style().frameRounding;
 
-	styleOf(comp).rounding = 9.0f;
+	setStyle(comp, {.rounding = 9.0f});
 	h.layoutFrame(comp, Rect{0.0f, 0.0f, 50.0f, 50.0f});
 
 	EXPECT_FLOAT_EQ(comp.root.rounding, 9.0f);   // 组合控件：样式作用到 root

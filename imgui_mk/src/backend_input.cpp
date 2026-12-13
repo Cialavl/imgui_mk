@@ -86,63 +86,108 @@ bool InputTextMultiline(std::string_view label, char* buf, std::size_t bufSize, 
 
 // ============ 标量 / 滑块 / 拖拽 ============
 
+const char* NumericFormat(ScalarDataType type, const char* format) {
+	if (!format) return nullptr;
+	// ImGui 把调用方格式传给 printf 系列。拒绝额外参数、动态宽度和不匹配的类型。
+	std::string_view rest(format);
+	bool converted = false;
+	auto consume = [&](char c) {
+		if (!rest.starts_with(c)) return false;
+		rest.remove_prefix(1);
+		return true;
+	};
+	auto digits = [&] {
+		unsigned n = 0;
+		while (!rest.empty() && rest.front() >= '0' && rest.front() <= '9') {
+			n = n * 10 + (rest.front() - '0');
+			if (n > 512) return false;
+			rest.remove_prefix(1);
+		}
+		return true;
+	};
+	while (!rest.empty()) {
+		auto pos = rest.find('%');
+		if (pos == rest.npos) break;
+		rest.remove_prefix(pos + 1);
+		if (consume('%')) continue;
+		if (converted) return nullptr;
+		converted = true;
+		while (!rest.empty() && std::string_view("-+ #0").contains(rest.front())) rest.remove_prefix(1);
+		if (!digits() || (consume('.') && !digits())) return nullptr;
+		const bool floating = type == ScalarDataType::Float || type == ScalarDataType::Double;
+		if (floating) {
+			consume('l');
+		} else if (type == ScalarDataType::S64 || type == ScalarDataType::U64) {
+			if (rest.starts_with("ll")) rest.remove_prefix(2);
+			else if (rest.starts_with("I64")) rest.remove_prefix(3);
+			else return nullptr;
+		} else if (consume('h')) consume('h');
+		const std::string_view conversions = floating ? "aAeEfFgG" : "diuoxX";
+		if (rest.empty() || !conversions.contains(rest.front())) return nullptr;
+		rest.remove_prefix(1);
+	}
+	return format;
+}
+
 bool InputScalar(std::string_view label, ScalarDataType dataType, void* data,
 	const void* step, const void* stepFast, const char* format, InputTextFlags flags) {
 	std::string l(label);
-	return ImGui::InputScalar(l.c_str(), toImGuiDataType(dataType), data, step, stepFast, format,
+	return ImGui::InputScalar(l.c_str(), toImGuiDataType(dataType), data, step, stepFast, NumericFormat(dataType, format),
 		toImGuiInputTextFlags(flags));
 }
 bool InputScalarN(std::string_view label, ScalarDataType dataType, void* data, int components,
 	const void* step, const void* stepFast, const char* format, InputTextFlags flags) {
 	std::string l(label);
-	return ImGui::InputScalarN(l.c_str(), toImGuiDataType(dataType), data, components, step, stepFast, format,
+	return ImGui::InputScalarN(l.c_str(), toImGuiDataType(dataType), data, components, step, stepFast, NumericFormat(dataType, format),
 		toImGuiInputTextFlags(flags));
 }
 bool SliderScalar(std::string_view label, ScalarDataType dataType, void* data, const void* min, const void* max,
 	const char* format, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::SliderScalar(l.c_str(), toImGuiDataType(dataType), data, min, max, format,
+	return ImGui::SliderScalar(l.c_str(), toImGuiDataType(dataType), data, min, max, NumericFormat(dataType, format),
 		toImGuiSliderFlags(flags));
 }
 bool SliderScalarN(std::string_view label, ScalarDataType dataType, void* data, int components,
 	const void* min, const void* max, const char* format, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::SliderScalarN(l.c_str(), toImGuiDataType(dataType), data, components, min, max, format,
+	return ImGui::SliderScalarN(l.c_str(), toImGuiDataType(dataType), data, components, min, max, NumericFormat(dataType, format),
 		toImGuiSliderFlags(flags));
 }
 bool VSliderScalar(std::string_view label, Vec2 size, ScalarDataType dataType, void* data,
 	const void* min, const void* max, const char* format, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::VSliderScalar(l.c_str(), toIm(size), toImGuiDataType(dataType), data, min, max, format,
+	return ImGui::VSliderScalar(l.c_str(), toIm(size), toImGuiDataType(dataType), data, min, max, NumericFormat(dataType, format),
 		toImGuiSliderFlags(flags));
 }
 bool SliderAngle(std::string_view label, float* valueRad, float degMin, float degMax,
 	const char* format, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::SliderAngle(l.c_str(), valueRad, degMin, degMax, format, toImGuiSliderFlags(flags));
+	return ImGui::SliderAngle(l.c_str(), valueRad, degMin, degMax, NumericFormat(ScalarDataType::Float, format), toImGuiSliderFlags(flags));
 }
 bool DragScalar(std::string_view label, ScalarDataType dataType, void* data, float speed,
 	const void* min, const void* max, const char* format, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::DragScalar(l.c_str(), toImGuiDataType(dataType), data, speed, min, max, format,
+	return ImGui::DragScalar(l.c_str(), toImGuiDataType(dataType), data, speed, min, max, NumericFormat(dataType, format),
 		toImGuiSliderFlags(flags));
 }
 bool DragScalarN(std::string_view label, ScalarDataType dataType, void* data, int components, float speed,
 	const void* min, const void* max, const char* format, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::DragScalarN(l.c_str(), toImGuiDataType(dataType), data, components, speed, min, max, format,
+	return ImGui::DragScalarN(l.c_str(), toImGuiDataType(dataType), data, components, speed, min, max, NumericFormat(dataType, format),
 		toImGuiSliderFlags(flags));
 }
 bool DragFloatRange2(std::string_view label, float* currentMin, float* currentMax, float speed,
 	float min, float max, const char* format, const char* formatMax, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::DragFloatRange2(l.c_str(), currentMin, currentMax, speed, min, max, format, formatMax,
+	return ImGui::DragFloatRange2(l.c_str(), currentMin, currentMax, speed, min, max,
+		NumericFormat(ScalarDataType::Float, format), NumericFormat(ScalarDataType::Float, formatMax),
 		toImGuiSliderFlags(flags));
 }
 bool DragIntRange2(std::string_view label, int* currentMin, int* currentMax, float speed,
 	int min, int max, const char* format, const char* formatMax, SliderFlags flags) {
 	std::string l(label);
-	return ImGui::DragIntRange2(l.c_str(), currentMin, currentMax, speed, min, max, format, formatMax,
+	return ImGui::DragIntRange2(l.c_str(), currentMin, currentMax, speed, min, max,
+		NumericFormat(ScalarDataType::S32, format), NumericFormat(ScalarDataType::S32, formatMax),
 		toImGuiSliderFlags(flags));
 }
 

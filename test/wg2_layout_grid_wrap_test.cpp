@@ -107,3 +107,65 @@ TEST(Wg2Layout, GridWrapOverlayHintAggregate) {
 		EXPECT_FLOAT_EQ(ov.hint(Size{100.0f, 0.0f}).h, 20.0f);
 	});
 }
+
+namespace {
+template<FixedString Key>
+struct WrappingCell : RectProbe<Key> {
+	Size hint(const Size& avail) const {
+		return {this->w, avail.w > 0 && avail.w < this->w ? 30.f : 10.f};
+	}
+};
+}
+
+TEST(Wg2Layout, GridUsesEveryRowAndMeasuresAtAssignedWidth) {
+	Harness h;
+	Grid<"grid", WrappingCell<"a">, WrappingCell<"b">, WrappingCell<"c">> grid;
+	grid.cols = 2;
+	grid.marginX = grid.marginY = 2;
+	grid.spacing = 6;
+	grid.at<"a">().w = grid.at<"b">().w = 10;
+	grid.at<"c">().w = 70;
+	RuntimeGrid<"dynamic"> dynamic;
+	dynamic.cols = 2;
+	dynamic.marginX = dynamic.marginY = 2;
+	dynamic.spacing = 6;
+	WrappingCell<"cell">* last{};
+	for (float width : {10.f, 10.f, 70.f}) {
+		auto cell = std::make_unique<WrappingCell<"cell">>();
+		cell->w = width;
+		last = cell.get();
+		dynamic.add(AnyWidget::own(std::move(cell)));
+	}
+	h.inFrame([&] {
+		auto check = [&](auto& container, const auto& cell) {
+			EXPECT_FLOAT_EQ(container.hint({0, 0}).w, 150);
+			EXPECT_FLOAT_EQ(container.hint({110, 0}).h, 50);
+			layout(container, {0, 0, 110, 50});
+			EXPECT_FLOAT_EQ(cell.last.w, 50);
+			EXPECT_FLOAT_EQ(cell.last.h, 30);
+			EXPECT_FLOAT_EQ(cell.last.y, 18);
+			const int before = cell.drawCount;
+			layout(container, {0, 0, 5, 40});
+			EXPECT_EQ(cell.drawCount, before);
+		};
+		check(grid, grid.at<"c">());
+		check(dynamic, *last);
+	});
+}
+
+TEST(Wg2Layout, OverlayConditionalChildIsExcludedFromMeasurement) {
+	Harness h;
+	Overlay<"layer", RectProbe<"a">, RectProbe<"hidden">> overlay;
+	overlay.marginX = overlay.marginY = 0;
+	overlay.at<"a">().h = 12;
+	overlay.at<"hidden">().h = 82;
+	int pulls{};
+	setVisibleFn(overlay.at<"hidden">(), [&] { ++pulls; return false; });
+	h.inFrame([&] {
+		detail::LayoutScope scope;
+		EXPECT_FLOAT_EQ(overlay.hint({200, 90}).h, 12);
+		layout(overlay, {0, 0, 200, 90});
+	});
+	EXPECT_EQ(pulls, 1);
+	EXPECT_EQ(overlay.at<"hidden">().drawCount, 0);
+}

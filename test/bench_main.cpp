@@ -2,4 +2,9 @@
 import std;
 import mkui_bench;
 
-int main() { return runBench(); }
+int main(int argc, char** argv) {
+	if (argc == 1) return runBench();
+	if (argc != 2 && argc != 5) return 2;
+	return runAcceptanceBench(argv[1], argc == 5 ? std::atoi(argv[2]) : 10,
+		argc == 5 ? std::atoi(argv[3]) : 60, argc == 5 ? std::atoi(argv[4]) : 3);
+}

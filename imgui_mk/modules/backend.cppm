@@ -5,7 +5,7 @@ import :types;
 // Mk::wg2::backend —— 唯一允许接触原生渲染后端的接口层。
 //
 // 本分区只声明「框架类型入/框架类型出」的操作；实现位于 src/backend_*.cpp
-// （实现单元在全局模块片段里包含 imgui.h / glad / GLFW）。
+// （实现单元在全局模块片段里包含 imgui.h / SDL3 / Vulkan）。
 // 公开模块的文件集因此不需要任何第三方头文件，消费方 SDK 只发布模块源码。
 
 export namespace Mk::wg2::backend {
@@ -45,6 +45,7 @@ struct StyleSnapshot {
 	Vec2 windowPadding{};
 	Vec2 framePadding{};
 	Vec2 itemInnerSpacing{};
+	Vec2 cellPadding{};
 	float alpha = 1.0f;
 	float frameRounding = 0.0f;
 	float childRounding = 0.0f;
@@ -328,6 +329,8 @@ bool InputTextWithHint(std::string_view label, std::string_view hint, char* buf,
 	InputTextFlags flags, TextEditCallback callback, void* userData);
 bool InputTextMultiline(std::string_view label, char* buf, std::size_t bufSize, Vec2 size,
 	InputTextFlags flags, TextEditCallback callback, void* userData);
+// 仅接受与实参匹配的单值格式。返回原借用串，nullptr 让原生控件采用默认格式。
+const char* NumericFormat(ScalarDataType type, const char* format);
 bool InputScalar(std::string_view label, ScalarDataType dataType, void* data,
 	const void* step, const void* stepFast, const char* format, InputTextFlags flags);
 bool InputScalarN(std::string_view label, ScalarDataType dataType, void* data, int components,
@@ -351,6 +354,9 @@ bool DragIntRange2(std::string_view label, int* currentMin, int* currentMax, flo
 
 // ============ 引擎（窗口循环） ============
 
+bool AcquireWindowBackend();
+void ReleaseWindowBackend(bool creationFailed = false);
+bool PostEmptyEvent() noexcept;
 void PollEvents();
 void WaitEventsTimeout(double seconds);
 void SleepSeconds(double seconds);

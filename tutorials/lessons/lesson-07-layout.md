@@ -1,15 +1,30 @@
 # 第 07 课：布局系统
 
 配套程序：`modules/lesson07.cppm` + `src/tutorial07_layout.cpp`，构建目标 `tutorial07`。
-wg2 布局容器是编译期模板，子节点经模板参数传入；容器自己实现
-`hint(avail)`（期望尺寸）与 `draw(host)`（求解 + 递归绘制），应用不写布局循环。
+`column` 和 `row` 声明布局方向。控件树由窗口持有，布局容器负责测量子项并分配矩形。
 
-## §7.1 VBox / HBox
+## §7.1 行列布局
 
 ```cpp
-VBox<Id("col"), Label<Id("a")>, Label<Id("b")>> col;
-HBox<Id("row"), Label<Id("l")>, Button<Id("r")>> row;
+namespace WorkUI {
+    auto layout() {
+        using namespace Mk::ui;
+        return column("root"_id).children(
+            row("row"_id).children(
+                label("nav"_id, "导航"),
+                label("main"_id, "正文"),
+                button("side"_id, "工具")),
+            grid("grid"_id, label("a"_id, "A"), label("b"_id, "B")),
+            wrap("wrap"_id, button("c"_id, "C"), button("d"_id, "D")),
+            overlay("ov"_id).children(
+                label("base"_id, "背景"),
+                offset("off"_id, button("b"_id, "按钮"))));
+    }
+    using View = decltype(layout())::View;
+}
 ```
+
+后文在构造函数中配置已挂载的 `WorkUI::View window`，使用 `using namespace Mk::ui;`。
 
 布局分两遍：
 
@@ -21,21 +36,21 @@ HBox<Id("row"), Label<Id("l")>, Button<Id("r")>> row;
 `ItemSpacing` / `WindowPadding`；显式赋值即可局部覆盖：
 
 ```cpp
-root.at<Id("row")>().spacing = 10.0f;
-root.at<Id("row")>().marginX = 0.0f;   // 整行贴边
+window["row"_id].spacing = 10.0f;
+window["row"_id].marginX = 0.0f;   // 整行贴边
 ```
 
 ## §7.2 尺寸覆盖与 stretch
 
-旧教程的 `.state.size.fixedW` / `.state.stretch` 已删除，改成
-`sizeOf()` / `setStretch()` 等自由函数（都接受任意静态控件，包括容器本身）：
+`sizeOf(w)` 只读。`setSizeOverrides(w, size)` 替换整份尺寸覆盖，若要保留其他字段，先复制再修改。`setStretch(w, n)` 负责设置伸缩权重。这些函数都能用于静态控件和容器。
 
 ```cpp
-// widget 泛指任意静态控件/容器；下面用具体路径示例
-sizeOf(root.at<Id("row"), Id("nav")>()).fixedW = 160.0f;   // 固定宽
-sizeOf(widget).fixedWEm = 10.0f;                            // 按字号倍数固定宽（DPI/换字号自动跟随）
-setStretch(root.at<Id("row"), Id("main")>(), 2.0f);         // 伸缩权重 2
-setStretch(root.at<Id("row"), Id("side")>(), 1.0f);         // 伸缩权重 1
+setSizeOverrides(window["row"_id]["nav"_id], {.fixedW = 160.0f});
+auto size = sizeOf(widget);
+size.fixedWEm = 10.0f;  // 按字号倍数固定宽
+setSizeOverrides(widget, size);
+setStretch(window["row"_id]["main"_id], 2.0f);         // 伸缩权重 2
+setStretch(window["row"_id]["side"_id], 1.0f);         // 伸缩权重 1
 
 setMinSize(widget, 120.0f, 0.0f);   // 对应 SizeOverrides::minW/minH
 setMaxSize(widget, 480.0f, 0.0f);
@@ -56,25 +71,16 @@ fixedWEm / fixedHEm  prefWEm / prefHEm  minWEm / minHEm  maxWEm / maxHEm
 ## §7.3 其他布局
 
 ```cpp
-Grid<Id("grid"), A, B, C, D> grid;
-grid.cols = 2;               // 固定列数，行高取该行最大子项
-grid.spacing = 10.0f;
-
-Wrap<Id("wrap"), A, B, C, D> wrap;   // 流式换行（宽度不够自动换行）
-
-SplitH<Id("sh"), A, B> sh;           // HBox 别名（语义化命名）
-SplitV<Id("sv"), A, B> sv;           // VBox 别名
-
-Overlay<Id("ov"), A, B> ov;          // 叠放：所有子项拿同一个矩形
-Offset<Id("off"), Button<Id("b")>> off;   // 平移装饰器：dxEm/dyEm 按字号换算
+window["grid"_id].cols = 2;
+window["grid"_id].spacing = 10.0f;
 ```
 
-`Overlay` 叠放时用 `Offset` 把元素错开（例如把按钮压在文本右下角）：
+`grid` 按固定列数排布，每行高度取本行子项的最大高度。`wrap` 在剩余宽度不足时自动换行。`overlay` 让多个子项共用一个矩形，用 `offset` 把元素错开。
 
 ```cpp
-root.at<Id("ov"), Id("off")>().dxEm = 8.0f;
-root.at<Id("ov"), Id("off")>().dyEm = 1.2f;
-root.at<Id("ov"), Id("off")>().child.label = "浮在上层的按钮";
+window["ov"_id]["off"_id].dxEm = 8.0f;
+window["ov"_id]["off"_id].dyEm = 1.2f;
+window["ov"_id]["off"_id]["b"_id].label = "浮在上层的按钮";
 ```
 
 ## 练习

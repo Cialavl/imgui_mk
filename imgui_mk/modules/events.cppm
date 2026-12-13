@@ -12,95 +12,112 @@ import :style;
 
 export namespace Mk {
 
-// 换肤：框架在 setTheme 时自动广播，组件按需订阅
+// 应用可在当前窗口发布换肤请求。主窗口设置生效后，引擎同步未覆盖主题的窗口。
 struct ThemeChanged {
 	wg2::Theme theme;
 };
 
-class EventBus;
+namespace wg2::detail {
+struct EventHandlers {
+	struct Entry {
+		std::uint64_t id;
+		std::function<void(const void*)> fn;
+		bool active = true;
+	};
+	std::unordered_map<std::type_index, std::vector<std::shared_ptr<Entry>>> entries;
 
-// 订阅句柄：RAII——析构/ reset() 即退订；可移动、不可拷贝。
-// 组件把它作为成员持有，对象销毁时自动解除注册，避免回调进已销毁对象。
+	void remove(std::type_index type, std::uint64_t id) {
+		auto it = entries.find(type);
+		if (it == entries.end()) return;
+		auto pos = std::ranges::find_if(it->second, [id](const auto& entry) { return entry->id == id; });
+		if (pos == it->second.end()) return;
+		auto removed = std::move(*pos);
+		removed->active = false;
+		it->second.erase(pos);
+		if (it->second.empty()) entries.erase(it);
+	}
+};
+} // namespace wg2::detail
+
+// 订阅只弱引用本次注册的表。窗口关闭或整个事件通道清空后，外部句柄自动失效。
 class EventSubscription {
 public:
 	EventSubscription() = default;
 	~EventSubscription() { reset(); }
 	EventSubscription(const EventSubscription&) = delete;
 	EventSubscription& operator=(const EventSubscription&) = delete;
-
-	EventSubscription(EventSubscription&& other) noexcept
-		: m_Bus(other.m_Bus), m_Type(other.m_Type), m_Id(other.m_Id) {
-		other.m_Bus = nullptr;
-	}
+	EventSubscription(EventSubscription&&) noexcept = default;
 	EventSubscription& operator=(EventSubscription&& other) noexcept {
 		if (this != &other) {
 			reset();
-			m_Bus = other.m_Bus;
-			m_Type = other.m_Type;
-			m_Id = other.m_Id;
-			other.m_Bus = nullptr;
+			handlers_ = std::move(other.handlers_);
+			type_ = other.type_;
+			entry_ = std::move(other.entry_);
 		}
 		return *this;
 	}
 
-	void reset();
-	bool valid() const { return m_Bus != nullptr; }
+	void reset() {
+		auto handlers = handlers_.lock();
+		handlers_.reset();
+		if (auto entry = entry_.lock(); handlers && entry) handlers->remove(type_, entry->id);
+		entry_.reset();
+	}
+	bool valid() const {
+		auto entry = entry_.lock();
+		return !handlers_.expired() && entry && entry->active;
+	}
 
 private:
 	friend class EventBus;
-	EventSubscription(EventBus* bus, std::type_index type, std::uint64_t id)
-		: m_Bus(bus), m_Type(type), m_Id(id) {}
+	EventSubscription(const std::shared_ptr<wg2::detail::EventHandlers>& handlers,
+			std::type_index type, const std::shared_ptr<wg2::detail::EventHandlers::Entry>& entry)
+		: handlers_(handlers), type_(type), entry_(entry) {}
 
-	EventBus* m_Bus = nullptr;
-	std::type_index m_Type{typeid(void)};
-	std::uint64_t m_Id = 0;
+	std::weak_ptr<wg2::detail::EventHandlers> handlers_;
+	std::type_index type_{typeid(void)};
+	std::weak_ptr<wg2::detail::EventHandlers::Entry> entry_;
 };
 
 class EventBus {
 public:
-	// 订阅：返回 RAII 句柄（可忽略返回值——句柄析构时退订；需要生命周期控制时存成员）
+	EventBus() = default;
+	EventBus(const EventBus&) = delete;
+	EventBus& operator=(const EventBus&) = delete;
+
 	template<class E>
-	EventSubscription on(std::function<void(const E&)> fn) {
-		const std::uint64_t id = ++m_NextId;
-		m_Handlers[typeid(E)].push_back(Entry{
-			id, [fn = std::move(fn)](const void* p) { fn(*static_cast<const E*>(p)); }});
-		return EventSubscription(this, typeid(E), id);
+	[[nodiscard]] EventSubscription on(std::function<void(const E&)> fn) {
+		if (!handlers_) handlers_ = std::make_shared<wg2::detail::EventHandlers>();
+		auto entry = std::make_shared<wg2::detail::EventHandlers::Entry>();
+		entry->id = ++nextId_;
+		entry->fn = [fn = std::move(fn)](const void* p) { fn(*static_cast<const E*>(p)); };
+		handlers_->entries[typeid(E)].push_back(entry);
+		return EventSubscription(handlers_, typeid(E), entry);
 	}
 
 	template<class E>
-	void emit(const E& e) {
-		const auto it = m_Handlers.find(typeid(E));
-		if (it == m_Handlers.end()) return;
-		auto handlers = it->second;   // 拷贝：回调里允许继续 on/emit
-		for (auto& h : handlers) h.fn(&e);
+	void emit(const E& event) {
+		if (!handlers_) return;
+		auto it = handlers_->entries.find(typeid(E));
+		if (it == handlers_->entries.end()) return;
+		// 只快照注册身份。退订和清空立刻生效，新订阅从下一次 emit 开始接收。
+		std::weak_ptr lifetime = handlers_;
+		using Entry = wg2::detail::EventHandlers::Entry;
+		std::vector<std::weak_ptr<Entry>> batch(it->second.begin(), it->second.end());
+		for (auto& pending : batch) {
+			if (lifetime.expired()) break;
+			if (auto entry = pending.lock(); entry && entry->active) entry->fn(&event);
+		}
 	}
 
-	// 按 (类型, 订阅 id) 退订（EventSubscription 内部使用）
 	void unsubscribe(std::type_index type, std::uint64_t id) {
-		const auto it = m_Handlers.find(type);
-		if (it == m_Handlers.end()) return;
-		auto& vec = it->second;
-		vec.erase(std::remove_if(vec.begin(), vec.end(),
-			[id](const Entry& e) { return e.id == id; }), vec.end());
-		if (vec.empty()) m_Handlers.erase(it);
+		if (handlers_) handlers_->remove(type, id);
 	}
-
-	void clear() { m_Handlers.clear(); }
+	void clear() { handlers_.reset(); }
 
 private:
-	struct Entry {
-		std::uint64_t id = 0;
-		std::function<void(const void*)> fn;
-	};
-	std::unordered_map<std::type_index, std::vector<Entry>> m_Handlers;
-	std::uint64_t m_NextId = 0;
+	std::shared_ptr<wg2::detail::EventHandlers> handlers_;
+	std::uint64_t nextId_{};
 };
-
-inline void EventSubscription::reset() {
-	if (m_Bus) {
-		m_Bus->unsubscribe(m_Type, m_Id);
-		m_Bus = nullptr;
-	}
-}
 
 } // namespace Mk

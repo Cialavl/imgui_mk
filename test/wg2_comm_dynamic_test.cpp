@@ -291,3 +291,181 @@ TEST(Wg2Comm, RuntimeGridRemoveInsideDrawIsDeferred) {
 	h.inFrame([&] { layout(grid, Rect{0.0f, 0.0f, 100.0f, 80.0f}); });
 	EXPECT_EQ(grid.size(), 1u);
 }
+TEST(Wg2Comm, RuntimeVisitSkipsRemovedSiblingsAndDefersDestruction) {
+	RuntimeList<"visiting"> list;
+	auto a = std::make_unique<RectProbe<"a">>();
+	auto b = std::make_unique<RectProbe<"b">>();
+	auto c = std::make_unique<RectProbe<"c">>();
+	auto* first = a.get();
+	auto* last = c.get();
+	list.add(AnyWidget::own(std::move(a)));
+	list.add(AnyWidget::own(std::move(b)));
+	list.add(AnyWidget::own(std::move(c)));
+	Mk::wg2::detail::TreeBinding tree;
+	BorrowedWidget::of(list).bindFn(&list, nullptr, tree);
+	int visits{};
+	nodeOf(list).visitChildren([&](Mk::NodeView current) {
+		if (++visits == 1) {
+			list.removeAt(0);
+			list.removeAt(1);
+			EXPECT_EQ(current.address(), first);
+			list.add(AnyWidget::own(std::make_unique<RectProbe<"d">>()));
+		} else EXPECT_EQ(current.address(), last);
+	});
+	EXPECT_EQ(visits, 2);
+	EXPECT_EQ(list.size(), 2u);
+	tree.reset();
+}
+
+TEST(Wg2Comm, RuntimeClearThenAddSurvivesNextNestedFrame) {
+	Harness h;
+	RuntimeList<"outer"> outer;
+	auto inner = std::make_unique<RuntimeList<"nested">>();
+	auto* target = inner.get();
+	int draws{};
+	auto first = std::make_unique<FnProbe<"first">>();
+	first->fn = [&] {
+		target->clear();
+		auto replacement = std::make_unique<FnProbe<"replacement">>();
+		replacement->fn = [&] { ++draws; };
+		target->add(AnyWidget::own(std::move(replacement)));
+	};
+	inner->add(AnyWidget::own(std::move(first)));
+	outer.add(AnyWidget::own(std::move(inner)));
+	h.layoutFrame(outer, {0, 0, 240, 120});
+	EXPECT_EQ(draws, 0);
+	h.layoutFrame(outer, {0, 0, 240, 120});
+	EXPECT_EQ(draws, 1);
+	h.layoutFrame(outer, {0, 0, 240, 120});
+	EXPECT_EQ(draws, 2);
+}
+
+TEST(Wg2Comm, RuntimeContainersSkipHiddenSlotsAndKeepLookup) {
+	Harness h;
+	RuntimeList<"list"> list;
+	RuntimeGrid<"grid"> grid;
+	grid.cols = 2;
+	auto check = [&](auto& container, bool vertical) {
+		container.spacing = 6;
+		container.marginX = container.marginY = 0;
+		bool shown{};
+		int pulls{};
+		RectProbe<"row">* last{};
+		for (int i = 0; i < 3; ++i) {
+			auto item = std::make_unique<RectProbe<"row">>();
+			last = item.get();
+			item->h = i == 1 ? 80.f : 10.f;
+			if (i == 1) setVisibleFn(*item, [&] { ++pulls; return shown; });
+			auto owned = AnyWidget::own(std::move(item));
+			owned.idname = std::to_string(i);
+			container.add(std::move(owned));
+		}
+		h.inFrame([&] {
+			detail::LayoutScope scope;
+			EXPECT_FLOAT_EQ(container.hint({106, 0}).h, vertical ? 26 : 10);
+			layout(container, {0, 0, 106, 120});
+			EXPECT_FLOAT_EQ(last->last.x, vertical ? 0 : 56);
+			EXPECT_FLOAT_EQ(last->last.y, vertical ? 16 : 0);
+			EXPECT_EQ(pulls, 1);
+		});
+		EXPECT_EQ(container.size(), 3u);
+		ASSERT_NE(container.findById("1"), nullptr);
+		shown = true;
+		h.layoutFrame(container, {0, 0, 106, 120});
+		EXPECT_FLOAT_EQ(last->last.y, vertical ? 102 : 86);
+		EXPECT_EQ(pulls, 2);
+		container.clear();
+	};
+	check(list, true);
+	check(grid, false);
+}
+
+TEST(Wg2Comm, RuntimeListRemovalPreservesAllocatedRowsUntilNextLayout) {
+	Harness h;
+	RuntimeList<"list"> list;
+	list.marginX = list.marginY = 0;
+	list.spacing = 5;
+	bool removed = false;
+	auto first = std::make_unique<FnProbe<"first">>();
+	first->fn = [&] { if (!std::exchange(removed, true)) list.removeAt(1); };
+	list.add(AnyWidget::own(std::move(first)));
+	auto middle = std::make_unique<RectProbe<"middle">>();
+	middle->h = 20;
+	list.add(AnyWidget::own(std::move(middle)));
+	auto last = std::make_unique<RectProbe<"last">>();
+	auto* row = last.get();
+	row->h = 10;
+	list.add(AnyWidget::own(std::move(last)));
+	h.layoutFrame(list, {0, 0, 100, 80});
+	EXPECT_FLOAT_EQ(row->last.y, 30);
+	list.compact();
+	h.layoutFrame(list, {0, 0, 100, 80});
+	EXPECT_FLOAT_EQ(row->last.y, 5);
+}
+
+TEST(Wg2Comm, RuntimeGridRemovalPreservesAllocatedCellsUntilNextLayout) {
+	Harness h;
+	RuntimeGrid<"grid"> grid;
+	grid.cols = 2;
+	grid.marginX = grid.marginY = grid.spacing = 0;
+	auto first = std::make_unique<FnProbe<"first">>();
+	first->fn = [&] { grid.removeAt(1); };
+	grid.add(AnyWidget::own(std::move(first)));
+	grid.add(AnyWidget::own(std::make_unique<RectProbe<"removed">>()));
+	auto last = std::make_unique<RectProbe<"last">>();
+	auto* cell = last.get();
+	cell->h = 20;
+	grid.add(AnyWidget::own(std::move(last)));
+	h.layoutFrame(grid, {0, 0, 100, 80});
+	EXPECT_FLOAT_EQ(cell->last.x, 0);
+	EXPECT_FLOAT_EQ(cell->last.h, 20);
+	h.layoutFrame(grid, {0, 0, 100, 80});
+	EXPECT_FLOAT_EQ(cell->last.x, 50);
+}
+
+TEST(Wg2Comm, RuntimeTabsUseTheMountedChildForVisibility) {
+	Harness h;
+	RuntimeTabs<"tabs"> tabs;
+	auto child = std::make_unique<RectProbe<"tab">>();
+	auto* page = child.get();
+	page->h = 70;
+	auto owned = AnyWidget::own(std::move(child));
+	owned.idname = "tab";
+	tabs.add("first", std::move(owned));
+	auto* item = tabs.findById("tab");
+	ASSERT_NE(item, nullptr);
+	EXPECT_EQ(&widgetChrome(*item), &widgetChrome(*page));
+	setVisible(*item, false);
+	h.inFrame([&] {
+		EXPECT_FLOAT_EQ(tabs.hint({240, 150}).h, 0);
+		layout(tabs, {0, 0, 240, 150});
+	});
+	EXPECT_EQ(page->drawCount, 0);
+	setVisible(*item, true);
+	h.layoutFrame(tabs, {0, 0, 240, 150});
+	EXPECT_EQ(page->drawCount, 1);
+}
+
+TEST(Wg2Comm, AnyWidgetRejectsMovingOrOverwritingAnIndexedChild) {
+	RuntimeList<"host"> list;
+	auto item = AnyWidget::own(std::make_unique<RectProbe<"row">>());
+	item.idname = "row";
+	list.add(std::move(item));
+	detail::TreeBinding binding;
+	BorrowedWidget::of(list).bindFn(&list, nullptr, binding);
+	auto* mounted = list.findById("row");
+	ASSERT_NE(mounted, nullptr);
+	const auto id = mounted->nodeId();
+	ASSERT_TRUE(id);
+	auto replacement = AnyWidget::own(std::make_unique<RectProbe<"other">>());
+	EXPECT_THROW(AnyWidget{std::move(*mounted)}, std::logic_error);
+	EXPECT_THROW(*mounted = std::move(replacement), std::logic_error);
+	EXPECT_TRUE(replacement.valid());
+	EXPECT_EQ(mounted->nodeId(), id);
+	EXPECT_EQ(list.findById("row"), mounted);
+	binding.reset();
+	EXPECT_FALSE(mounted->nodeId());
+	*mounted = std::move(replacement);
+	EXPECT_TRUE(mounted->valid());
+	EXPECT_FALSE(replacement.valid());
+}

@@ -1,18 +1,18 @@
 module;
-#include <imgui.h>
+#include "native_texture.h"
 
 module mkui;
 
 import std;
 import :types;
 import :backend;
+import :style;
 
 namespace Mk::wg2::backend {
 
 namespace {
 ImVec2 toIm(Vec2 v) { return ImVec2(v.x, v.y); }
 ImVec4 toIm(Vec4 v) { return ImVec4(v.x, v.y, v.z, v.w); }
-ImTextureID toIm(TextureHandle t) { return static_cast<ImTextureID>(t.id); }
 ImGuiDir toImGuiDir(Dir d) {
 	switch (d) {
 	case Dir::Left: return ImGuiDir_Left;
@@ -50,19 +50,24 @@ ImGuiColorEditFlags toImGuiColorEditFlags(ColorEditFlags flags) {
 
 // ============ 文本 ============
 
-void TextUnformatted(std::string_view text) { ImGui::TextUnformatted(text.data(), text.data() + text.size()); }
-void TextUnformattedRange(std::string_view text, std::size_t begin, std::size_t end) {
-	ImGui::TextUnformatted(text.data() + begin, text.data() + end);
+void TextUnformatted(std::string_view text) {
+	if (text.empty()) text = "";
+	ImGui::TextUnformatted(text.data(), text.data() + text.size());
 }
-void TextRaw(std::string_view formatted) { ImGui::TextUnformatted(formatted.data(), formatted.data() + formatted.size()); }
+void TextUnformattedRange(std::string_view text, std::size_t begin, std::size_t end) {
+	end = std::min(end, text.size());
+	begin = std::min(begin, end);
+	TextUnformatted(text.substr(begin, end - begin));
+}
+void TextRaw(std::string_view formatted) { TextUnformatted(formatted); }
 void TextColored(Vec4 color, std::string_view text) {
 	ImGui::PushStyleColor(ImGuiCol_Text, toIm(color));
-	ImGui::TextUnformatted(text.data(), text.data() + text.size());
+	TextUnformatted(text);
 	ImGui::PopStyleColor();
 }
 void TextDisabled(std::string_view text) {
 	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-	ImGui::TextUnformatted(text.data(), text.data() + text.size());
+	TextUnformatted(text);
 	ImGui::PopStyleColor();
 }
 void TextWrapped(std::string_view text) { ImGui::TextWrapped("%s", std::string(text).c_str()); }
@@ -123,8 +128,9 @@ bool RadioButton(std::string_view label, bool active) {
 	return ImGui::RadioButton(l.c_str(), active);
 }
 bool RadioButtonPtr(std::string_view label, bool* value) {
-	std::string l(label);
-	return ImGui::RadioButton(l.c_str(), value);
+	if (!value || !RadioButton(label, *value)) return false;
+	*value = true;
+	return true;
 }
 bool Selectable(std::string_view label, bool selected, SelectableFlags flags, Vec2 size) {
 	std::string l(label);
@@ -167,12 +173,19 @@ void PlotHistogram(std::string_view label, const float* values, int valuesCount,
 }
 
 void Image(TextureHandle texture, Vec2 size, Vec2 uv0, Vec2 uv1, Vec4 tintColor, Vec4 borderColor) {
-	ImGui::Image(toIm(texture), toIm(size), toIm(uv0), toIm(uv1), toIm(tintColor), toIm(borderColor));
+	const auto ref = mkui_native::resolve(textureOr(texture).id);
+	if (!ref._TexData) { ImGui::Dummy(toIm(size)); return; }
+	ImGui::Image(ref, toIm(size), toIm(uv0), toIm(uv1), toIm(tintColor), toIm(borderColor));
 }
 bool ImageButton(std::string_view id, TextureHandle texture, Vec2 size, Vec2 uv0, Vec2 uv1,
 	Vec4 backgroundColor, Vec4 tintColor) {
 	std::string l(id);
-	return ImGui::ImageButton(l.c_str(), toIm(texture), toIm(size), toIm(uv0), toIm(uv1),
+	const auto ref = mkui_native::resolve(textureOr(texture).id);
+	if (!ref._TexData) {
+		const auto pad = ImGui::GetStyle().FramePadding;
+		return ImGui::InvisibleButton(l.c_str(), {size.x + 2 * pad.x, size.y + 2 * pad.y});
+	}
+	return ImGui::ImageButton(l.c_str(), ref, toIm(size), toIm(uv0), toIm(uv1),
 		toIm(backgroundColor), toIm(tintColor));
 }
 

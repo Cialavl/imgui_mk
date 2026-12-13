@@ -18,13 +18,14 @@ namespace Mk::wg2::backend {
 
 namespace {
 struct SavedHover {
+	ImGuiContext* context;
 	ImGuiID hovered = 0;
 	bool allowOverlap = false;
 	bool disabled = false;
 };
 
 std::vector<SavedHover>& hoverStack() {
-	static std::vector<SavedHover> stack;
+	static thread_local std::vector<SavedHover> stack;
 	return stack;
 }
 } // namespace
@@ -35,14 +36,15 @@ void PopItemFlag() { ImGui::PopItemFlag(); }
 
 void BeginHoverIsolation() {
 	ImGuiContext& g = *GImGui;
-	hoverStack().push_back(SavedHover{g.HoveredId, g.HoveredIdAllowOverlap, g.HoveredIdIsDisabled});
+	hoverStack().push_back(SavedHover{&g, g.HoveredId, g.HoveredIdAllowOverlap, g.HoveredIdIsDisabled});
 }
 
 void EndHoverIsolation() {
 	auto& stack = hoverStack();
-	if (stack.empty()) return;
-	const SavedHover saved = stack.back();
-	stack.pop_back();
+	auto it = std::find_if(stack.rbegin(), stack.rend(), [](auto& item) { return item.context == GImGui; });
+	if (it == stack.rend()) return;
+	const SavedHover saved = *it;
+	stack.erase(std::next(it).base());
 	ImGuiContext& g = *GImGui;
 	g.HoveredId = saved.hovered;
 	g.HoveredIdAllowOverlap = saved.allowOverlap;

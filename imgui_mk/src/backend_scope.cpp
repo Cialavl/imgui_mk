@@ -65,6 +65,7 @@ ImGuiTableFlags toImGuiTableFlags(TableFlags flags) {
 	if (flags & tableflags::RowBg) out |= ImGuiTableFlags_RowBg;
 	if (flags & tableflags::ScrollY) out |= ImGuiTableFlags_ScrollY;
 	if (flags & tableflags::Sortable) out |= ImGuiTableFlags_Sortable;
+	if (flags & tableflags::SortTristate) out |= ImGuiTableFlags_SortTristate;
 	return static_cast<ImGuiTableFlags>(out);
 }
 

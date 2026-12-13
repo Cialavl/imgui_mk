@@ -1,156 +1,29 @@
-# 第 01 课：窗口生命周期
+# 第 01 课　窗口生命周期
 
-配套程序：`modules/lesson01.cppm` + `src/tutorial01_lifecycle.cpp`，构建目标 `tutorial01`。
-本课回答四个问题：
+[配套程序](../modules/lesson01.cppm) 同时提供系统关闭按钮和界面内的关闭按钮。勾选“暂时拒绝关闭”，验证两条路径都受同一个决定控制。
 
-1. `Mk::window` 对象到底是什么？
-2. 点 X 之后发生了什么？
-3. 为什么"关闭"会立即让所有句柄失效？
-4. 怎么拦截 X（点 X 只隐藏，程序继续跑）？
+## 创建、显示和关闭
 
-## §1.1 window 是共享句柄，不是窗口本身
-
-先建立一个准确的心智模型：
-
-```text
-Mk::window  ──(shared_ptr)──▶  window::Impl
-                                  └─ State（实现单元内部）
-                                      ├─ 原生 GLFW 窗口
-                                      ├─ 窗口专属渲染上下文（GL + ImGui 上下文）
-                                      ├─ 字体图集 / 帧统计
-                                      └─ 每帧 UI 回调与中央控件树
-```
-
-- **你手里的 `Mk::window` 对象只是把手**（handle）。拷贝它不拷贝窗口，
-  两个把手指向同一个 `Impl`。
-- **引擎也持有同一个 `Impl` 的 shared_ptr**（第 00 课的"构造即注册"）。
-  所以窗口对象既不归你独有，也不归引擎独有——双方共享。
-- `Impl` 才是窗口的本体；它活到**最后一个 shared_ptr 释放**为止。
-- `Impl` 的原生状态藏在实现单元里（`imgui_mk/src/window_impl.cpp`），
-  公开模块接口里看不到 `GLFWwindow*` 或 `ImGuiContext*`——重构后不再有这些类型。
-
-这个设计带来一个重要推论：**同一窗口可以有任意多个把手，且都有效**。
-
-## §1.2 关闭 = 立即销毁真实资源
-
-mkui 里"关闭窗口"是**真关闭**，不是标记待关闭：
+屏幕在 `explicit Lesson01(Mk::window& win)` 内挂载布局并保存 `Lesson01UI::View window` 并显式登记回调。引擎在构造完成后绑定树，随后发布窗口句柄。窗口初始隐藏，由调用方调用 `show()`。显示与隐藏可重复发生，控件与回调只需要配置一次。
 
 ```cpp
-mainWindow.close();   // 或用户点了 X，引擎循环发现后同样调用它
+explicit Lesson01(Mk::window& win) : window(win.mountLayout(Lesson01UI::layout())) {
+    using namespace Mk::ui;
+    window["requestClose"_id].onClick([this] { window.requestClose(); });
+    window.onCloseRequest([this] {
+        return vetoMode ? Mk::CloseAction::Reject : Mk::CloseAction::Close;
+    });
+}
 ```
 
-`close()` 执行后（同步完成）：
-
-- 原生 GLFW 窗口被销毁 → `nativeWindowHandle()` 立刻变成 `0`；
-- 渲染上下文被销毁 → 所有指向它的把手只剩空壳；
-- 引擎在下一次循环检查时把它移出注册表（`shouldClose()` 恒真）。
-
-**注意：`Impl` 对象本身还活着**（shared_ptr 引用计数未归零），
-所以你还能安全地调用把手上的查询方法——它们只是查不到东西了：
-
-```cpp
-mainWindow.close();
-mainWindow.nativeWindowHandle();   // 0：不再指向已销毁资源
-mainWindow.shouldClose();          // true
-mainWindow.valid();                // false：建窗失败/已关闭
-```
-
-为什么这样设计？因为"窗口死了但对象还在被引用"是 GUI 程序的常态
-（用户随时可能关掉任何窗口，而你的代码可能还持有它的引用）。
-共享把手 + 空壳化让这类场景天然安全。
-
-## §1.3 实验观察（配套程序 §1.3 区）
-
-程序窗口左侧有一个演示区，点"请求关闭"按钮前后观察状态表：
-
-| 查询 | 关闭前 | 关闭后 |
-|---|---|---|
-| `nativeWindowHandle()` | 非 0 整数 | `0` |
-| `shouldClose()` | false | true |
-| `valid()` | true | false |
-| 把手能否继续调用方法 | ✓ | ✓（查询类安全，空操作） |
-
-（按钮实际触发的是 `mainWindow.requestClose()`——**在 UI 回调里永远不要直接调
-`window.close()`**，原因见 §1.5。）
-
-## §1.4 X 拦截否决：检查器模式
-
-很多时候你不想让用户真的关掉某个窗口（比如第二顶层窗口"检查器"，
-用户点 X 只是暂时不想看）。框架已经把原生关闭回调封在窗口实现里，
-应用层只需要设置语义：
-
-```cpp
-inspector.setCloseHides(true);   // X 改为隐藏，不进入引擎销毁流程
-inspector.hide();                // 程序主动隐藏（与点 X 等效）
-inspector.show();                // 重新显示
-```
-
-配套程序勾选"点 X 只隐藏窗口"切换否决模式，开启后点 X 窗口只是隐藏，
-再点"显示窗口"按钮复活。这是 gallery 应用 Inspector 窗口的真实模式
-（gallery 在 `:app` 分区里用同一组 API 实现）。
-
-**配套的隐藏窗口如何退出程序**：主窗口关闭后，检查器窗口在 `run()` 前被
-`mountChild` 挂到主窗口上，父窗口关闭时引擎会带着它一起退出（第 09 课细讲）。
-
-> `nativeWindowHandle()` 只用于诊断/打印（返回 `std::uintptr_t`）。
-> 需要原生操作时由窗口实现内部完成，应用不要拿这个整数去调 GLFW。
-
-## §1.5 在 UI 回调里关闭窗口的正确姿势
-
-**错误**（会崩溃）：
-
-```cpp
-// ✗ 错误：按钮回调里直接销毁窗口
-root.at<Id("quit")>().onClick = [&] { mainWindow.close(); };
-// 本帧还在渲染，上下文已被销毁 → 后续代码访问悬垂对象
-```
-
-**正确**——只设置"想关"的标志，让引擎在帧间安全时机销毁：
-
-```cpp
-// ✓ 正确：只说"想关"，销毁交给引擎在帧间完成
-root.at<Id("quit")>().onClick = [&] { mainWindow.requestClose(); };
-```
-
-引擎循环在**下一轮迭代开始时**发现该标志，调用 `close()` 真正销毁——
-此时本帧渲染早已完成。记住口诀：**回调里说"我想关"，引擎来"真关"**。
-
-这条规则同样适用于异步任务（第 11 课文件对话框）：worker 线程只产生"完成"事件，
-由主线程在 `onFrame` / 回调里发起 `requestClose()`，不要跨线程碰窗口对象。
-
-## §1.6 生命周期契约小结
-
-| 角色 | 存活期 |
+| 决定 | 后续行为 |
 |---|---|
-| `Mk::window` 把手 | 随你的代码（栈/成员/容器均可） |
-| `window::Impl` | 最后一个 shared_ptr 释放（引擎 + 你的把手共同决定） |
-| 原生窗口/渲染上下文 | 从构造到 `close()`，关闭后把手空壳化 |
-| `setCentralWidget(root)` 的树 / 回调捕获的变量 | **必须活过 `run()` 全程**（不能是会先析构的临时） |
+| `Reject` | 保持当前状态，用户可继续操作 |
+| `Hide` | 暂停绘制，保留数据与消息队列，可再次显示 |
+| `Close` | 停止新投递，取消未开始的任务，按子先父后清理 |
 
-## §1.7 常见错误
+需要观察显示、隐藏和尺寸变化时，分别登记 `onShow`、`onHide`、`onResize`。`onClosing` 只在确定关闭后调用，此时可以读取窗口布局。已关闭的 `WindowHandle` 不会指向复用槽位的新实例。
 
-1. **回调里直接 `close()`** → 崩溃。见 §1.5。
-2. **以为析构把手会关窗口** → 不会。引擎还持着 shared_ptr；
-   想关必须显式触发关闭请求。
-3. **否决模式里做重活** → `setCloseHides(true)` 只是语义开关；
-   真正的 `onClose` 回调在销毁前执行一次，只做轻量动作（保存布局等）。
-4. **检查 `nativeWindowHandle()` 一次就认为永远有效** → 窗口随时可能被用户关掉，
-   每帧重新检查 `valid()` / `shouldClose()`。
+## 练习
 
-## §1.8 练习
-
-1. 在配套程序里开启否决模式，隐藏窗口后按 S 复活；再关闭否决模式，
-   点 X 让程序退出。
-2. 改造程序：点"手动关闭"按钮后 3 秒（用帧数估算）自动请求退出整个程序。
-   （提示：主窗口关了 `run()` 自然结束……但如果你把唯一窗口关了呢？）
-3. 思考：如果两个 `Mk::window` 把手指向同一窗口，其中一个调 `close()`，
-   另一个的 `nativeWindowHandle()` 是多少？（答案：`0`——共享的就是同一个 Impl。）
-
-## §1.9 进一步阅读
-
-- `imgui_mk/src/window_impl.cpp` 的 `Impl::close()` 与 `Impl::State`：注释说明了
-  渲染上下文清理顺序为什么是"load-bearing"（顺序错了会在多窗口下崩溃，
-  这是真实修过的 bug，附录 B 有完整故事）。
-- `modules/gallery_app.cppm`（分区 `:app`）：gallery 的 Inspector 子窗口——
-  否决模式 + 跟随主窗口退出。
-- 下一课：立即模式——理解了窗口的骨架，该往里面填内容了。
+改成关闭时返回 `Hide` 的子窗口，给父窗口添加重新显示它的按钮。参见[第 09 课](lesson-09-multi-window.md)。应用退出调用 `Mk::engine().quit()`，只有所有顶层窗口都同意关闭时才统一退出。

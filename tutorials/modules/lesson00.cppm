@@ -10,24 +10,34 @@ import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
+
+namespace Lesson00UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		label("title"_id, ""),
+		labelText("frames"_id));
+}
+using View = decltype(layout())::View;
+}
+
+struct Lesson00 {
+	// §0.5 界面 = wg2 静态树：结构写一次，值用 valueFn 每帧拉取
+	Lesson00UI::View window;
+
+	explicit Lesson00(Mk::window& win) : window(win.mountLayout(Lesson00UI::layout())) {
+		auto& mainWindow = win;
+		mainWindow.setContinuousRendering(true);
+		window["title"_id].text = "你好，mkui —— 这是框架画出来的界面";
+		window["frames"_id].name = "运行帧数";
+		window["frames"_id].valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
+	}
+};
 
 export int run() {
-	// §0.3 构造即注册：创建窗口 + 独立 ImGui 上下文 + 中文字体，并注册进全局引擎（§0.4）
-	Mk::MainWindow<> mainWindow("我的第一个 mkui 窗口", 1280, 800);
-
-	// §0.5 界面 = wg2 静态树：结构写一次，值用 valueFn 每帧拉取
-	VBox<Id("root"),
-		Label<Id("title")>,
-		LabelText<Id("frames")>>
-		root;
-	root.at<Id("title")>().text = "你好，mkui —— 这是框架画出来的界面";
-	root.at<Id("frames")>().name = "运行帧数";
-	root.at<Id("frames")>().valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
-
-	// 树挂到窗口中央：窗口每帧自动 layout，应用侧零布局调用
-	mainWindow.setCentralWidget(root);
-
-	// §0.3 引擎循环：驱动所有已注册窗口，全部关闭后才返回
-	Mk::mkui<Mk::window>::run();
-	return 0;
+	auto& engine = Mk::engine();
+	auto screen = engine.create<Lesson00>("我的第一个 mkui 窗口", 1280, 800);
+	screen.show();
+	return engine.run();
 }

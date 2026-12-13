@@ -1,4 +1,4 @@
-// 窗口级布局示例（docs/wg2/window-layout-requirements.md §5 的目标写法）：
+// 窗口级布局示例（见 docs/mkui-design.md#layout）
 //   · 主窗口纵向布局：工具栏（固定高）、编辑区（权重 1，原位可替换）、状态栏；
 //   · 子窗口叠放/锚点布局：图表填满 + 右下复位按钮 + 可穿透装饰标签。
 // 应用只 import std; import mkui;，不直接接触 ImGui。
@@ -42,63 +42,74 @@ struct Decoration {
 	ChromeSlot chromeSlot{};
 };
 
+using namespace Mk::ui;
+
+namespace WorkbenchUI {
+auto layout() {
+	return row("toolbar"_id).children(label("title"_id, "窗口级布局"),
+		spacer("gap"_id), button("run"_id, "运行"));
+}
+auto editor() {
+	return column("editor"_id).children(label("hint"_id, "编辑区（权重 1，原位可替换）"),
+		row("body"_id).children(label("nav"_id, ""), inputTextString("text"_id)));
+}
+auto status() { return label("status"_id, "就绪：工具栏 / 编辑区 / 状态栏 由窗口直接布局"); }
+using View = decltype(layout())::View;
+using EditorView = decltype(editor())::View;
+using StatusView = decltype(status())::View;
+}
+
 struct Workbench {
-	using Toolbar = HBox<Id("toolbar"),
-		Label<Id("title")>,
-		Spacer<Id("gap")>,
-		Button<Id("run")>>;
-	using Editor = VBox<Id("editor"),
-		Label<Id("hint")>,
-		HBox<Id("body"), Label<Id("nav")>, InputTextString<Id("text")>>>;
-	Toolbar toolbar;
-	Editor editor;
-	Label<Id("status")> status;
+	WorkbenchUI::View window;
+	WorkbenchUI::EditorView editor;
+	WorkbenchUI::StatusView status;
+
+	explicit Workbench(Mk::window& w)
+		: window(w.mountLayout(WorkbenchUI::layout())),
+		  editor(w.mountLayout(WorkbenchUI::editor())),
+		  status(w.mountLayout(WorkbenchUI::status())) {
+		window["run"_id].onClick([] { std::println("[demo] run"); });
+		setSizeOverrides(window.root(), {.fixedH = 48.0f});
+		setSizeOverrides(status.root(), {.fixedH = 24.0f});
+		editor["body"_id]["text"_id].name = "文本";
+		setStretch(editor.root(), 1.0f);
+		window.setLayout(ColumnLayout{.spacing = 8.0f});
+		window.setPadding(Insets{16.0f, 12.0f, 16.0f, 12.0f});
+	}
 };
 
+namespace ChartUI {
+auto layout() { return component("chart"_id, [] { return Chart{}; }); }
+auto reset() { return button("reset"_id, "复位"); }
+auto decoration() { return component("decoration"_id, [] { return Decoration{}; }); }
+using View = decltype(layout())::View;
+using ResetView = decltype(reset())::View;
+using DecorationView = decltype(decoration())::View;
+}
+struct ChartScreen {
+	ChartUI::View window;
+	ChartUI::ResetView reset;
+	ChartUI::DecorationView decoration;
+
+	explicit ChartScreen(Mk::window& w)
+		: window(w.mountLayout(ChartUI::layout(), Placement::fill())),
+		  reset(w.mountLayout(ChartUI::reset(), Placement::anchors(Axis::end(16.0f), Axis::end(12.0f)))),
+		  decoration(w.mountLayout(ChartUI::decoration(), Placement::fill().withPointerPassthrough(true))) {
+		window.onCloseRequest([] { return Mk::CloseAction::Hide; });
+		reset.root().onClick([] { std::println("[demo] reset"); });
+		setFixedSize(reset.root(), 96.0f, 32.0f);
+		window.setLayout(AnchorLayout{});
+		window.setPadding(Insets{12.0f, 12.0f, 12.0f, 12.0f});
+	}
+};
 } // namespace
 
 int main() {
-	setDefaultTheme(scaledForMonitor(Theme::dark()));
-
-	Mk::MainWindow<Mk::window> window("mkui window layout");
-	if (!window.valid()) return 1;
-
-	Workbench ui;
-	ui.toolbar.at<Id("title")>().text = "窗口级布局";
-	ui.toolbar.at<Id("run")>().label = "运行";
-	ui.toolbar.at<Id("run")>().onClick = [] { std::println("[demo] run"); };
-	sizeOf(ui.toolbar).fixedH = 48.0f;
-	sizeOf(ui.status).fixedH = 24.0f;
-	ui.status.text = "就绪：工具栏 / 编辑区 / 状态栏 由窗口直接布局";
-	ui.editor.at<Id("hint")>().text = "编辑区（权重 1，原位可替换）";
-	ui.editor.at<Id("body")>().child<1>().name = "文本";
-
-	setStretch(ui.editor, 1.0f);
-
-	window.setLayout(ColumnLayout{.spacing = 8.0f});
-	window.setPadding(Insets{16.0f, 12.0f, 16.0f, 12.0f});
-	window.addWidget(ui.toolbar);
-	window.setCentralWidget(ui.editor);   // 中央项：后续可用同接口原位替换
-	window.addWidget(ui.status);
-
-	// —— 叠放 + 锚点示例：图表填满、复位按钮右下、装饰标签指针穿透 ——
-	Mk::window overlay("mkui overlay layout", 520, 360);
-	if (overlay.valid()) {
-		overlay.setLayout(AnchorLayout{});
-		overlay.setPadding(Insets{12.0f, 12.0f, 12.0f, 12.0f});
-		Chart chart;
-		Button<Id("reset")> reset;
-		reset.label = "复位";
-		reset.onClick = [] { std::println("[demo] reset"); };
-		setFixedSize(reset, 96.0f, 32.0f);
-		Decoration decoration;
-
-		overlay.addWidget(chart, Placement::fill());
-		overlay.addWidget(reset, Placement::anchors(Axis::end(16.0f), Axis::start(12.0f)));
-		overlay.addWidget(decoration, Placement::fill().withPointerPassthrough(true));
-		window.mountChild(overlay);
-	}
-
-	window.run();
-	return 0;
+	auto& engine = Mk::engine();
+	engine.mainWindow().setThemeForMonitor(Theme::dark());
+	auto main = engine.create<Workbench>("mkui window layout");
+	auto chart = main.createChild<ChartScreen>("mkui overlay layout", Mk::Floating().size(520, 360).center());
+	main.show();
+	chart.show();
+	return engine.run();
 }

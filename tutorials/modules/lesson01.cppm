@@ -9,69 +9,72 @@ import std;
 import mkui;
 
 using namespace Mk::wg2;
+using Mk::ui::operator""_id;
+
+namespace Lesson01UI {
+auto layout() {
+	using namespace Mk::ui;
+	return column("root"_id).children(
+		labelText("frames"_id),
+		separatorText("sepState"_id),
+		labelText("handle"_id),
+		labelText("closing"_id),
+		separatorText("sepClose"_id),
+		button("requestClose"_id, ""),
+		separatorText("sepVeto"_id),
+		checkBox("vetoSwitch"_id),
+		label("vetoText"_id, ""),
+		separatorText("sepLab"_id),
+		label("lab"_id, ""));
+}
+using View = decltype(layout())::View;
+}
+
+struct Lesson01 {
+	bool vetoMode = false;    // 拒绝关闭时仍保留主窗口
+	// When 删除后：原 When 的子控件直接进树，显隐由 setVisibleFn 的谓词每帧决定
+	Lesson01UI::View window;
+
+	explicit Lesson01(Mk::window& win) : window(win.mountLayout(Lesson01UI::layout())) {
+		win.onCloseRequest([this] { return onCloseRequest(); });
+		auto& mainWindow = win;
+		window["frames"_id].name = "帧";
+		window["frames"_id].valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
+
+		window["sepState"_id].name = "§1.3 状态表（点按钮前后对比）";
+		window["handle"_id].name = "原生句柄";
+		window["handle"_id].valueFn = [&] {
+			const std::uintptr_t h = mainWindow.nativeWindowHandle();
+			char buf[32];
+			std::snprintf(buf, sizeof buf, "%p", reinterpret_cast<void*>(h));
+			return std::string(buf);
+		};
+		window["closing"_id].name = "shouldClose()";
+		window["closing"_id].valueFn = [&] {
+			return std::string(mainWindow.shouldClose() ? "true" : "false");
+		};
+
+		window["sepClose"_id].name = "§1.5 回调里只说“想关”，真正关闭由引擎完成";
+		window["requestClose"_id].label = "手动请求关闭";
+		window["requestClose"_id].onClick = [&] { mainWindow.requestClose(); };
+
+		window["sepVeto"_id].name = "关闭请求";
+		window["vetoSwitch"_id].name = "暂时拒绝关闭";
+		window["vetoSwitch"_id].checked = &vetoMode;
+		window["vetoText"_id].text = "拒绝关闭期间仍可操作，取消勾选后再退出。";
+		setVisibleFn(window["vetoText"_id], [this] { return vetoMode; });
+		window["sepLab"_id].name = "练习";
+		window["lab"_id].text = "依次尝试标题栏关闭按钮和手动请求关闭，观察它们是否都遵循同一决定。";
+	}
+
+	Mk::CloseAction onCloseRequest() const {
+		return vetoMode ? Mk::CloseAction::Reject : Mk::CloseAction::Close;
+	}
+};
 
 export int run() {
-	Mk::MainWindow<> mainWindow("教程01：窗口生命周期", 1280, 800);
-
-	bool vetoMode = false;    // X 否决模式（检查器模式）
-	bool hidden = false;      // 是否已被 X 隐藏
-
-	// When 删除后：原 When 的子控件直接进树，显隐由 setVisibleFn 的谓词每帧决定
-	VBox<Id("root"),
-		LabelText<Id("frames")>,
-		SeparatorText<Id("sepState")>,
-		LabelText<Id("handle")>,
-		LabelText<Id("closing")>,
-		SeparatorText<Id("sepClose")>,
-		Button<Id("requestClose")>,
-		SeparatorText<Id("sepVeto")>,
-		CheckBox<Id("vetoSwitch")>,
-		Label<Id("vetoText")>,
-		Button<Id("show")>,
-		SeparatorText<Id("sepLab")>,
-		Label<Id("lab")>>
-		root;
-
-	root.at<Id("frames")>().name = "帧";
-	root.at<Id("frames")>().valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
-
-	root.at<Id("sepState")>().name = "§1.3 状态表（点按钮前后对比）";
-	root.at<Id("handle")>().name = "getHandle()/原生句柄";
-	root.at<Id("handle")>().valueFn = [&] {
-		// window 不再有 getHandle()：原生句柄以整数形式提供，这里打印成指针样式
-		const std::uintptr_t h = mainWindow.getWindow().nativeWindowHandle();
-		char buf[32];
-		std::snprintf(buf, sizeof buf, "%p", reinterpret_cast<void*>(h));
-		return std::string(buf);
-	};
-	root.at<Id("closing")>().name = "shouldClose()";
-	root.at<Id("closing")>().valueFn = [&] {
-		return std::string(mainWindow.shouldClose() ? "true" : "false");
-	};
-
-	root.at<Id("sepClose")>().name = "§1.5 回调里只说“想关”，真正关闭由引擎完成";
-	root.at<Id("requestClose")>().label = "手动请求关闭";
-	root.at<Id("requestClose")>().onClick = [&] { mainWindow.requestClose(); };
-
-	root.at<Id("sepVeto")>().name = "§1.4 X 否决模式（检查器模式）";
-	root.at<Id("vetoSwitch")>().name = "点 X 只隐藏窗口";
-	root.at<Id("vetoSwitch")>().checked = &vetoMode;
-	// 事件式：勾选变化才调框架，不轮询
-	root.at<Id("vetoSwitch")>().onChange = [&](bool on) { mainWindow.setCloseHides(on); };
-	root.at<Id("vetoText")>().text = "否决已开启：点 X 只会隐藏，点下面的按钮复活";
-	root.at<Id("show")>().label = "显示窗口";   // 原 When 的子控件
-	root.at<Id("show")>().onClick = [&] { mainWindow.show(); };
-
-	root.at<Id("sepLab")>().name = "练习";
-	root.at<Id("lab")>().text = "把 requestClose 换成 close() 试试（帧内销毁会崩，见 §1.5）";
-
-	bool vetoApplied = false;   // 只在模式切换时重装 X 回调
-	// 拉取式显隐：控件每帧自己问状态，外部不用同步（原 When::showFn 的等价写法）
-	setVisibleFn(root.at<Id("vetoText")>(), [&] { return vetoMode; });
-	setVisibleFn(root.at<Id("show")>(), [&] { return vetoMode && !mainWindow.visible(); });
-
-	mainWindow.setCentralWidget(root);
-
-	Mk::mkui<Mk::window>::run();
-	return 0;
+	auto& engine = Mk::engine();
+	auto screen = engine.create<Lesson01>("教程01：窗口生命周期", 1280, 800);
+	screen.show();
+	return engine.run();
 }

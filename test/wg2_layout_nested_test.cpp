@@ -193,7 +193,7 @@ TEST(Wg2Layout, TabBarContentStaysInItsColumnNextToSideNav) {
 			Tab<Id("col-t1"), RectProbe<Id("col-c1")>>,
 			Tab<Id("col-t2"), RectProbe<Id("col-c2")>>>
 	> row;
-	sizeOf(row.at<Id("nav")>()).fixedW = 150.0f;   // 侧边导航固定宽
+	setSizeOverrides(row.at<Id("nav")>(), {.fixedW = 150.0f});   // 侧边导航固定宽
 	row.at<Id("col-tabs"), Id("col-t1")>().title = "One";
 	row.at<Id("col-tabs"), Id("col-t1"), Id("col-c1")>().h = 10.0f;
 	row.at<Id("col-tabs"), Id("col-t2")>().title = "Two";
@@ -227,4 +227,39 @@ TEST(Wg2Layout, TabBarContentHeightForwardsAvailToFillWidgets) {
 		EXPECT_NEAR(natural.h, bar + gap, 0.5f);   // 无可用高：只剩页签条（VBox 纵向量高就是这样）
 		layout(tabs, Rect{0.0f, 0.0f, 200.0f, 120.0f});
 	});
+}
+
+TEST(Wg2Layout, SubWindowUsesPerAxisPaddingAndRemainingHeight) {
+	Harness h;
+	SubWindow<"sub", RectProbe<"first">, RectProbe<"hidden">, ChildRegion<"fill">> sub;
+	sub.at<"first">().h = 15;
+	sub.at<"hidden">().h = 60;
+	setVisibleFn(sub.at<"hidden">(), [] { return false; });
+	sub.padding = Vec2{9, -1};
+	sub.spacing = 5;
+	sub.border = false;
+	Vec2 inner{};
+	sub.at<"fill">().padding = Vec2{-1, 4};
+	sub.at<"fill">().body = [&](const Vec2& origin) { inner = origin; };
+	h.inFrame([&] {
+		const Vec2 theme = backend::Style().windowPadding;
+		EXPECT_FLOAT_EQ(sub.hint({200, 120}).h, 120);
+		layout(sub, {0, 0, 200, 120});
+		const auto& first = sub.at<"first">().last;
+		EXPECT_NEAR(first.x, 9, 1);
+		EXPECT_NEAR(first.y, theme.y, 1);
+		EXPECT_NEAR(first.w, 182, 1);
+		EXPECT_NEAR(inner.x, theme.x, 1);
+		EXPECT_NEAR(inner.y, 4, 1);
+		EXPECT_EQ(backend::Style().windowPadding, theme);
+	});
+}
+
+TEST(Wg2Layout, TreeReservesHeaderAndSkipsHiddenChildren) {
+	Harness h;
+	Tree<"tree", RectProbe<"off">, ChildRegion<"fill">> tree;
+	tree.lastOpen = true;
+	tree.at<"off">().h = 50;
+	setVisibleFn(tree.at<"off">(), [] { return false; });
+	h.inFrame([&] { EXPECT_FLOAT_EQ(tree.hint({200, 120}).h, 120); });
 }

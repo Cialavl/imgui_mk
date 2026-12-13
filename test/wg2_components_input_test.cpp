@@ -13,6 +13,53 @@ using wg2test::Harness;
 using wg2test::RectProbe;
 using wg2test::kItems;
 
+TEST(Wg2Component, RadioButtonsReflectSelectionAndWriteBack) {
+	Harness h;
+	RadioButton<"radio"> button;
+	bool selected{};
+	button.name = "single";
+	button.active = &selected;
+	RadioGroup<"group"> group;
+	const char* items[]{"same", "same", "third"};
+	int current = 0;
+	group.items = items;
+	group.count = 3;
+	group.current = &current;
+	int single{}, grouped{};
+	auto body = [&] {
+		int before = wg2test::checkMarkVertices();
+		layout(button, {20, 20, 200, 24});
+		single = wg2test::checkMarkVertices() - before;
+		layout(group, {20, 60, 200, 100});
+		grouped = wg2test::checkMarkVertices() - single - before;
+	};
+	h.inFrame(body);
+	EXPECT_EQ(single, 0);
+	EXPECT_GT(grouped, 0);
+	h.click(30, 30, body);
+	EXPECT_TRUE(selected);
+	h.inFrame(body);
+	EXPECT_GT(single, 0);
+	EXPECT_EQ(grouped, single);
+	h.click(30, 96, body);
+	EXPECT_EQ(current, 1);
+	h.inFrame(body);
+	EXPECT_EQ(grouped, single);
+}
+
+TEST(Wg2Component, EmptyFontOverridePreservesOuterFont) {
+	Harness h;
+	wg2test::addDefaultFont(23);
+	wg2test::setupOfflineRenderer();
+	h.inFrame([&] {
+		const auto outer = h.font(1);
+		ASSERT_TRUE(outer);
+		detail::StyleScope scope(WidgetStyle{.font = outer});
+		{ detail::StyleScope empty(WidgetStyle{.font = FontHandle{}}); }
+		EXPECT_EQ(backend::GetFont(), outer);
+	});
+}
+
 TEST(Wg2Component, InputWidgetsDrawAndBind) {
 	Harness h;
 
@@ -298,4 +345,23 @@ TEST(Wg2Component, ListBoxHintUsesDefaultVisibleRows) {
 		list.heightInItems = 3;   // 显式行数参与 hint
 		EXPECT_NEAR(list.hint(Size{200.0f, 0.0f}).h, line * 3.25f + framePad, 1.0f);
 	});
+}
+
+TEST(Wg2Component, InputIdleAndRejectedTextDoNotNotify) {
+	Harness h;
+	InputTextString<"filtered-dynamic"> input;
+	input.setText(std::string(4096, '1'));
+	input.flags = inputtextflags::CharsDecimal;
+	int changes{};
+	input.onChange = [&](const std::string&) { ++changes; };
+	auto draw = [&] { layout(input, {20, 20, 280, 30}); };
+	h.click(40, 28, draw);
+	h.typeText("xyz");
+	h.inFrame(draw);
+	for (int i = 0; i < 4; ++i) h.inFrame(draw);
+	EXPECT_EQ(changes, 0);
+	h.typeText("7");
+	h.inFrame(draw);
+	h.inFrame(draw);
+	EXPECT_EQ(changes, 1);
 }

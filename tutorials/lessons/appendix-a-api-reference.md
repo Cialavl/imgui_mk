@@ -1,8 +1,6 @@
-# 附录 A：API 速查表
+# 附录 A　API 速查表
 
-按**模块 / 接口分区**汇总 mkui 全部常用 API。斜体为"已在前文讲解、此处仅索引"。
-重构后接口以模块/分区分发（不再经过头文件）：每一行对应 `imgui_mk/modules/` 下的一个接口单元，
-应用统一 `import std;` + `import mkui;`（测试再加 `import mkui_test_support;`）。
+应用通过 `import std;` 和 `import mkui;` 使用框架。下面的文件路径相对源码目录 `imgui_mk/`。SDK 使用者可以在 `share/mkui/modules/` 查阅模块接口。
 
 ## 模块地图
 
@@ -14,63 +12,46 @@
 | `mkui:style` | `modules/style.cppm` | `Theme`、字体/纹理句柄、颜色工具 |
 | `mkui:widget` | `modules/widget.cppm` | 控件协议、`drawWidget/layout`、`Canvas`、度量、命中 |
 | `mkui:layout` | `modules/layout.cppm` | 静态容器、动态容器、树/挂载、原生作用域容器 |
+| `mkui:builder` | `modules/builder.cppm` | `Mk::ui`、布局描述、页面、组件和资源借用 |
+| `mkui:window_layout` | `modules/window_layout.cppm` | 直接内容项、位置、行列布局与叠放 |
 | `mkui:controls` | `modules/controls_*.cppm` | 控件全集（原子/输入/显示/容器/复合/停靠，6 个分区） |
 | `mkui:events` | `modules/events.cppm` | `EventBus` / `ThemeChanged` |
-| `mkui:window` | `modules/window.cppm` | `window`、`mkui<WindowT>`、`MainWindow`、`UiContext` |
+| `mkui:engine` | `modules/engine.cppm` | `engine()`、`WindowHandle`、`Sender<M>` |
+| `mkui:window` | `modules/window.cppm` | `window`、`WindowId`、`UiPoster` |
 | `mkui:util` | `modules/util.cppm` | `mk::string<N>`、i18n、动效、平台集成 |
 
-## 窗口与引擎（`mkui:window`）
+## 窗口与引擎
 
-| API | 说明 | 课 |
+| 操作 | 公开接口 | 课程 |
 |---|---|---|
-| `Mk::window(title, w, h)` | 创建窗口并自动注册；拷贝 = 共享同一 Impl | 00 |
-| `window::setCentralWidget(root, padX=0, padY=0)` | 挂静态树：窗口每帧自动 `layout` | 02 |
-| `window::frameIndex()` | 已渲染帧序号（1 起），动画/计数直接拉取 | 02 |
-| `window::contentRect()` | 当前帧内容区矩形（窗口局部坐标，须帧内调用） | 07 |
-| `window::nativeWindowHandle()` | 原生窗口句柄（`std::uintptr_t`，关闭后为 0；仅诊断） | 01 |
-| `window::valid()/shouldClose()/visible()` | 建窗是否成功 / 已请求关闭 / 当前可见 | 01 |
-| `window::show()/hide()/requestClose()/close()` | 显示 / 隐藏 / 请求关闭（帧内安全） / 真销毁 | 01 |
-| `window::setCloseHides(bool)` | X 改为只隐藏（检查器/否决模式） | 01/09 |
-| `window::mountChild(child)` | 子窗口挂父窗口：父关随关、子 X 隐藏 | 09 |
-| `window::setTheme(Theme)` | 本窗口换肤（独立上下文） | 08 |
-| `wg2::applyTheme(Theme)` | 把主题应用到当前绘制上下文 | 08 |
-| `window::rescale(fontSize)` | 显式换字号（下一帧生效，不重建图集） | 08 |
-| `window::setAutoScaleFont(bool)` | 跨屏 DPI + 窗口尺寸比例自适应 | 08 |
-| `window::fontSize()` / `wg2::dpiScale()` | 当前生效字号 / 主显示器缩放 | 08 |
-| `window::setFontLoader(f)` / `addAuxFont(scale, out)` | 自定义字体装入链 / 追加辅助字体 | 08/12 |
-| `window::setLayout(ColumnLayout/RowLayout/OverlayLayout/AnchorLayout)` | 窗口内容区布局策略；默认纵向。切换后保留登记顺序与控件身份 | 07 |
-| `window::setPadding(Insets{left,top,right,bottom})` | 四边内边距，布局前扣除一次 | 07 |
-| `window::addWidget(w)` / `addWidget(w, Placement)` | 把控件直接挂到窗口（按调用顺序）；重复添加保留原位置与参数 | 07 |
-| `window::setPlacement(w, Placement)` / `removeWidget(w)` | 更新放置参数 / 解除挂载（移除中央项时清除标记） | 07 |
-| `window::setCentralWidget(w[, padX[, padY]])` | 中央项：首次追加、此后原位替换；带边距重载同时更新四边内边距 | 02/07 |
-| `MainWindow` 同名转发 | setLayout/setPadding/addWidget/setPlacement/removeWidget/setCentralWidget | 07 |
-| `wg2::ColumnLayout{.spacing}` / `RowLayout` / `OverlayLayout` / `AnchorLayout` | 窗口布局策略值类型 | 07 |
-| `wg2::Placement::fill()` / `align(Align::End, Align::End)` / `anchors(Axis::end(16), Axis::start(12))` / `withPointerPassthrough()` | 子项放置：填满 / 剩余空间对齐 / 两轴锚点 / 指针穿透 | 07 |
-| `wg2::Axis::start(d)` / `end(d)` / `center()` / `between(a,b)` / `fill()` | 单轴定位表达式（距离相对扣除内边距后的内容区） | 07 |
-| `wg2::Insets`、`wg2::Align`、`wg2::BorrowedWidget::of(w)` | 内边距值类型、对齐枚举、窗口借用控件适配（框架内部/测试用） | 07 |
-| `window::setFontFallbacks(role, sources)` / `MainWindow::setFontFallbacks(role, sources)` | 为 `FontRole::Ui` 或 `FontRole::Mono` 按顺序合并字体文件。每项包含路径和可选字体集合索引，空列表清除配置。下一次绘制前生效 | 08 |
-| `window::onFrame(fn)` | 注册每帧逻辑（布局之前执行，可多个） | 02/09 |
-| `window::addShortcut(key, fn, ctrl, shift, alt)` | 注册式快捷键（引擎每帧轮询） | 05 |
-| `window::watchFileDialog(dlg, done)` | 异步文件对话框托管（每帧 poll） | 11 |
-| `window::onClose(fn)` | 销毁前回调（保存布局等轻量动作） | 01 |
-| `window::saveLayout(path)/loadLayout(path)` | 位置/尺寸/最大化持久化 | 09 |
-| `window::setVsync/setFrameLimit/setContinuousRendering/requestFrame` | 渲染节流与续帧 | 02 |
-| `Mk::mkui<WindowT>::run()` | 引擎循环：驱动所有同类型窗口，全关返回 | 00 |
-| `Mk::mkui<WindowT>::RegistrationWindow()` | 按窗口类型的引擎单例 | 00 |
-| `Mk::mkui<WindowT>::state<T>()` / `registerState<T>(sp)` | 引擎共享状态表（类型键） | 09 |
-| `Mk::mkui<WindowT>::Events()/on<E>/emit<E>` | 类型化事件通道（同步派发） | 09/10 |
-| `Mk::mkui<WindowT>::applyThemeAll(t)/rescaleAll(...)` | 跨窗口广播（各窗口帧内应用） | 08 |
-| `Mk::MainWindow<WindowT, S>` | 便捷组件：建窗 + 挂界面 + 转发全部 API；`S` 为共享状态类型 | 00/09 |
-| `MainWindow::setContent(ui)` | 一行挂载复合界面（root + 可选 setup/ready） | 09 |
-| `MainWindow::state<T>()` | 取引擎共享状态 | 09 |
-| `Mk::mainWindow()` / `Mk::runUi(ui)` | 进程内唯一的框架主窗口 / 一行启动 | 09 |
-| `Mk::workAreaSize(fW, fH, maxW, maxH)` | 按主显示器工作区百分比算窗口尺寸 | 08 |
-| `Mk::WindowLayout` + `saveWindowLayout/loadWindowLayout` | 纯数据的布局持久化（可离线测试） | 09 |
-| `Mk::UiContext` | 控件树上下文：window / bus / pageTitle | 12 |
+| 创建根窗口 | `Mk::engine().create<T>(title, width, height)`，由 `T(Mk::window&)` 配置界面 | 00 |
+| 管理生命周期 | `show()`、`hide()`、`requestClose()`、`onCloseRequest`、`onClosing` | 01 |
+| 注册逐帧逻辑 | `win.onFrame(fn)`、`requestFrame()`、`setContinuousRendering(bool)` | 02 |
+| 挂载和替换 | `win.mountLayout(spec[, placement])` 返回 `View`。用 `view.slot()` 调用 `replaceLayout`、`removeLayout` 和 `setPlacement` | 03 |
+| 调整字体和主题 | `setTheme`、`rescale`、`setAutoScaleFont` | 08 |
+| 创建子窗口 | `parent.createChild<T>(title, placement)`，使用 `Mk::Embedded` 或 `Mk::Floating` | 09 |
+| 检查窗口身份 | `handle.id()`、`handle.get()`、`handle.getWindow()`、`engine().getWindow(id)` | 09 |
+| 跨线程消息 | 在 UI 线程取得 `handle.endpoint<Message>()` 后由工作线程调用 `post` | 09 |
+| 持久化 | 窗口矩形用 `saveLayout` 和 `loadLayout`。整树用 `setLayoutKey`、`saveWorkspace` 和 `restoreWorkspace` | 09 |
+| 事件循环 | `Mk::engine().run()`，全局退出用 `Mk::engine().quit()` | 00 |
+
+## 布局与视图
+
+以下操作使用 `using namespace Mk::ui;`。完整示例见[第 03 课](lesson-03-oop-widget-tree.md)。
+
+| 操作 | 写法 |
+|---|---|
+| 组合布局 | `column("root"_id).children(label("title"_id, "标题"), button("ok"_id, "确定"))` |
+| 声明视图 | 在区域的 `layout()` 定义之后声明 `using View = decltype(layout())::View;` |
+| 挂载 | 在初始化列表中写 `window(w.mountLayout(FormUI::layout()))`，成员类型为 `FormUI::View` |
+| 读写控件 | `window["title"_id].text = "完成";`，嵌套布局逐层写下标。单独挂载的根用 `window.root()` |
+| 跨回调引用 | `auto weak = window["title"_id].weak();`，使用前检查 `weak.get()` |
+| 借用资源 | 在描述中使用 `.borrow(model)`，在控件上使用 `resource()` 和 `rebind(other)` |
+| 更新布局 | `slot()` 标识位置。替换后使用返回的新视图，旧视图的 `valid()` 为假 |
 
 ## 基础类型（`mkui:types`）
 
-| 旧（迁移前） | 新（框架公开类型） |
+| 后端类型 | 框架公开类型 |
 |---|---|
 | `ImVec2` | `Mk::wg2::Vec2`（`x/y`，带 `+ - * /`） |
 | `ImVec4` | `Vec4`（`x/y/z/w`） |
@@ -78,7 +59,7 @@
 | `ImWchar` | `Glyph`（`std::uint16_t`） |
 | `ImFont*` | `FontHandle`（`.native`） |
 | `ImTextureID` | `TextureHandle`（`.id`） |
-| `GLFWwindow*` / `ImGuiContext*` | 不出现在公开接口；诊断用 `NativeWindowHandle`/`NativeContextHandle` |
+| 原生窗口和上下文指针 | 不出现在公开接口；诊断用 `NativeWindowHandle`/`NativeContextHandle` |
 | `ImGuiKey` / `ImGuiKey_PageDown` | `Key` / `Key::PageDown` |
 | `ImGuiCol` / `ImGuiCol_Text` | `ColorSlot` / `ColorSlot::Text` |
 | `ImGuiStyleVar` | `StyleVar`（float/vec2 分两个 push 入口） |
@@ -101,7 +82,7 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 
 | 类型 | 说明 | 课 |
 |---|---|---|
-| `FixedString<N>` / `Id("...")` | 编译期字符串 ID；`at<Id(...)>()` 路径解析 | 03 |
+| `"name"_id` | `window["toolbar"_id]["save"_id]` 逐层检查编译期路径 | 03 |
 | `Size{w,h}` / `Rect{x,y,w,h}` | 布局值类型（窗口局部坐标） | 07 |
 | `Policy{Fixed/Minimum/Maximum/Preferred/Expanding/Ignored}` | 尺寸策略（横/纵两轴） | 07 |
 | `SizeOverrides` | `fixed*/pref*/min*/max*` 像素字段 + `*Em` 字号倍数字段 | 07 |
@@ -166,8 +147,10 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 | `layout(root,hostRect)` | 静态树根入口：measure → arrange → draw | 03/07 |
 | `setFixedSize/setPrefSize/setMinSize/setMaxSize` | 尺寸覆盖快捷函数 | 07 |
 | `setVisible(w,bool)/setVisibleFn(w,fn)/setEnabled(w,bool)` | 显隐（静态/拉取式）/禁用 | 05 |
-| `setStretch(w,n)` / `sizeOf(w)` | 伸缩权重 / 尺寸覆盖字段 | 07 |
-| `styleOf(w)/setStyle(w,WidgetStyle)/clearStyle(w)` | 控件局部样式 | 08 |
+| `setStretch(w,n)` / `sizeOf(w)` / `setSizeOverrides(w, size)` | 伸缩权重、只读尺寸和整份尺寸覆盖 | 07 |
+| `styleOf(w)/setStyle(w,WidgetStyle)/clearStyle(w)` | 只读局部样式、替换及清除 | 08 |
+| `property.get()` / `property = value` | 只读访问和受控赋值，挂载后按影响请求刷新 | 04 |
+| `setResource(w, ptr)` | 换绑借用资源并通知控件 | 04 |
 | `requestFocus(w)/hasFocus(w)` | 键盘焦点 | 05 |
 | `itemStateOf(w)/wasEdited/wasActivated/wasDeactivated` | 最近一次绘制后的 item 状态 | 12 |
 | `Canvas::window()` | 当前窗口绘制列表的框架画布（`rectFilled/rect/line/circle/text/path*/pushClip`） | 04/12 |
@@ -177,8 +160,9 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 | `RuntimeList/RuntimeTabs/RuntimeGrid` | 动态容器（`add/removeAt/removeLast/clear/findById`） | 10 |
 | `AnyWidget::own(unique_ptr<W>)` | 类型擦除包装（`idname` 查找键） | 10 |
 | `ComboBox/ListBoxScope/WindowMenuBar/RichTooltip` | 原生 Begin/End 作用域容器（内容仍是静态树） | 06 |
-| `attach(root,host)/setupTree/readyTree` | Qt 式父子接入与两段式初始化 | 12 |
-| `UiContext` | 控件树上下文（`window/inspectorWindow/bus/pageTitle`） | 12 |
+| `visitChildren(visitor)` | 向引擎公开复合组件子树 | 12 |
+| `PageBook<Id, Footer, R, Catalog>` / `PageGroup<Title, Entries...>` | 静态目录自动装配，动态页用 `addPage`、`removePage`、`clearPages` 管理，卸载时释放回调 | 01 |
+| `nodeOf(widget)` | 查询已挂载节点、父节点、所属窗口和根窗口 | 12 |
 
 ## 控件全集（`mkui:controls_*`）
 
@@ -195,7 +179,7 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 
 | API | 说明 | 课 |
 |---|---|---|
-| `Mk::ThemeChanged{theme}` | 换肤广播事件（`MainWindow::setTheme` 触发） | 08/09 |
+| `Mk::ThemeChanged{theme}` | 由应用发送的主题事件 | 08/09 |
 | `Mk::EventBus::on<E>(fn) → EventSubscription` | 订阅（RAII 自动退订） | 09/10 |
 | `Mk::EventBus::emit<E>(e)` | 同步派发（帧内安全） | 09/10 |
 | `mk::string<N>` | 定容字符串（栈上、无堆分配） | 附 B |
@@ -203,32 +187,11 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 | `clamp01/lerp/easeOutCubic/easeInOutCubic/Motion/Transition` | 帧率无关动效 | — |
 | `revealInExplorer/openExternally/setClipboardText` | 平台集成（资源管理器/剪贴板） | — |
 
-## 从旧接口 / 旧 API 迁移
+## 生命周期约定
 
-| 旧 | 新 |
-|---|---|
-| `#include <imgui_mk/window.h>` / `<Mainwindow.h>` / `<imgui_mk/mkui.h>` | `import mkui;`（`imgui_mk/modules/window.cppm`） |
-| `#include <imgui_mk/ui/wg2/wg2.h>` / `style.h` / `widgets/*.h` | `import mkui;`（`types/widget/layout/controls_*/style.cppm`） |
-| `ImGui::Foo(a,b)` | `Mk::wg2::backend::Foo(a,b)`（或框架同名 API） |
-| `ImGui::CloseCurrentPopup()` | `Mk::wg2::closePopup()` |
-| `ImGui::GetWindowDrawList()->AddRectFilled(...)` | `Canvas::window().rectFilled(...)` / `backend::DrawRectFilled(backend::WindowDrawList(), ...)` |
-| `window::getHandle()` | `window::nativeWindowHandle()`（`std::uintptr_t`，只作诊断） |
-| `setExtraGlyphs(const ImWchar* ranges)` | `setExtraGlyphs(std::span<const Mk::wg2::Glyph>)` |
-| `When<Id, Child>` | 删掉包装，子控件直接进树 + `setVisibleFn(child, predicate)` |
-| `.state.size/.state.stretch/.state.enabled/.state.visible` | `sizeOf/setStretch/setEnabled/setVisible/setVisibleFn` |
-| `WidgetState<>` | `ChromeSlot chromeSlot{}` |
-| `Mk::wg::...` | `Mk::wg2::...`（旧 wg 兼容层已移除） |
-
-## 全局设计契约（贯穿全书）
-
-1. **状态外置**：控件绑指针/引用，存活期覆盖 `run()`（第 02 课）。
-2. **items 长期存活**：`Combo/ListBox/RadioGroup` 的 `const char* const*` 数组
-   必须是 static/全局/长期存活（第 06 课）。
-3. **回调里只说"想关"**，引擎来真关（第 01 课）。
-4. **setDefaultTheme 在首窗创建前**（第 08 课）。
-5. **树在 `run()` 外组装一次、长期存活**：每帧只 `layout`（第 03 课）。
-6. **控件树用引用语义**：控件对象位置即身份，含 `ChromeSlot` 状态；
-   静态树不要拷贝/移动来"换位置"（第 12 课）。
-7. **测试代码不开 DPI/自适应**：离线夹具固定字号与显示尺寸，保证确定性（第 08 课）。
-8. **公开接口不出现原生类型**：需要原生能力时走 `backend::` 或实现单元；
-   应用代码里出现 `ImGui::` 就是迁移没做完（第 04/12 课）。
+1. 窗口持有控件树，屏幕保存成员视图。模型、数组和其他借用对象的寿命必须覆盖使用它们的控件和回调。
+2. 窗口可在运行期间创建。布局在挂载时装配一次，正常绘制时复用。关闭或替换内容后，旧节点引用立即失效。
+3. 对单个节点的延迟访问使用 `weak()`，跨窗口和后台任务传递消息。后台线程不使用控件、窗口指针或 `View`。
+4. 回调通过 `requestClose()` 发出关闭请求。需要读取最后的窗口状态时登记 `onClosing`。
+5. 在首窗创建前设置应用默认主题。离线夹具使用固定显示尺寸与字号，实机 DPI 另行检查。
+6. 自定义控件公开框架类型。原生 API 的调用留在后端实现单元。

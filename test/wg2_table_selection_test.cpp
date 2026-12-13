@@ -70,6 +70,18 @@ TEST(Wg2Component, TextAndFnTableExposeFlagsAndWidgetCells) {
 	EXPECT_EQ(widgetCells, 4);
 }
 
+TEST(Wg2Component, SelectableUsesNaturalSizeInFlow) {
+	Harness h;
+	Selectable<"flow"> row;
+	row.name = "Row";
+	h.inFrame([&] {
+		row.draw({});
+		const auto item = backend::ItemStateSnapshot();
+		EXPECT_GT(item.rectMax.x - item.rectMin.x, backend::CalcTextSize("Row").x);
+		EXPECT_GE(item.rectMax.y - item.rectMin.y, backend::CalcTextSize("Row").y);
+	});
+}
+
 TEST(Wg2Component, SelectableSupportsFlagsAndClickCallback) {
 	Harness h;
 	bool selected = false;

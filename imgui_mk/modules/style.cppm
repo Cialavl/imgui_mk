@@ -4,7 +4,7 @@ import :types;
 import :backend;
 
 // Mk::wg2 主题 / 字体 / 纹理：公开值类型 + 后端操作声明。
-// 实现位于 src/style.cpp、src/fonts.cpp、src/texture.cpp（含 GLFW/GLAD/ImGui 头）。
+// 实现位于 src/style.cpp、src/fonts.cpp、src/texture.cpp（使用内部渲染类型）。
 
 export namespace Mk::wg2 {
 
@@ -49,6 +49,7 @@ struct Theme {
 	Vec4 warning{0.95f, 0.68f, 0.25f, 1.00f};
 	Vec4 success{0.35f, 0.75f, 0.45f, 1.00f};
 
+	bool operator==(const Theme&) const = default;
 	static Theme dark() { return Theme{}; }
 
 	static Theme light() {
@@ -101,6 +102,18 @@ struct Theme {
 	Tokens tokens() const {
 		return Tokens{windowBg, childBg, border, text, textDisabled, accent, danger, warning, success};
 	}
+	Theme withPalette(const Tokens& colors) const {
+		Theme t = colors.accent == accent ? *this : withAccent(colors.accent);
+		t.windowBg = colors.bg;
+		t.childBg = colors.surface;
+		t.border = colors.border;
+		t.text = colors.text;
+		t.textDisabled = colors.textMuted;
+		t.danger = colors.danger;
+		t.warning = colors.warning;
+		t.success = colors.success;
+		return t;
+	}
 };
 
 // 应用主题到当前绘制上下文（窗口实现负责切到自己的上下文）
@@ -109,7 +122,7 @@ void applyTheme(const Theme& theme);
 namespace detail {
 // 窗口实现使用：把主题应用到指定原生上下文（原生上下文由窗口实现持有）
 void applyThemeToContext(NativeContextHandle ctx, const Theme& theme);
-Theme& defaultThemeSlot();
+std::vector<Glyph> buildGlyphRanges(std::span<const Glyph> extra);
 void pushTheme(const Theme& theme);
 void popTheme();
 } // namespace detail

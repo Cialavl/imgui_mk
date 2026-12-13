@@ -126,7 +126,7 @@ TEST(Wg2Component, CrossAxisSizeOverrides) {
 	auto& fixed = box.at<Id("fixedW")>();
 	fixed.w = 10.0f;
 	fixed.h = 10.0f;
-	sizeOf(fixed).fixedW = 40.0f;   // 只固定交叉轴宽度
+	setSizeOverrides(fixed, {.fixedW = 40.0f});   // 只固定交叉轴宽度
 
 	HBox<Id("h"), RectProbe<Id("fixedH")>> row;
 	row.marginX = 0.0f;
@@ -135,7 +135,7 @@ TEST(Wg2Component, CrossAxisSizeOverrides) {
 	auto& fixedH = row.at<Id("fixedH")>();
 	fixedH.w = 10.0f;
 	fixedH.h = 10.0f;
-	sizeOf(fixedH).fixedH = 8.0f;   // 只固定交叉轴高度
+	setSizeOverrides(fixedH, {.fixedH = 8.0f});   // 只固定交叉轴高度
 
 	h.inFrame([&] {
 		layout(box, Rect{0.0f, 0.0f, 100.0f, 20.0f});

@@ -1,5 +1,5 @@
 // 最小消费方示例：只写 import std; 与 import mkui;，链接 Mk::mkui / imgui_mk。
-// 这是 SDK 对外承诺的入口形式（见 docs/imgui-header-refactor.md 第 5、6 节）。
+// SDK 公开入口见 docs/mkui-design.md#engineering。
 import std;
 import mkui;
 

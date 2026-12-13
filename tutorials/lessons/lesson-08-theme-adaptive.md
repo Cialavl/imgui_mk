@@ -30,8 +30,7 @@ setDefaultTheme(scaledForMonitor(t));
 
 ## §8.2 运行时换肤
 
-每个窗口有独立的渲染上下文，因此换肤是**逐窗口**的。`MainWindow::setTheme`
-会通过引擎事件总线广播 `ThemeChanged`，订阅者（包括窗口自身）各自在帧内应用：
+每个原生宿主有独立的渲染上下文。构造函数接收 `Mk::window& win`，用 `auto& mainWindow = win;` 取得窗口引用。内嵌窗共享宿主的上下文。
 
 ```cpp
 // 本窗口换肤：字体不动，几何按当前生效字号推导
@@ -42,8 +41,7 @@ mainWindow.setTheme(theme.withAccent(Vec4(1.0f, 0.0f, 0.0f, 1.0f)));
 applyTheme(Theme::dark());
 ```
 
-`ThemeChanged` 定义在 `imgui_mk/modules/events.cppm`（`mkui:events`）；
-不想让某个窗口跟随广播主题时，不给它订阅即可（`MainWindow` 默认订阅一份）。
+需要同步多个窗口时，由应用向对应窗口的 `endpoint<Mk::ThemeChanged>()` 投递消息，在各自屏幕的 `onMessage` 中应用主题。
 
 ## §8.3 字号自适应
 
@@ -68,15 +66,17 @@ const float dpi = dpiScale();
 
 ```cpp
 // 1) 装饰器：只影响子控件
-Colored<Id("col"), Button<Id("btn")>> col;
+// 在布局中声明 colored("col"_id, button("btn"_id, "绿色按钮"))。
+auto& col = window["col"_id];
 col.color = Vec4(0.4f, 0.9f, 0.6f, 1.0f);
-col.child.label = "绿色按钮";
+col["btn"_id].label = "绿色按钮";
 
 // 2) 控件样式覆盖：WidgetStyle 字段按需设置（样式作用域在 drawWidget 内压栈）
-WidgetStyle& s = styleOf(widget);
+auto s = styleOf(widget);  // 复制已有覆盖设置
 s.text = Vec4(0.9f, 0.4f, 0.4f, 1.0f);
 s.background = Vec4(0.2f, 0.2f, 0.2f, 1.0f);
 s.rounding = 6.0f;
+setStyle(widget, s);
 ```
 
 需要按"主题色槽"取色时用 `ColorSlot`（`ColorSlot::Text` / `ColorSlot::Button` …），

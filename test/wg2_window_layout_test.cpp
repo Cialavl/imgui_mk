@@ -6,9 +6,9 @@ import std;
 import mkui;
 import mkui_test_support;
 
-// 窗口级布局（docs/wg2/window-layout-requirements.md 验收项 A01–A09、A11）。
+// 窗口级布局。场景编号 A01–A09、A11 见 docs/archive/mkui-legacy.md#layout-cases。
 // 用离线 Harness 直接驱动 Mk::wg2::detail::WindowLayoutEngine（窗口 render 每帧做的同一件事），
-// 不创建真实 GLFW 窗口。
+// 不创建真实 SDL3 窗口。
 
 using namespace Mk::wg2;
 using Engine = Mk::wg2::detail::WindowLayoutEngine;
@@ -75,7 +75,7 @@ TEST(Wg2Layout, WindowSingleCentralGetsWholeContent) {
 	Engine engine;
 	engine.setPadding(Insets{12.0f, 12.0f, 12.0f, 12.0f});
 	FillProbe table;
-	engine.setCentralWidget(BorrowedWidget::of(table));
+	engine.mount(BorrowedWidget::of(table));
 	EXPECT_EQ(engine.size(), 1u);
 
 	harness.inFrame(frameOf(engine));
@@ -95,13 +95,13 @@ TEST(Wg2Layout, WindowColumnWorkbenchSizes) {
 	engine.setPadding(Insets{0.0f, 12.0f, 0.0f, 12.0f});
 
 	Probe toolbar, editor, status;
-	Mk::wg2::sizeOf(toolbar).fixedH = 48.0f;
-	Mk::wg2::sizeOf(status).fixedH = 24.0f;
+	Mk::wg2::setSizeOverrides(toolbar, {.fixedH = 48.0f});
+	Mk::wg2::setSizeOverrides(status, {.fixedH = 24.0f});
 	Mk::wg2::setStretch(editor, 1.0f);
 
-	engine.addWidget(BorrowedWidget::of(toolbar));
-	engine.setCentralWidget(BorrowedWidget::of(editor));
-	engine.addWidget(BorrowedWidget::of(status));
+	engine.mount(BorrowedWidget::of(toolbar));
+	engine.mount(BorrowedWidget::of(editor));
+	engine.mount(BorrowedWidget::of(status));
 
 	harness.inFrame([&] { engine.draw(Rect{0.0f, 0.0f, 400.0f, 700.0f}); });
 	EXPECT_FLOAT_EQ(toolbar.last.h, 48.0f);
@@ -125,15 +125,15 @@ TEST(Wg2Layout, WindowCentralReplacementKeepsSlot) {
 	Engine engine;
 	engine.setColumnLayout(4.0f);
 	Probe toolbar, editorA, editorB, status;
-	engine.addWidget(BorrowedWidget::of(toolbar));
-	engine.setCentralWidget(BorrowedWidget::of(editorA));
-	engine.addWidget(BorrowedWidget::of(status));
+	engine.mount(BorrowedWidget::of(toolbar));
+	const auto editorASlot = engine.mount(BorrowedWidget::of(editorA));
+	engine.mount(BorrowedWidget::of(status));
 
 	harness.inFrame(frameOf(engine));
 	const Rect slot = editorA.last;
 	const int aDraws = editorA.draws;
 
-	engine.setCentralWidget(BorrowedWidget::of(editorB));
+	ASSERT_TRUE(engine.replace(editorASlot, BorrowedWidget::of(editorB)));
 	harness.inFrame(frameOf(engine));
 	EXPECT_EQ(engine.size(), 3u);
 	EXPECT_EQ(editorA.draws, aDraws);                 // 旧控件停止提交
@@ -148,12 +148,14 @@ TEST(Wg2Layout, WindowPaddingUpdateAndFixedButtonHitArea) {
 	Harness harness;
 	Engine engine;
 	Probe content;
-	engine.setCentralWidget(BorrowedWidget::of(content), 8.0f, 8.0f);
+	engine.setPadding({8, 8, 8, 8});
+	const auto slot = engine.mount(BorrowedWidget::of(content));
 	harness.inFrame(frameOf(engine));
 	EXPECT_FLOAT_EQ(engine.padding().left, 8.0f);
 	EXPECT_FLOAT_EQ(engine.padding().top, 8.0f);
 
-	engine.setCentralWidget(BorrowedWidget::of(content), 16.0f);   // padY 省略 → 0
+	engine.setPadding({16, 0, 16, 0});
+	EXPECT_EQ(slot, engine.mount(BorrowedWidget::of(content)));
 	harness.inFrame(frameOf(engine));
 	EXPECT_FLOAT_EQ(engine.padding().left, 16.0f);
 	EXPECT_FLOAT_EQ(engine.padding().bottom, 0.0f);   // 省略 padY → 取零
@@ -168,10 +170,10 @@ TEST(Wg2Layout, WindowPaddingUpdateAndFixedButtonHitArea) {
 	int clicks = 0;
 	ok.onClick = [&] { ++clicks; };
 	Mk::wg2::setFixedSize(ok, 120.0f, 36.0f);
-	anchored.addWidget(BorrowedWidget::of(ok), Placement::align(Align::End, Align::End));
+	anchored.mount(BorrowedWidget::of(ok), Placement::align(Align::End, Align::End));
 	Probe anchorProbe;   // 同一放置参数的纯探针：验证引擎分配矩形
 	Mk::wg2::setFixedSize(anchorProbe, 120.0f, 36.0f);
-	anchored.addWidget(BorrowedWidget::of(anchorProbe), Placement::align(Align::End, Align::End));
+	anchored.mount(BorrowedWidget::of(anchorProbe), Placement::align(Align::End, Align::End));
 	harness.inFrame([&] { anchored.draw(Rect{0.0f, 0.0f, 500.0f, 300.0f}); });
 	EXPECT_FLOAT_EQ(anchorProbe.last.x, 380.0f);
 	EXPECT_FLOAT_EQ(anchorProbe.last.y, 264.0f);
@@ -192,8 +194,8 @@ TEST(Wg2Layout, WindowLayoutSwitchKeepsInputStateAndFocus) {
 	Probe spacer;
 	InputText<Id("win-input")> input;
 	input.name = "input";
-	engine.addWidget(BorrowedWidget::of(spacer));
-	engine.addWidget(BorrowedWidget::of(input));
+	const auto spacerSlot = engine.mount(BorrowedWidget::of(spacer));
+	engine.mount(BorrowedWidget::of(input));
 
 	harness.inFrame(frameOf(engine));
 	const Rect inputRect = itemStateOf(input).rect;
@@ -202,7 +204,7 @@ TEST(Wg2Layout, WindowLayoutSwitchKeepsInputStateAndFocus) {
 	harness.inFrame(frameOf(engine));
 	ASSERT_EQ(std::string(input.c_str()), "abc");
 
-	engine.removeWidget(BorrowedWidget::of(spacer).object);
+	engine.remove(spacerSlot);
 	engine.setRowLayout();
 	harness.inFrame(frameOf(engine));
 	EXPECT_EQ(engine.size(), 1u);
@@ -218,10 +220,10 @@ TEST(Wg2Layout, WindowAnchorPlacementTracksContentResize) {
 	Probe corner;
 	corner.w = 96.0f;
 	corner.h = 20.0f;
-	engine.addWidget(BorrowedWidget::of(corner), Placement::anchors(Axis::end(16.0f), Axis::start(12.0f)));
+	engine.mount(BorrowedWidget::of(corner), Placement::anchors(Axis::end(16.0f), Axis::start(12.0f)));
 
 	FillProbe spanning;
-	engine.addWidget(BorrowedWidget::of(spanning), Placement::anchors(Axis::between(16.0f, 16.0f), Axis::fill()));
+	engine.mount(BorrowedWidget::of(spanning), Placement::anchors(Axis::between(16.0f, 16.0f), Axis::fill()));
 
 	harness.inFrame([&] { engine.draw(Rect{0.0f, 0.0f, 1000.0f, 300.0f}); });
 	EXPECT_FLOAT_EQ(corner.last.x, 888.0f);
@@ -260,9 +262,9 @@ TEST(Wg2Layout, WindowOverlayPassthroughAndTopmostInput) {
 		ChromeSlot chromeSlot{};
 	} decoration;
 
-	engine.addWidget(BorrowedWidget::of(chart));
-	engine.addWidget(BorrowedWidget::of(reset), Placement::align(Align::End, Align::End));
-	engine.addWidget(BorrowedWidget::of(decoration),
+	engine.mount(BorrowedWidget::of(chart));
+	engine.mount(BorrowedWidget::of(reset), Placement::align(Align::End, Align::End));
+	engine.mount(BorrowedWidget::of(decoration),
 		Placement::fill().withPointerPassthrough(true));
 
 	const auto frame = [&] { engine.draw(Rect{0.0f, 0.0f, 600.0f, 400.0f}); };
@@ -287,12 +289,12 @@ TEST(Wg2Layout, WindowMutateDuringDrawCallbacks) {
 	Harness harness;
 	Engine engine;
 	Probe a, b, c;
-	engine.addWidget(BorrowedWidget::of(a));
-	engine.addWidget(BorrowedWidget::of(b));
+	engine.mount(BorrowedWidget::of(a));
+	const auto bSlot = engine.mount(BorrowedWidget::of(b));
 
 	a.onDraw = [&] {
-		engine.removeWidget(BorrowedWidget::of(b).object);
-		engine.addWidget(BorrowedWidget::of(c));
+		engine.remove(bSlot);
+		engine.mount(BorrowedWidget::of(c));
 	};
 	harness.inFrame(frameOf(engine));
 	EXPECT_EQ(a.draws, 1);
@@ -306,8 +308,8 @@ TEST(Wg2Layout, WindowMutateDuringDrawCallbacks) {
 	// 自移除：回调返回后不再访问该对象，后续帧安全
 	Engine self;
 	Probe solo;
-	self.addWidget(BorrowedWidget::of(solo));
-	solo.onDraw = [&] { self.removeWidget(BorrowedWidget::of(solo).object); };
+	const auto soloSlot = self.mount(BorrowedWidget::of(solo));
+	solo.onDraw = [&] { self.remove(soloSlot); };
 	harness.inFrame([&] { self.draw(Rect{0.0f, 0.0f, 400.0f, 300.0f}); });
 	harness.inFrame([&] { self.draw(Rect{0.0f, 0.0f, 400.0f, 300.0f}); });
 	EXPECT_EQ(self.size(), 0u);
@@ -322,7 +324,7 @@ TEST(Wg2Layout, WindowTinySizeClampsAndRecovers) {
 	button.label = "tiny";
 	int clicks = 0;
 	button.onClick = [&] { ++clicks; };
-	engine.setCentralWidget(BorrowedWidget::of(button));
+	engine.mount(BorrowedWidget::of(button));
 
 	harness.inFrame([&] { engine.draw(Rect{0.0f, 0.0f, 5.0f, 5.0f}); });
 	EXPECT_LE(engine.contentRect().w, 0.0f);
@@ -337,19 +339,178 @@ TEST(Wg2Layout, WindowTinySizeClampsAndRecovers) {
 	EXPECT_EQ(clicks, 1);
 }
 
-// A11 旧装配入口：中央项 + 独立状态栏都参与窗口布局（setContent 仍走中央项）
+// A11 屏幕根控件与独立状态栏同时参与布局。
 TEST(Wg2Layout, WindowCentralPlusIndependentStatusBar) {
 	Harness harness;
 	Engine engine;
 	engine.setColumnLayout(6.0f);
 	Probe compositeRoot, status;
-	engine.setCentralWidget(BorrowedWidget::of(compositeRoot));
-	engine.addWidget(BorrowedWidget::of(status));
+	engine.mount(BorrowedWidget::of(compositeRoot));
+	engine.mount(BorrowedWidget::of(status));
 	EXPECT_EQ(engine.size(), 2u);
-	EXPECT_EQ(engine.centralWidget(), static_cast<const void*>(&compositeRoot));
+	EXPECT_TRUE(engine.contains(&compositeRoot));
 
 	harness.inFrame(frameOf(engine));
 	EXPECT_LT(compositeRoot.last.y, status.last.y);
 	EXPECT_FLOAT_EQ(status.last.y, compositeRoot.last.y + compositeRoot.last.h + 6.0f);
 	EXPECT_FLOAT_EQ(status.last.w, compositeRoot.last.w);
+}
+
+TEST(Wg2Layout, WindowSlotsDoNotReviveWhenReused) {
+	Engine engine;
+	Probe a, b;
+	const auto first = engine.mount(BorrowedWidget::of(a));
+	EXPECT_EQ(first, engine.mount(BorrowedWidget::of(a)));
+	ASSERT_TRUE(engine.remove(first));
+	const auto next = engine.mount(BorrowedWidget::of(b));
+	EXPECT_EQ(first.slot, next.slot);
+	EXPECT_NE(first.generation, next.generation);
+	EXPECT_FALSE(engine.remove(first));
+	EXPECT_FALSE(engine.replace(first, BorrowedWidget::of(a)));
+	EXPECT_TRUE(engine.contains(&b));
+}
+
+TEST(Wg2Layout, WindowEdgeDockReservesDividersAndReleasesHiddenPanels) {
+	for (bool right : {true, false}) {
+		Rect central{0, 0, 1440, 900};
+		using Mk::wg2::detail::takeEdge;
+		auto log = takeEdge(central, Mk::Embedded::bottom(200));
+		EXPECT_FLOAT_EQ(log.panel.w, 1440);
+		takeEdge(central, Mk::Embedded::left(240));
+		if (right) takeEdge(central, Mk::Embedded::right(320));
+		EXPECT_FLOAT_EQ(central.w, right ? 872 : 1196);
+		EXPECT_FLOAT_EQ(central.h - 48 - 8, 640);
+		takeEdge(central, Mk::Embedded::right(2000));
+		EXPECT_FLOAT_EQ(central.w, 0);
+	}
+}
+
+TEST(Wg2Layout, WindowRedistributesSaturatedStretchAndRespectsMinimum) {
+	std::array<LayoutItem, 3> items;
+	for (auto& item : items) {
+		item.canGrow = item.canShrink = true;
+		item.hint = 20.f;
+		item.stretch = 1;
+	}
+	items[0].mx = 30;
+	items[1].mx = 60;
+	items[2].mn = 40;
+	std::array<float, 3> widths{};
+	detail::solveRow(items, 3, 180.f, widths);
+	EXPECT_EQ(widths, (std::array{30.f, 60.f, 90.f}));
+	detail::solveRow(items, 3, 60.f, widths);
+	EXPECT_EQ(widths, (std::array{10.f, 10.f, 40.f}));
+	items[2].stretch = 0;
+	detail::solveRow(items, 3, 180.f, widths);
+	EXPECT_EQ(widths, (std::array{30.f, 60.f, 90.f}));
+	EXPECT_FLOAT_EQ(detail::makeLayoutItemCore({5, 10}, {}, 0, {.minW = 40}, true).hint, 40.f);
+}
+
+TEST(Wg2Layout, WindowEdgeCompressionPreservesCenterAndPreferredExtent) {
+	const auto left = Mk::Embedded::left(240).limits(120, 360);
+	const auto right = Mk::Embedded::right(320).limits(200, 400);
+	EXPECT_THROW(Mk::Embedded::left(20).limits(25, 100), std::invalid_argument);
+	EXPECT_THROW(Mk::Embedded::fill().limits(1, 20), std::invalid_argument);
+	for (const auto span : {1440.f, 548.f, 5.f, 1440.f}) {
+		detail::EdgeBudget budget(100);
+		budget.include(left);
+		budget.include(right);
+		auto l = budget.take(left, span);
+		auto r = budget.take(right, span - l.extent - 4);
+		EXPECT_LE(l.extent, l.maximum);
+		EXPECT_LE(r.extent, r.maximum);
+		EXPECT_FLOAT_EQ(l.extent, span == 1440 ? 240.f : span == 548 ? 180.f : 120.f);
+		EXPECT_FLOAT_EQ(r.extent, span == 1440 ? 320.f : span == 548 ? 260.f : 200.f);
+		if (span == 548) EXPECT_FLOAT_EQ(span - l.extent - r.extent - 8, 100.f);
+	}
+}
+
+TEST(Wg2Layout, WindowHostChangeRestoresOnlyLiveFocusedLeaf) {
+	Engine engine;
+	VBox<"root", InputText<"field">, Button<"other">> root;
+	engine.mount(BorrowedWidget::of(root));
+	engine.commit();
+	auto& field = root.at<"field">();
+	field.setText("preserved");
+	auto& node = widgetChrome(field);
+	node.focused = node.item.active = node.hintCache.valid = true;
+	node.ensureCold().cache.valid = true;
+	engine.hostChanged();
+	EXPECT_TRUE(node.focusRequest);
+	EXPECT_FALSE(node.item.active || node.hintCache.valid || node.cold->cache.valid);
+	EXPECT_FALSE(widgetChrome(root.at<"other">()).focusRequest);
+	EXPECT_STREQ(field.c_str(), "preserved");
+	engine.clear();
+}
+
+TEST(Wg2Layout, WindowReattachDuringDrawKeepsOneBindingAndSkipsOldSlot) {
+	Harness h;
+	Probe a{120, 30}, b{120, 30};
+	Engine e;
+	e.mount(BorrowedWidget::of(a));
+	auto old = e.mount(BorrowedWidget::of(b));
+	e.commit();
+	decltype(old) fresh;
+	a.onDraw = [&] {
+		if (fresh) return;
+		EXPECT_TRUE(e.remove(old));
+		fresh = e.mount(BorrowedWidget::of(b));
+		EXPECT_FALSE(e.remove(old));
+		EXPECT_NE(old, fresh);
+	};
+	h.inFrame(frameOf(e));
+	EXPECT_EQ(b.draws, 0);
+	h.inFrame(frameOf(e));
+	EXPECT_EQ(b.draws, 1);
+	EXPECT_EQ(e.size(), 2u);
+	EXPECT_EQ(widgetChrome(b).object, &b);
+	e.clear();
+	EXPECT_EQ(widgetChrome(b).object, nullptr);
+}
+
+TEST(Wg2Layout, WindowReplacementCanRestoreOriginalBeforeNextLayout) {
+	Harness h;
+	Probe a{120, 30}, b{120, 30}, c{120, 30};
+	Engine e;
+	e.mount(BorrowedWidget::of(a));
+	auto target = e.mount(BorrowedWidget::of(b));
+	e.commit();
+	a.onDraw = [&] {
+		if (a.draws > 1) return;
+		EXPECT_TRUE(e.replace(target, BorrowedWidget::of(c)));
+		EXPECT_TRUE(e.replace(target, BorrowedWidget::of(b)));
+	};
+	h.inFrame(frameOf(e));
+	EXPECT_EQ(b.draws + c.draws, 0);
+	EXPECT_FALSE(widgetChrome(c).object);
+	h.inFrame(frameOf(e));
+	EXPECT_EQ(b.draws, 1);
+	EXPECT_EQ(c.draws, 0);
+	e.clear();
+}
+
+TEST(Wg2Layout, WindowReusesUnaffectedRectanglesWithoutSkippingInteraction) {
+	Harness h;
+	Probe a{100, 24}, b{110, 24};
+	Engine engine;
+	engine.setAnchorLayout();
+	auto position = Placement::align(Align::Start, Align::Start);
+	auto first = engine.mount(BorrowedWidget::of(a), position);
+	engine.mount(BorrowedWidget::of(b), position);
+	auto frame = [&] {
+		detail::LayoutSample sample;
+		detail::layoutSample = &sample;
+		h.inFrame(frameOf(engine));
+		detail::layoutSample = nullptr;
+		return sample.arranged;
+	};
+	EXPECT_EQ(frame(), 2u);
+	EXPECT_EQ(frame(), 0u);
+	a.w = 124;
+	EXPECT_EQ(frame(), 1u);
+	engine.setPlacement(first, Placement::anchors(Axis::end(10), Axis::start(5)));
+	EXPECT_EQ(frame(), 1u);
+	EXPECT_FLOAT_EQ(a.last.x, 666);
+	EXPECT_EQ(a.draws, 4);
+	EXPECT_EQ(b.draws, 4);
 }

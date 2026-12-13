@@ -47,9 +47,9 @@ ImGuiCol toImGuiCol(ColorSlot slot) {
 	case ColorSlot::ResizeGripActive: return ImGuiCol_ResizeGripActive;
 	case ColorSlot::Tab: return ImGuiCol_Tab;
 	case ColorSlot::TabHovered: return ImGuiCol_TabHovered;
-	case ColorSlot::TabActive: return ImGuiCol_TabActive;
-	case ColorSlot::TabUnfocused: return ImGuiCol_TabUnfocused;
-	case ColorSlot::TabUnfocusedActive: return ImGuiCol_TabUnfocusedActive;
+	case ColorSlot::TabActive: return ImGuiCol_TabSelected;
+	case ColorSlot::TabUnfocused: return ImGuiCol_TabDimmed;
+	case ColorSlot::TabUnfocusedActive: return ImGuiCol_TabDimmedSelected;
 	case ColorSlot::PlotLines: return ImGuiCol_PlotLines;
 	case ColorSlot::PlotHistogram: return ImGuiCol_PlotHistogram;
 	case ColorSlot::TableHeaderBg: return ImGuiCol_TableHeaderBg;
@@ -154,7 +154,7 @@ void DrawRect(NativeDrawList list, Vec2 a, Vec2 b, Color32 color, float rounding
 	toList(list)->AddRect(toIm(a), toIm(b), toIm(color), rounding, thickness, 0);
 }
 void DrawLine(NativeDrawList list, Vec2 a, Vec2 b, Color32 color, float thickness) {
-	toList(list)->AddLine(toIm(a), toIm(b), toIm(color), thickness);
+	toList(list)->AddLine(toIm(a), toIm(b), toIm(color), thickness, ImDrawFlags_StrokeLegacy);
 }
 void DrawCircle(NativeDrawList list, Vec2 center, float radius, Color32 color, int segments, float thickness) {
 	toList(list)->AddCircle(toIm(center), radius, toIm(color), segments, thickness);
@@ -166,13 +166,14 @@ void DrawRectFilledMultiColor(NativeDrawList list, Vec2 a, Vec2 b, Color32 ul, C
 	toList(list)->AddRectFilledMultiColor(toIm(a), toIm(b), toIm(ul), toIm(ur), toIm(br), toIm(bl));
 }
 void DrawText(NativeDrawList list, Vec2 pos, std::string_view text, Color32 color, float size) {
+	if (text.empty()) return;
 	const float px = size > 0.0f ? size : ImGui::GetFontSize();
 	toList(list)->AddText(ImGui::GetFont(), px, toIm(pos), toIm(color), text.data(), text.data() + text.size());
 }
 void DrawPathClear(NativeDrawList list) { toList(list)->PathClear(); }
 void DrawPathLineTo(NativeDrawList list, Vec2 p) { toList(list)->PathLineTo(toIm(p)); }
 void DrawPathStroke(NativeDrawList list, Color32 color, bool closed, float thickness) {
-	toList(list)->PathStroke(toIm(color), closed ? ImDrawFlags_Closed : 0, thickness);
+	toList(list)->PathStroke(toIm(color), thickness, closed ? ImDrawFlags_Closed : 0);
 }
 void DrawPathFillConvex(NativeDrawList list, Color32 color) { toList(list)->PathFillConvex(toIm(color)); }
 void DrawListPushClipRect(NativeDrawList list, Vec2 rectMin, Vec2 rectMax, bool intersectWithCurrentClipRect) {

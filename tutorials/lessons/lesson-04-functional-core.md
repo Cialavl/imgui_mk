@@ -7,29 +7,28 @@
 ## §4.1 指针绑定
 
 ```cpp
-// tutorials/modules/lesson04.cppm（节选）
-export module mkui_tutorial.lesson04;
+namespace AudioUI {
+    auto layout() {
+        using namespace Mk::ui;
+        return column("root"_id).children(
+            sliderF("volume"_id), checkBox("mute"_id));
+    }
+    using View = decltype(layout())::View;
+}
 
-import std;
-import mkui;
-
-using namespace Mk::wg2;
-
-export int run() {
-    // 状态外置：定义在 run() 的栈上，活过整轮 run()
+struct Audio {
     float volume = 0.6f;
     bool mute = false;
+    AudioUI::View window;
 
-    SliderF<Id("volume")> vol;
-    vol.name = "音量";
-    vol.value = &volume;
-
-    CheckBox<Id("mute")> muteBox;
-    muteBox.name = "静音";
-    muteBox.checked = &mute;
-    // ...
-    return 0;
-}
+    explicit Audio(Mk::window& win) : window(win.mountLayout(AudioUI::layout())) {
+        using namespace Mk::ui;
+        window["volume"_id].name = "音量";
+        window["volume"_id].value = &volume;
+        window["mute"_id].name = "静音";
+        window["mute"_id].checked = &mute;
+    }
+};
 ```
 
 `value`（滑块、输入框、进度条）与 `checked`（勾选框）都是**裸指针**。
@@ -37,9 +36,11 @@ export int run() {
 
 ## §4.2 同变量多控件联动
 
+如果布局中的 `panel` 和 `main` 各有一个 `volume` 滑块，两个路径可以引用同一个业务成员。
+
 ```cpp
-root.at<Id("panel"), Id("volume")>().value = &volume;
-root.at<Id("main"), Id("volume")>().value = &volume;
+window["panel"_id]["volume"_id].value = &volume;
+window["main"_id]["volume"_id].value = &volume;
 ```
 
 拖动任意一个滑块，另一个在同一帧跟随——不是事件同步，而是两处绘制读的是同一个 `float`。
@@ -80,8 +81,8 @@ struct SineWave {
 
 注意两点：
 
-1. 旧版的 `WidgetState<>` 已删除，状态槽固定叫 `chromeSlot`，显隐/禁用/尺寸
-   都通过 `setVisible()` / `setEnabled()` / `sizeOf()` 等自由函数操作（第 05、07 课）。
+1. 自定义控件通过 `ChromeSlot chromeSlot{}` 保存状态。显隐、禁用和尺寸
+   都通过 `setVisible()` / `setEnabled()` / `setSizeOverrides()` 等自由函数操作（第 05、07 课）。
 2. 绘制一律走 `Mk::wg2::backend::` 同名入口（`TextUnformatted`、`Draw*`、`Button` …），
    公开模块里不允许出现 `ImGui::` 调用。
 

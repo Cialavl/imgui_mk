@@ -1,94 +1,67 @@
-# 第 03 课：wg2 静态对象树
+# 第 03 课　静态控件树与成员视图
 
-配套程序：`modules/lesson03.cppm`（业务模块）+`src/tutorial03_oop_tree.cpp`（普通启动 TU），
-构建目标 `tutorial03`。本课回答三个问题：控件为什么可以是普通 struct？
-静态树怎么在编译期拼出来？运行时怎么按路径找到子控件？
+[配套程序](../modules/lesson03.cppm) 的构建目标是 `tutorial03`。本课用一个设置窗口说明，如何让构造函数和其他成员函数访问同一批控件。
 
-## §3.1 控件 = 直接模板 struct
+## 3.1 在布局中声明路径
 
-`Mk::wg2` 的控件没有基类、没有 `Control<Self>` 外壳、没有 `self`、没有 `node`。
-一个控件就是一个模板 struct：数据成员 + `hint()` / `policy()` / `draw()` 三个协议函数，
-外加一个 `ChromeSlot chromeSlot{}` 状态槽（引擎的度量缓存、显隐、禁用、几何缓存都放在这里）。
+`layout()` 生成布局描述。布局中的直接子项必须使用不同的 ID。不同分支可以各有一个 `"save"_id`。
 
 ```cpp
-// tutorials/modules/lesson03.cppm
-export module mkui_tutorial.lesson03;
-
 import std;
 import mkui;
 
-using namespace Mk::wg2;
-
-export int run() {
-    Label<Id("title")> title;
-    title.text = "Hello wg2";
-
-    Button<Id("ok")> ok;
-    ok.label = "OK";
-    ok.onClick = [] { /* ... */ };
-    // ...
-    return 0;
+namespace SettingsUI {
+    auto layout() {
+        using namespace Mk::ui;
+        return column("root"_id).children(
+            label("title"_id, "设置"),
+            row("toolbar"_id).children(
+                button("save"_id, "保存"),
+                button("cancel"_id, "取消")));
+    }
+    using View = decltype(layout())::View;
 }
 ```
 
-旧教程那种用预处理包含取得声明的写法已废弃：wg2 的公开接口现在分散在
-`imgui_mk/modules/types.cppm`、`widget.cppm`、`layout.cppm` 与
-`controls_*.cppm` 这些**接口分区**里，应用只写 `import std;` + `import mkui;`
-就能拿到全部声明——主接口 `mkui.cppm` 负责重导出。
+`decltype(layout())` 只推导类型。创建窗口时才会执行 `layout()`，每个窗口各自拥有一份控件树。
 
-## §3.2 静态树组合
-
-树通过模板参数在编译期拼装：
+## 3.2 保存视图并在成员函数中使用
 
 ```cpp
-using Toolbar = HBox<Id("toolbar"),
-    Button<Id("save")>,
-    Button<Id("cancel")>
->;
+struct Settings {
+    SettingsUI::View window;
 
-using Root = VBox<Id("root"),
-    Label<Id("title")>,
-    Toolbar          // 子树也是类型参数
->;
+    explicit Settings(Mk::window& w) : window(w.mountLayout(SettingsUI::layout())) {
+        using namespace Mk::ui;
+        window["toolbar"_id]["save"_id].onClick([this] { saved(); });
+        window["toolbar"_id]["cancel"_id].onClick([this] { window.requestClose(); });
+    }
 
-Root root;
+    void saved() {
+        using namespace Mk::ui;
+        window["title"_id].text = "已保存";
+        window["toolbar"_id]["save"_id].enabled = false;
+    }
+};
 ```
 
-子控件按类型编译期确定，没有运行时 `add()`；布局递归在 `draw()` 里自然发生。
-需要运行时增删时才换成 `RuntimeList`（第 10 课），普通静态界面不付这个代价。
+每个下标只匹配一层。编译器会检查 `toolbar` 下有没有 `save`，也会检查按钮是否支持 `enabled`。根本身通过 `window.root()` 访问。临时使用的控件引用只在对应内容存活时有效。
 
-## §3.3 字符串路径访问
+## 3.3 创建窗口
 
 ```cpp
-root.at<Id("title")>().text = "设置";
-root.at<Id("toolbar"), Id("save")>().label = "保存";
-root.at<Id("toolbar"), Id("cancel")>().label = "取消";
+int main() {
+    auto& engine = Mk::engine();
+    auto screen = engine.create<Settings>("设置", 800, 480);
+    screen.show();
+    return engine.run();
+}
 ```
 
-`at<...>()` 是编译期展开的：路径拼错、ID 重复都会在编译期
-`static_assert`（"static child id not found, or duplicate id"），不是运行期返回空指针。
-
-## §3.4 渲染入口
-
-静态树的根只要交给窗口，窗口每帧自动完成布局与绘制：
-
-```cpp
-// run() 内：把树挂到主窗口中央
-mainWindow.setCentralWidget(root);
-
-// 引擎循环：驱动所有已注册窗口，全部关闭后返回
-Mk::mkui<Mk::window>::run();
-```
-
-`setCentralWidget(root)` 内部会保存根对象地址，每帧调用
-`Mk::wg2::layout(root, contentRect)`。因此 `root` 必须与 `run()` 同寿
-（对象地址同时是控件 ID 的稳定来源），不能是会先析构的临时对象。
-
-> 手动布局的应用（例如自绘宿主、测试）直接调用 `layout(root, rect)` 即可；
-> 窗口挂载只是"每帧替你调用一次"的糖。
+窗口在绘制时复用同一份树。需要替换整块内容时保留 `window.slot()`，并保存 `replaceLayout` 返回的新视图。动态增删列表项见[第 10 课](lesson-10-bridges.md)。
 
 ## 练习
 
-1. 给 `Root` 增加一个 `HBox`，并通过 `at<...>()` 配置子按钮。
-2. 故意把 `at<Id("toolbar")>()` 写成不存在的 ID，观察编译错误。
-3. 把 `Label` 换成 `LabelText`（带 `name` + 拉取式 `valueFn`），观察 `hint()` 的差异。
+1. 在 `toolbar` 内添加一个“恢复默认”按钮，在成员函数里更新标题。
+2. 尝试从根直接访问 `"save"_id`，观察编译器给出的路径错误。
+3. 参照[分模块计数器](../../examples/modular_counter/)将工具栏提取到独立文件。

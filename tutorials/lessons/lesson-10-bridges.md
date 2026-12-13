@@ -9,7 +9,8 @@ wg2 静态树覆盖大多数界面；只有真正需要运行时增删/异构项
 `RuntimeList` 是动态垂直列表，用类型擦除包装 `AnyWidget` 持有任意静态控件：
 
 ```cpp
-RuntimeList<Id("list")> list;
+// 将 runtimeList("list"_id) 放入布局。
+auto& list = window["list"_id];
 
 auto item = std::make_unique<Label<Id("item")>>();
 item->text = "新项";
@@ -27,7 +28,8 @@ list.clear();                  // 渲染期清空：帧末统一回收
 ## §10.2 RuntimeTabs
 
 ```cpp
-RuntimeTabs<Id("tabs")> tabs;
+// 将 runtimeTabs("tabs"_id) 放入布局。
+auto& tabs = window["tabs"_id];
 tabs.add("页 A", AnyWidget::own(std::make_unique<Label<Id("a")>>("A")));
 tabs.add("页 B", AnyWidget::own(std::make_unique<Label<Id("b")>>("B")));
 ```
@@ -39,7 +41,8 @@ tabs.add("页 B", AnyWidget::own(std::make_unique<Label<Id("b")>>("B")));
 ## §10.3 RuntimeGrid
 
 ```cpp
-RuntimeGrid<Id("grid")> grid;
+// 将 runtimeGrid("grid"_id) 放入布局。
+auto& grid = window["grid"_id];
 grid.cols = 2;
 grid.add(AnyWidget::own(std::make_unique<Button<Id("b")>>()));
 ```
@@ -52,7 +55,7 @@ grid.add(AnyWidget::own(std::make_unique<Button<Id("b")>>()));
 auto drawer = [] {
     Mk::wg2::backend::TextUnformatted("hello");
 };
-FnWidget<Id("fn"), decltype(drawer)> fn(drawer);
+auto spec = drawWith("fn"_id, drawer);
 ```
 
 `FnWidget` 的 `draw(Rect)` 会先把光标定位到矩形左上角再调用你的 callable，

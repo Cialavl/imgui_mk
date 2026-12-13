@@ -1,29 +1,30 @@
 module;
-#include <windows.h>   // 崩溃自诊断：未处理异常过滤器 + 栈回溯（只进实现单元的全局模块片段）
-
+#ifdef _WIN32
+#include <windows.h> // 崩溃自诊断：未处理异常过滤器 + 栈回溯（只进实现单元的全局模块片段）
+#endif
 module mkui_gallery;
 
 import std;
 import mkui;
-import :app;
-import :content;
+import :glyphs;
+import :screen;
+import :inspector;
+import :smoke;
 
+#ifdef _WIN32
 namespace {
 
-Mk::window* g_win = nullptr;   // 崩溃自诊断读窗口帧序号
+std::atomic_ullong lastFrame{};
 
 // —— 崩溃自诊断：未处理异常时把异常地址/调用栈/运行状态写盘（调试用）——
 // 写盘用 std::ofstream 而非 CRT：模块实现单元统一 import std，不与标准库头混用。
 LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
-	std::error_code ec;
-	const auto dir = std::filesystem::temp_directory_path(ec);
-	if (ec) return EXCEPTION_CONTINUE_SEARCH;
-	std::ofstream f(dir / "gallery_crash.txt");
+	std::ofstream f(std::filesystem::temp_directory_path() / "mkui_gallery_crash.txt");
 	if (f) {
 		f << std::format("exception=0x{:08X} addr=0x{:X}\n",
-			static_cast<unsigned>(ep->ExceptionRecord->ExceptionCode),
-			reinterpret_cast<std::uintptr_t>(ep->ExceptionRecord->ExceptionAddress));
-		f << std::format("window frame={}\n", g_win ? g_win->frameIndex() : 0ull);
+						 static_cast<unsigned>(ep->ExceptionRecord->ExceptionCode),
+						 reinterpret_cast<std::uintptr_t>(ep->ExceptionRecord->ExceptionAddress));
+		f << std::format("window frame={}\n", lastFrame.load(std::memory_order_relaxed));
 		void* bt[40];
 		const USHORT n = RtlCaptureStackBackTrace(0, 40, bt, nullptr);
 		for (USHORT i = 0; i < n; ++i) {
@@ -33,34 +34,45 @@ LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
+struct CrashDiagnostics {
+	LPTOP_LEVEL_EXCEPTION_FILTER previous = SetUnhandledExceptionFilter(CrashHandler);
+	~CrashDiagnostics() { SetUnhandledExceptionFilter(previous); }
+};
+
 } // namespace
+#endif
 
 namespace gallery {
+namespace ui = Mk::wg2;
 
-int run() {
-	// 构建标识：排查「跑的是不是旧 exe」时看这一行（Debug/Release、编译时间）
-	std::println("[gallery] build {} {} ({})", __DATE__, __TIME__,
-#ifdef NDEBUG
-		"Release"
-#else
-		"Debug"
+int run(bool smoke) try {
+	std::println("[gallery] build {} {}", __DATE__, __TIME__);
+	auto& engine = Mk::engine();
+	auto& mainWindow = engine.mainWindow();
+	mainWindow.setExtraGlyphs(kUiGlyphs);
+	mainWindow.setThemeForMonitor(ui::Theme::dark());
+	const float dpi = ui::dpiScale();
+	const auto [w, h] = Mk::workAreaSize(0.75f, 0.8f, int(1440 * dpi), int(880 * dpi));
+	const auto [iw, ih] = Mk::workAreaSize(0.3f, 0.7f, int(420 * dpi), int(640 * dpi));
+
+	auto main = engine.create<GalleryScreen>("mkui Widget Gallery", w, h);
+#ifdef _WIN32
+	CrashDiagnostics diagnostics;
+	main.getWindow()->onFrame([main] {
+		if (auto* w = main.getWindow())
+			lastFrame.store(w->frameIndex(), std::memory_order_relaxed);
+	});
 #endif
-	);
+	auto inspector = main.createChild<InspectorScreen>("Inspector", Mk::Floating().size(iw, ih).center());
+	bindGallery(main, inspector);
+	main.show();
+	inspector.show();
 
-	// 字形范围：常用汉字 + gallery 实际用字（1.92 按需加载，这里只做预载提示）
-	Mk::wg2::setExtraGlyphs(kUiGlyphs);
-
-	// 全局主题必须在窗口创建前设置（框架默认主题，进程级）
-	Mk::wg2::setDefaultTheme(Mk::wg2::scaledForMonitor(Mk::wg2::Theme::dark()));
-
-	// gallery 主窗口：构造即建窗（框架默认标题/尺寸/字体），并一行挂载组合界面
-	GalleryWindow window;
-
-	g_win = &window.getWindow();   // 崩溃诊断用
-	SetUnhandledExceptionFilter(CrashHandler);
-
-	window.run();   // 框架主循环
-	return 0;
+	if (smoke)
+		return runSmoke(main, inspector);
+	return engine.run();
+} catch (const std::exception& e) {
+	std::cerr << "[gallery] " << e.what() << '\n';
+	return 1;
 }
-
 } // namespace gallery

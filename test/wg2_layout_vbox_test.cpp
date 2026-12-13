@@ -12,6 +12,31 @@ using namespace Mk::wg2;
 using wg2test::Harness;
 using wg2test::RectProbe;
 
+TEST(Wg2Layout, VBoxConditionalChildRemovesGapAndMeasuresOnce) {
+	Harness h;
+	VBox<"v", RectProbe<"a">, RectProbe<"b">, RectProbe<"c">> box;
+	box.spacing = 10;
+	box.marginX = box.marginY = 0;
+	auto& middle = box.at<"b">();
+	auto& last = box.at<"c">();
+	box.at<"a">().h = middle.h = last.h = 20;
+	bool shown = false;
+	int pulls{};
+	setVisibleFn(middle, [&] { ++pulls; return shown; });
+	h.layoutFrame(box, Rect{0, 0, 100, 50});
+	EXPECT_EQ(pulls, 1);
+	EXPECT_EQ(middle.drawCount, 0);
+	EXPECT_FLOAT_EQ(last.last.y, 30);
+	shown = true;
+	h.layoutFrame(box, Rect{0, 0, 100, 80});
+	EXPECT_EQ(pulls, 2);
+	EXPECT_EQ(middle.drawCount, 1);
+	EXPECT_FLOAT_EQ(last.last.y, 60);
+	box.spacing = 0;
+	h.layoutFrame(box, Rect{0, 0, 100, 60});
+	EXPECT_FLOAT_EQ(last.last.y, 40);
+}
+
 TEST(Wg2Layout, VBoxStacksChildrenAndFillsRectExactly) {
 	Harness h;
 	VBox<Id("v"), RectProbe<Id("a")>, RectProbe<Id("b")>, RectProbe<Id("c")>> box;
@@ -63,7 +88,7 @@ TEST(Wg2Layout, VBoxHonoursFixedAndStretch) {
 	box.marginY = 0.0f;
 	box.spacing = 0.0f;
 	box.at<Id("fixed")>().h = 10.0f;
-	sizeOf(box.at<Id("fixed")>()).fixedH = 30.0f;     // 固定高度优先于 hint
+	setSizeOverrides(box.at<Id("fixed")>(), {.fixedH = 30.0f});     // 固定高度优先于 hint
 	box.at<Id("flex")>().h = 10.0f;
 	setStretch(box.at<Id("flex")>(), 1.0f);            // 吃掉全部剩余空间
 
@@ -82,7 +107,7 @@ TEST(Wg2Layout, VBoxClampsHeightByMaxSize) {
 	box.marginY = 0.0f;
 	box.spacing = 0.0f;
 	box.at<Id("clamped")>().h = 30.0f;
-	sizeOf(box.at<Id("clamped")>()).maxH = 10.0f;      // 上限裁剪
+	setSizeOverrides(box.at<Id("clamped")>(), {.maxH = 10.0f});      // 上限裁剪
 	box.at<Id("after")>().h = 10.0f;
 
 	h.inFrame([&] {

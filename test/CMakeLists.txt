@@ -3,30 +3,8 @@
 # 用例文件是模块 mkui_tests 的实现单元（首行 `module mkui_tests;`），对象文件直接编入
 # unit_tests 可执行文件，保持 GoogleTest 的静态注册。
 
-include(CTest)
 if(BUILD_TESTING)
-    # gtest 来源：优先本机已安装包（C:/Cpp_Libs/mt/lib/Release/gtest，Release /MT）。
-    set(MKUI_GTEST_ROOT "C:/Cpp_Libs/mt/lib/Release/gtest" CACHE PATH "本机 GTest 包前缀（含 lib/cmake/GTest）")
-
-    set(_mkui_gtest_local_ok TRUE)
-    if (CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_CONFIGURATION_TYPES)
-        set(_mkui_gtest_local_ok FALSE)
-    endif()
-    if (_mkui_gtest_local_ok)
-        find_package(GTest CONFIG QUIET PATHS "${MKUI_GTEST_ROOT}" NO_DEFAULT_PATH)
-    endif()
-
-    if (GTest_FOUND)
-        message(STATUS "gtest: 本机包 ${GTest_DIR}（不下载）")
-    else()
-        message(STATUS "gtest: FetchContent 源码（本机包未命中）")
-        include(FetchContent)
-        set(INSTALL_GTEST OFF CACHE BOOL "gtest install off (mkui package)" FORCE)
-        FetchContent_Declare(googletest
-            URL https://github.com/google/googletest/releases/download/v1.16.0/googletest-1.16.0.tar.gz
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-        FetchContent_MakeAvailable(googletest)
-    endif()
+    find_package(GTest CONFIG REQUIRED)
 
     # —— 测试夹具模块：离线上下文/帧驱动/输入注入 ——
     add_library(mkui_test_support STATIC)
@@ -40,12 +18,13 @@ if(BUILD_TESTING)
         CXX_SCAN_FOR_MODULES ON
         EXPORT_NAME test_support)
     target_compile_features(mkui_test_support PUBLIC cxx_std_23)
-    target_link_libraries(mkui_test_support PUBLIC imgui_mk PRIVATE imgui glad)
+    target_link_libraries(mkui_test_support PUBLIC imgui_mk PRIVATE imgui)
 
     # —— 用例模块：测试分层（浅 → 深）——
     set(unit_srcs
         # 第 0 层：基础类型与静态路径
         wg2_core_test.cpp
+        wg2_builder_test.cpp
         # 第一层：单个组件
         wg2_components_basic_test.cpp
         wg2_components_input_test.cpp
@@ -73,8 +52,10 @@ if(BUILD_TESTING)
         wg2_comm_binding_test.cpp
         wg2_comm_dynamic_test.cpp
         wg2_comm_engine_test.cpp
+        wg2_window_post_test.cpp
+        wg2_window_post_native_test.cpp
+        wg2_native_acceptance_test.cpp
         # 窗口层
-        wg2_window_ui_test.cpp
         wg2_nav_test.cpp
         wg2_p0_test.cpp
         wg2_p1_test.cpp
@@ -82,7 +63,7 @@ if(BUILD_TESTING)
         wg2_p3_test.cpp
         wg2_p4_test.cpp
         wg2_p5_test.cpp
-        # 窗口级布局（docs/wg2/window-layout-requirements.md）
+        # 窗口级布局（docs/mkui-design.md#layout）
         wg2_window_layout_test.cpp
         # 其它模块
         mk_string_test.cpp)
@@ -96,7 +77,8 @@ if(BUILD_TESTING)
             ${unit_srcs})
     set_target_properties(unit_tests PROPERTIES CXX_SCAN_FOR_MODULES ON)
     target_compile_features(unit_tests PUBLIC cxx_std_23)
-    target_link_libraries(unit_tests PRIVATE imgui_mk mkui_test_support GTest::gtest_main)
+    target_link_libraries(unit_tests PRIVATE imgui_mk mkui_test_support GTest::gtest_main SDL3::SDL3-static Vulkan::Vulkan)
+
 
     # 模块化冒烟程序（离线上下文，验证 import mkui + 夹具模块 + 布局/控件链路）
     add_executable(mkui_smoke)
@@ -117,12 +99,20 @@ if(BUILD_TESTING)
             FILE_SET api TYPE CXX_MODULES
             FILES modules/mkui_bench.cppm
         PRIVATE
-            bench_wg2.cpp bench_main.cpp)
+            bench_wg2.cpp bench_acceptance.cpp bench_main.cpp)
     set_target_properties(wg2_bench PROPERTIES CXX_SCAN_FOR_MODULES ON)
-    target_link_libraries(wg2_bench PRIVATE imgui_mk mkui_test_support)
+    target_link_libraries(wg2_bench PRIVATE imgui_mk mkui_test_support SDL3::SDL3-static Vulkan::Vulkan)
 
-    add_test(NAME unit_tests COMMAND unit_tests)
-    foreach(suite Wg2Core Wg2Component Wg2Layout Wg2Loop Wg2Comm Wg2Window)
+    # 每组只注册一次。GoogleTest 1.14 在过滤器匹配不到用例时仍返回 0。
+    foreach(suite MkString MkStringDeathTest Wg2Builder Wg2Core Wg2Component Wg2Layout
+                  Wg2Loop Wg2Comm Wg2Post Wg2PostCapacity Wg2Properties
+                  Wg2Nav Wg2P0 Wg2P1 Wg2P2 Wg2P3 Wg2P4 Wg2P5)
         add_test(NAME ${suite} COMMAND unit_tests --gtest_filter=${suite}.*)
+        set_tests_properties(${suite} PROPERTIES LABELS unit_tests FAIL_REGULAR_EXPRESSION "Running 0 tests")
     endforeach()
+    option(MKUI_REGISTER_NATIVE_TESTS "在 CTest 中登记需要桌面和 Vulkan 的开窗用例" OFF)
+    if(WIN32 AND MKUI_REGISTER_NATIVE_TESTS)
+        add_test(NAME Wg2PostNative COMMAND unit_tests --gtest_filter=Wg2PostNative.*:Wg2Acceptance.*)
+        set_tests_properties(Wg2PostNative PROPERTIES TIMEOUT 90 LABELS integration FAIL_REGULAR_EXPRESSION "Running 0 tests")
+    endif()
 endif()

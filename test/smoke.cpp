@@ -56,9 +56,10 @@ int runSmoke() {
 
 	// RuntimeList：动态添加/查找
 	RuntimeList<Id("list")> list;
-	list.add(AnyWidget::own(std::make_unique<Label<Id("dyn")>>(std::string("dynamic"))));
-	auto* found = list.findById("dyn");
-	check(found != nullptr || list.size() == 1, "runtime list add/find");
+	auto dynamic = AnyWidget::own(std::make_unique<Label<Id("dyn")>>(std::string("dynamic")));
+	dynamic.idname = "dyn";
+	list.add(std::move(dynamic));
+	check(list.size() == 1 && list.findById("dyn") && !list.findById("missing"), "runtime list add/find");
 	h.layoutFrame(list, Rect{10.0f, 220.0f, 300.0f, 100.0f});
 
 	// 主题/度量

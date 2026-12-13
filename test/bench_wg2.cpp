@@ -13,7 +13,7 @@ import mkui_test_support;
 //
 // 用法：wg2_bench
 //       条数/帧数经环境变量覆盖：WG2_BENCH_TEXTS（默认 512）、WG2_BENCH_FRAMES（默认 300）。
-// 离线上下文由测试夹具模块（wg2test::Harness）提供：不依赖 GLFW/GL。
+// 离线上下文由测试夹具模块（wg2test::Harness）提供：不依赖 原生窗口。
 
 namespace {
 

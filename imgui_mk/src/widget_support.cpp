@@ -1,6 +1,5 @@
 module;
-#include <imgui.h>
-#include <imgui_internal.h>
+#include "native_texture.h"
 
 module mkui;
 
@@ -11,6 +10,18 @@ import :style;
 import :widget;
 
 namespace Mk::wg2::detail {
+
+namespace {
+std::uint64_t serial{};
+struct Versions { std::uint64_t font = ++serial, style = ++serial; };
+std::unordered_map<::ImGuiContext*, Versions> generations;
+Versions& versions() { return generations[ImGui::GetCurrentContext()]; }
+}
+std::uint64_t fontGeneration() { return versions().font; }
+void bumpFontGeneration() { versions().font = ++serial; }
+std::uint64_t cacheGeneration() { return versions().style; }
+void bumpCacheGeneration() { versions().style = ++serial; }
+void forgetGenerations() { generations.erase(ImGui::GetCurrentContext()); }
 
 namespace {
 using ImGuiContext = ::ImGuiContext;
@@ -65,6 +76,7 @@ void submitCachedItem(const float rect[4], unsigned long long id) {
 // ============ 文本度量 ============
 
 Vec2 cachedTextSize(std::string_view text, bool hideHash, float wrap) {
+	if (text.empty()) text = "";
 	const ImFont* font = ImGui::GetFont();
 	const ImGuiContext* ctx = ImGui::GetCurrentContext();
 	const float fontPx = ImGui::GetFontSize();
@@ -75,9 +87,10 @@ Vec2 cachedTextSize(std::string_view text, bool hideHash, float wrap) {
 		h *= 1099511628211ull;
 	}
 	auto& cache = textMeasureCache();
-	TextMeasureEntry& e = cache[(h ^ (reinterpret_cast<std::uintptr_t>(font) >> 4)
+	const auto key = h ^ (reinterpret_cast<std::uintptr_t>(font) >> 4)
 		^ (reinterpret_cast<std::uintptr_t>(ctx) >> 4)
-		^ (gen * 2654435761ull)) & (kTextMeasureSlots - 1)];
+		^ (gen * 2654435761ull);
+	TextMeasureEntry& e = cache.at(key % cache.size());
 	if (e.hash == h && e.len == text.size() && e.ctx == ctx && e.font == font
 		&& e.gen == gen && e.fontPx == fontPx && e.wrap == wrap && e.hideHash == hideHash) {
 		return Vec2{e.size.x, e.size.y};
@@ -106,18 +119,16 @@ std::string ellipsize(std::string_view text, float avail) {
 	auto prefixWidth = [&](std::size_t cut) { return cachedTextSize(std::string_view(data, cut)).x; };
 	if (prefixWidth(size) <= avail) return std::string(text);
 	const float dotsW = cachedTextSize("...").x;
+	// hi 为开区间，完整文本在上面已测过。按字节推进搜索边界，避免在多字节字符内停滞。
 	std::size_t lo = 0, hi = size, best = 0;
 	while (lo < hi) {
-		std::size_t mid = lo + (hi - lo + 1) / 2;
-		while (mid > 0 && (static_cast<unsigned char>(data[mid]) & 0xC0) == 0x80) --mid;
-		if (mid <= lo) break;
-		if (prefixWidth(mid) + dotsW <= avail) {
-			best = mid;
-			lo = mid;
-		}
-		else {
-			hi = mid - 1;
-		}
+		const auto mid = lo + (hi - lo) / 2;
+		auto cut = mid;
+		while (cut > 0 && (static_cast<unsigned char>(data[cut]) & 0xC0) == 0x80) --cut;
+		if (prefixWidth(cut) + dotsW <= avail) {
+			best = cut;
+			lo = mid + 1;
+		} else hi = cut;
 	}
 	return std::string(text.substr(0, best)) + "...";
 }
@@ -210,7 +221,7 @@ bool geometryCacheEnabled() {
 }
 
 StyleScope::StyleScope(const WidgetStyle& s) {
-	if (s.font) {
+	if (s.font && *s.font) {
 		backend::PushFont(*s.font);
 		fontPushed_ = true;
 	}
@@ -269,7 +280,7 @@ void replayCachedGeometry(const CachedGeometry& g, Vec2 delta) {
 	// 图集用当前引用，后端上传时再解析 GPU 纹理 ID。
 	const ImTextureRef texture = g.usesFontAtlas
 		? ImGui::GetIO().Fonts->TexRef
-		: ImTextureRef(static_cast<ImTextureID>(g.texture.id));
+		: mkui_native::resolve(g.texture.id);
 	dl->PushTexture(texture);
 	dl->PrimReserve(idxCount, vtxCount);
 	// PrimReserve 可能切到新的 VtxOffset 并重置索引基址。
@@ -284,14 +295,27 @@ void replayCachedGeometry(const CachedGeometry& g, Vec2 delta) {
 	dl->PopTexture();
 }
 
+// 以控件原点为基准比较可见区，完全可见时允许纯平移命中缓存。
+static Vec4 visibleClip(const ImDrawList& list, const Rect& rect, Vec2 pos) {
+	const auto lo = list.GetClipRectMin(), hi = list.GetClipRectMax();
+	return {std::max(0.f, lo.x - pos.x), std::max(0.f, lo.y - pos.y),
+		std::min(rect.w, hi.x - pos.x), std::min(rect.h, hi.y - pos.y)};
+}
+
 bool tryReplayCachedGeometry(CachedGeometry& cache, std::uint64_t sig, const Rect& rect) {
 	if (!cache.valid) return false;
 	if (cache.sig != sig || cache.gen != cacheGeneration()) return false;
 	if (cache.size.x != rect.w || cache.size.y != rect.h) return false;
 	if (cache.context != ImGui::GetCurrentContext()) return false;
 	if (cache.usesFontAtlas && cache.texStamp != atlasTexStamp()) return false;
+	if (!cache.usesFontAtlas) {
+		auto* slot = mkui_native::lookup(cache.texture.id);
+		if (!slot || slot->owner != ImGui::GetCurrentContext()) return false;
+	}
 	const ImDrawList* dl = ImGui::GetWindowDrawList();
 	if (dl->CmdBuffer.empty()) return false;
+	const auto current = ImGui::GetCursorScreenPos();
+	if (cache.clip != visibleClip(*dl, rect, {current.x, current.y})) return false;
 	if constexpr (sizeof(ImDrawIdx) == 2) {
 		constexpr std::size_t indexLimit = 1u << 16;
 		if (cache.vtx.size() >= indexLimit) return false;
@@ -374,11 +398,12 @@ void endGeometryRecord(CachedGeometry& cache, std::uint64_t sig, const Rect& rec
 	const ImTextureRef texture = source->TexRef;
 	const ImTextureData* atlasTexture = ImGui::GetIO().Fonts->TexData;
 	cache.usesFontAtlas = atlasTexture && texture._TexData == atlasTexture;
-	if (!cache.usesFontAtlas && (texture._TexData || texture._TexID == ImTextureID_Invalid)) return;
-	cache.texture = TextureHandle{static_cast<std::uintptr_t>(texture._TexID)};
+	cache.texture = TextureHandle{mkui_native::handleOf(texture)};
+	if (!cache.usesFontAtlas && !cache.texture) return;
 	cache.context = ImGui::GetCurrentContext();
 	cache.texStamp = cache.usesFontAtlas ? atlasTexStamp() : 0;
 	cache.size = Vec2{rect.w, rect.h};
+	cache.clip = visibleClip(*dl, rect, cache.origin);
 	cache.sig = sig;
 	cache.gen = cacheGeneration();
 	cache.valid = true;

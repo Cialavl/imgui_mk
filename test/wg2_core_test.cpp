@@ -12,6 +12,209 @@ using namespace Mk::wg2;
 using wg2test::Harness;
 using wg2test::RectProbe;
 
+TEST(Wg2Properties, InputBuffersAreReadOnlyAndCompareStoredText) {
+	InputText<"short", 5> field;
+	static_assert(std::same_as<decltype(field.buf.data()), const char*>);
+	static_assert(std::same_as<decltype(field.buf[0]), const char&>);
+	detail::TreeBinding binding;
+	BorrowedWidget::of(field).bindFn(&field, nullptr, binding);
+	auto& node = widgetChrome(field);
+	field.setText("abcd1");
+	EXPECT_STREQ(field.c_str(), "abcd");
+	EXPECT_EQ(node.dirty, Mk::Dirty::Paint);
+	node.dirty = Mk::Dirty::None;
+	field.setText("abcd2");
+	EXPECT_EQ(node.dirty, Mk::Dirty::None);
+	field.buf = std::array{'b', 'c', 'd', 'e', 'f'};
+	EXPECT_STREQ(field.c_str(), "bcde");
+	EXPECT_EQ(node.dirty, Mk::Dirty::Paint);
+	binding.reset();
+	node.dirty = Mk::Dirty::None;
+	field.setText("new");
+	EXPECT_EQ(node.dirty, Mk::Dirty::None);
+}
+
+TEST(Wg2Properties, SizesAndStylesReadWithoutAllocationAndCommitOnce) {
+	Label<"title"> title;
+	auto& node = widgetChrome(title);
+	static_assert(std::same_as<decltype(sizeOf(title)), const SizeOverrides&>);
+	static_assert(std::same_as<decltype(styleOf(title)), const WidgetStyle&>);
+	EXPECT_TRUE(styleOf(title).empty());
+	EXPECT_LT(sizeOf(title).fixedH, 0);
+	clearStyle(title);
+	setVisibleFn(title, {});
+	EXPECT_FALSE(node.hasCold());
+	EXPECT_EQ(node.dirty, Mk::Dirty::None);
+	setStyle(title, {.rounding = 4.f});
+	EXPECT_EQ(node.dirty, Mk::Dirty::Paint);
+	node.dirty = Mk::Dirty::None;
+	auto style = styleOf(title);
+	setStyle(title, style);
+	EXPECT_EQ(node.dirty, Mk::Dirty::None);
+	style.spacing = Vec2{5.f, 3.f};
+	setStyle(title, style);
+	EXPECT_EQ(node.version, 1u);
+	setSizeOverrides(title, {.minW = 10.f, .fixedHEm = 2.f});
+	setSizeOverrides(title, sizeOf(title));
+	EXPECT_EQ(node.version, 2u);
+	EXPECT_THROW(setSizeOverrides(title, {.minWEm = 6.f, .maxWEm = 3.f}), std::invalid_argument);
+	EXPECT_EQ(sizeOf(title).fixedHEm, 2.f);
+	EXPECT_EQ(node.version, 2u);
+}
+
+TEST(Wg2Properties, LayoutUsesUpdatedStyleAndRestoresHostSettings) {
+	Harness h;
+	Button<"button"> button{"abc"};
+	h.inFrame([&] {
+		detail::LayoutScope scope;
+		const auto initial = hintOf(button, {});
+		const auto pad = backend::Style().framePadding;
+		setStyle(button, {.padding = Vec2{pad.x + 5.f, pad.y + 2.f}});
+		const auto measured = hintOf(button, {});
+		EXPECT_FLOAT_EQ(measured.w, initial.w + 10.f);
+		EXPECT_FLOAT_EQ(measured.h, initial.h + 4.f);
+		EXPECT_EQ(backend::Style().framePadding, pad);
+		clearStyle(button);
+		EXPECT_EQ(hintOf(button, {}), initial);
+	});
+}
+
+TEST(Wg2Properties, CallbackIdentityResourceAndPointerRebinding) {
+	ProgressBar<"status", float> progress;
+	detail::TreeBinding binding;
+	BorrowedWidget::of(progress).bindFn(&progress, nullptr, binding);
+	auto& node = widgetChrome(progress);
+	float first{}, second{};
+	setResource(progress, &first);
+	const auto before = node.version;
+	setResource(progress, &first);
+	EXPECT_EQ(before, node.version);
+	setResource(progress, &second);
+	EXPECT_EQ(before + 1, node.version);
+	progress.fraction = &first;
+	auto provider = +[] { return .5f; };
+	progress.fractionFn = provider;
+	node.dirty = Mk::Dirty::None;
+	progress.fractionFn = provider;
+	progress.fraction = &first;
+	EXPECT_EQ(node.dirty, Mk::Dirty::None);
+	progress.fraction = &second;
+	EXPECT_EQ(node.dirty, Mk::Dirty::Paint);
+	binding.reset();
+	EXPECT_EQ(progress.resource(), nullptr);
+}
+
+TEST(Wg2Properties, StructuralEditStopsAtFixedContainerAndCopiesDetach) {
+	using Sheet = Table<"table">;
+	VBox<"outer", VBox<"fixed", Sheet>> tree;
+	auto& fixed = tree.at<"fixed">();
+	auto& table = fixed.at<"table">();
+	static_assert(std::same_as<decltype(table.columns[0]), const Sheet::Column&>);
+	detail::TreeBinding binding;
+	BorrowedWidget::of(tree).bindFn(&tree, nullptr, binding);
+	setFixedSize(fixed, 300, 180);
+	const auto outer = widgetChrome(tree).version;
+	const auto before = widgetChrome(fixed).version;
+	table.columns.push_back({"Price"});
+	EXPECT_NE(std::to_underlying(widgetChrome(table).dirty) & std::to_underlying(Mk::Dirty::Structure), 0);
+	EXPECT_EQ(widgetChrome(fixed).version, before + 1);
+	EXPECT_EQ(widgetChrome(tree).version, outer);
+	auto columns = table.columns;
+	table.columns = columns;
+	columns.clear();
+	EXPECT_EQ(widgetChrome(fixed).version, before + 1);
+	auto next = table.columns.get();
+	next[0].width = 120.f;
+	table.columns = std::move(next);
+	EXPECT_EQ(widgetChrome(fixed).version, before + 2);
+	setFixedSize(fixed, 310, 180);
+	EXPECT_GT(widgetChrome(tree).version, outer);
+	binding.reset();
+}
+
+TEST(Wg2Properties, ProvidersShareOneSnapshotWithoutWritingBack) {
+	Harness h;
+	LabelText<"label"> label;
+	EllipsisLabel<"short"> clip;
+	label.value = "fallback";
+	clip.text = "original";
+	int a{}, b{};
+	label.valueFn = [&] { return std::to_string(++a); };
+	clip.valueFn = [&] { return std::to_string(++b); };
+	detail::TreeBinding binding;
+	BorrowedWidget::of(label).bindFn(&label, nullptr, binding);
+	BorrowedWidget::of(clip).bindFn(&clip, nullptr, binding);
+	for (int i = 1; i <= 2; ++i) {
+		h.inFrame([&] {
+			detail::LayoutScope scope;
+			label.hint({200.f, 20.f});
+			clip.hint({200.f, 20.f});
+			label.draw({0.f, 0.f, 200.f, 20.f});
+			clip.draw({0.f, 20.f, 200.f, 20.f});
+		});
+		EXPECT_EQ(a, i);
+		EXPECT_EQ(b, i);
+		EXPECT_EQ(widgetChrome(label).dirty, Mk::Dirty::None);
+		EXPECT_EQ(widgetChrome(clip).dirty, Mk::Dirty::None);
+	}
+	EXPECT_EQ(label.value, "fallback");
+	EXPECT_EQ(clip.text, "original");
+	binding.reset();
+}
+
+TEST(Wg2Properties, NavigationAndDockingSkipRepeatedChanges) {
+	NavTree<"nav"> nav;
+	detail::TreeBinding binding;
+	BorrowedWidget::of(nav).bindFn(&nav, nullptr, binding);
+	nav.addGroup("Group");
+	nav.addPage("Page");
+	const auto initial = widgetChrome(nav).version;
+	nav.setExpanded(0, false);
+	nav.setExpanded(0, false);
+	EXPECT_EQ(widgetChrome(nav).version, initial + 1);
+	binding.reset();
+
+	DockSpace dock;
+	dock.addPanel("A", {});
+	dock.addPanel("B", {});
+	auto before = widgetChrome(dock).version;
+	dock.selectPanel(1);
+	dock.selectPanel(1);
+	dock.renamePanel(1, "B", "");
+	EXPECT_EQ(widgetChrome(dock).version, before + 1);
+	dock.renamePanel(1, "Updated", "stable");
+	EXPECT_EQ(widgetChrome(dock).version, before + 2);
+}
+
+TEST(Wg2Core, DynamicBindingInvalidatesRecycledSlots) {
+	RuntimeList<"list"> list;
+	detail::TreeBinding binding;
+	auto a = std::make_unique<Label<"a">>();
+	auto* label = a.get();
+	auto row = AnyWidget::own(std::move(a));
+	row.idname = "first";
+	list.add(std::move(row));
+	BorrowedWidget::of(list).bindFn(&list, nullptr, binding);
+	auto id = list.findById("first")->nodeId();
+	EXPECT_TRUE(id);
+	EXPECT_EQ(parentOf(*label), &list);
+	EXPECT_EQ(list.find(id), list.findById("first"));
+	list.removeAt(0);
+	auto b = std::make_unique<Label<"b">>();
+	auto* second = b.get();
+	auto next = AnyWidget::own(std::move(b));
+	next.idname = "other";
+	list.add(std::move(next));
+	EXPECT_FALSE(list.find(id));
+	EXPECT_EQ(list.findById("other")->nodeId().slot, id.slot);
+	EXPECT_EQ(parentOf(*second), &list);
+	int visits{};
+	nodeOf(list).visitChildren([&](Mk::NodeView child) { ++visits; EXPECT_EQ(child.address(), second); });
+	EXPECT_EQ(visits, 1);
+	binding.reset();
+	EXPECT_FALSE(nodeOf(*second));
+}
+
 TEST(Wg2Core, FixedStringLiteralCreatesComparableId) {
 	constexpr auto a = Id("save");
 	constexpr auto b = Id("save");
@@ -101,13 +304,18 @@ TEST(Wg2Core, LayoutReadsEngineStateForStatelessWidget) {
 	EXPECT_FLOAT_EQ(shownW - hiddenW, 10.0f);   // 隐藏后不再占位（探测控件的宽度）
 }
 
-TEST(Wg2Core, AttachRecordsParent) {
+TEST(Wg2Core, TreeAttachmentRecordsParent) {
 	HBox<Id("row"), StatelessProbe> row;
-	int host = 0;   // 扮演主窗口/父组件
-
-	Mk::wg2::attach(row, host);
-
-	EXPECT_EQ(parentOf(row), static_cast<const void*>(&host));   // root 的父 = 宿主
+	detail::TreeBinding binding;
+	auto borrowed = BorrowedWidget::of(row);
+	borrowed.bindFn(&row, nullptr, binding);
+	auto& leaf = row.at<"stateless">();
+	EXPECT_EQ(parentOf(leaf), &row);
+	EXPECT_FALSE(widgetChrome(leaf).hasCold());
+	detail::TreeBinding other;
+	EXPECT_THROW(borrowed.bindFn(&row, nullptr, other), std::invalid_argument);
+	binding.reset();
+	EXPECT_FALSE(nodeOf(leaf));
 }
 
 TEST(Wg2Core, FontsFallBackToContextDefault) {
@@ -638,4 +846,17 @@ TEST(Wg2Core, ToastRequestsFramesOnlyWhileAlive) {
 	toasts.toast("hello", 3.0f);
 	h.inFrame([&] { layout(toasts, Rect{0.0f, 0.0f, 400.0f, 300.0f}); });
 	EXPECT_GT(consumeFrameRequests(), 0);         // 有 Toast：请求续帧
+}
+
+TEST(Wg2Core, MonoProviderCanUnregisterDuringLookup) {
+	wg2test::Harness h;
+	auto token = std::make_shared<int>(42);
+	std::weak_ptr<int> alive = token;
+	setMonoFontProvider([&, keep = std::move(token)] {
+		clearMonoFontProvider(backend::GetCurrentContext());
+		EXPECT_FALSE(alive.expired());
+		return FontHandle{};
+	});
+	monoFont();
+	EXPECT_TRUE(alive.expired());
 }

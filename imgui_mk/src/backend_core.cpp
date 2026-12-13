@@ -113,6 +113,7 @@ StyleSnapshot Style() {
 	ImGuiStyle& st = ImGui::GetStyle();
 	StyleSnapshot s;
 	s.itemSpacing = fromIm(st.ItemSpacing);
+	s.cellPadding = fromIm(st.CellPadding);
 	s.windowPadding = fromIm(st.WindowPadding);
 	s.framePadding = fromIm(st.FramePadding);
 	s.itemInnerSpacing = fromIm(st.ItemInnerSpacing);
@@ -132,6 +133,7 @@ float GetTextLineHeightWithSpacing() { return ImGui::GetTextLineHeightWithSpacin
 float GetFrameHeight() { return ImGui::GetFrameHeight(); }
 float GetTreeNodeToLabelSpacing() { return ImGui::GetTreeNodeToLabelSpacing(); }
 Vec2 CalcTextSize(std::string_view text, float wrapWidth) {
+	if (text.empty()) text = "";
 	return fromIm(ImGui::CalcTextSize(text.data(), text.data() + text.size(), true, wrapWidth));
 }
 Vec2 CalcTextSizeAt(float size, std::string_view text) {
@@ -162,7 +164,7 @@ bool IsMouseHoveringRect(Vec2 rectMin, Vec2 rectMax) {
 bool IsAnyItemHovered() { return ImGui::IsAnyItemHovered(); }
 void SetMouseCursor(Cursor cursor) { ImGui::SetMouseCursor(toImGuiCursor(cursor)); }
 
-void SetClipboardText(std::string_view text) { ImGui::SetClipboardText(text.data()); }
+void SetClipboardText(std::string_view text) { ImGui::SetClipboardText(std::string(text).c_str()); }
 std::string GetClipboardText() {
 	const char* text = ImGui::GetClipboardText();
 	return text ? std::string(text) : std::string();
@@ -196,11 +198,15 @@ void SetNextWindowPos(Vec2 pos, Cond cond) { ImGui::SetNextWindowPos(toIm(pos), 
 void SetWindowSize(Vec2 size) { ImGui::SetWindowSize(toIm(size)); }
 void SetWindowPos(Vec2 pos) { ImGui::SetWindowPos(toIm(pos)); }
 
-void PushID(std::string_view id) { ImGui::PushID(id.data(), id.data() + id.size()); }
+void PushID(std::string_view id) {
+	if (id.empty()) id = "";
+	ImGui::PushID(id.data(), id.data() + id.size());
+}
 void PushID(const void* ptr) { ImGui::PushID(ptr); }
 void PushID(int intId) { ImGui::PushID(intId); }
 void PopID() { ImGui::PopID(); }
 std::uint64_t GetID(std::string_view id) {
+	if (id.empty()) id = "";
 	return static_cast<std::uint64_t>(ImGui::GetID(id.data(), id.data() + id.size()));
 }
 std::uint64_t GetItemID() { return static_cast<std::uint64_t>(ImGui::GetItemID()); }

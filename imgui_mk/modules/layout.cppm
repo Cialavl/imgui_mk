@@ -8,7 +8,6 @@ import :widget;
 //
 //   · static_layout：VBox / HBox / Grid / Wrap / Overlay 静态容器与两遍布局求解器
 //   · dynamic：AnyWidget 类型擦除，RuntimeList / RuntimeTabs / RuntimeGrid 动态容器
-//   · tree / mount：setupTree / readyTree 两段式初始化与 attach 挂载
 //   · widgets/scopes：ComboBox / ListBoxScope / WindowMenuBar / RichTooltip 原生 Begin/End 作用域
 //
 // 所有后端调用都经 backend:: 同名入口；本分区公开签名不出现任何后端原生类型。
@@ -17,8 +16,8 @@ export namespace Mk::wg2 {
 
 // ============ 窗口级布局公开类型 ============
 //
-// 窗口直接管理多个同级控件：窗口持有直接子项的挂载记录（顺序、放置参数、中央项标记），
-// 控件对象归应用所有。类型与语义见 docs/wg2/window-layout-requirements.md。
+// 窗口的内容槽持有控件根和放置参数，业务通过 View 借用当前内容。
+// 直接子项按登记顺序参与布局，位置和内容的有效期见 docs/mkui-design.md#layout-changes。
 
 // 四边内边距：窗口在布局前扣除一次（容器自身的内边距由该容器处理）
 struct Insets {
@@ -34,6 +33,7 @@ enum class Align : unsigned char { Start, Center, End, Fill };
 //   start(d) 距起端 d；end(d) 距末端 d；center() 该轴居中；
 //   between(a, b) 两端各留 a/b 后使用跨度；fill() 使用整段跨度。
 struct Axis {
+	constexpr bool operator==(const Axis&) const = default;
 	enum class Kind : unsigned char { Start, End, Center, Between, Fill };
 	Kind kind = Kind::Fill;
 	float a = 0.0f;   // Start/End 的距离；Between 的起端留白
@@ -50,6 +50,7 @@ struct Axis {
 
 // 直接子项在窗口中的放置参数（对齐 / 锚点 / 指针穿透）
 struct Placement {
+	constexpr bool operator==(const Placement&) const = default;
 	Axis horizontal = Axis::fill();
 	Axis vertical = Axis::fill();
 	Align alignX = Align::Start;
@@ -132,8 +133,8 @@ inline LayoutItem makeLayoutItemCore(const Size& hs, const Policy& p, float stre
 		if (minHv >= 0.0f) it.mn = std::max(it.mn, minHv);
 		if (maxHv >= 0.0f) it.mx = std::min(it.mx, maxHv);
 	}
-	it.mn = std::min(it.mn, it.hint);
 	it.mn = std::min(it.mn, it.mx);
+	it.hint = std::clamp(it.hint, it.mn, it.mx);
 
 	const Policy::Kind kind = axis ? p.h : p.v;
 	it.stretch = stretch;
@@ -154,84 +155,92 @@ inline LayoutItem makeLayoutItemCore(const Size& hs, const Policy& p, float stre
 		if (minWv >= 0.0f) it.crossMin = std::max(it.crossMin, minWv);
 		if (maxWv >= 0.0f) it.crossMax = std::min(it.crossMax, maxWv);
 	}
+	it.crossMin = std::min(it.crossMin, it.crossMax);
+	it.cross = std::clamp(it.cross, it.crossMin, it.crossMax);
+	if (it.crossFixed >= 0) it.crossFixed = it.cross;
 	return it;
 }
 
-template<class W>
-LayoutItem makeLayoutItem(const W& w, const Chrome& st, bool axis, float availCross) {
-	if (!st.shown()) return LayoutItem{};          // 条件显隐：隐藏即不占位
-	const Size hs = hintOf(w, Size{axis ? 0.0f : availCross, axis ? availCross : 0.0f});
-	return makeLayoutItemCore(hs, policyOf(w), st.stretch, st.sizeOrEmpty(), axis);
-}
-
-template<class W>
-void collectOne(const W& w, LayoutItem* out, std::size_t& count, bool axis, float availCross) {
-	const auto& st = widgetChrome(w);
-	if (!st.visible) return;
-	out[count++] = makeLayoutItem(w, st, axis, availCross);
-}
-
-// 静态容器子项数编译期已知：度量结果写进调用方栈数组，避免每帧堆分配
+// 可见序列与测量同时生成。绘制回调即使改变其他子项的显隐，也不会错用已分配的轨道。
 template<class... Cs>
-std::size_t collectItems(const std::tuple<Cs...>& children, bool axis, float availCross,
-	std::array<LayoutItem, sizeof...(Cs)>& out) {
+std::size_t collectItems(const std::tuple<Cs...>& children, bool axis, float cross,
+	std::array<LayoutItem, sizeof...(Cs)>& out, bool* included = nullptr) {
 	std::size_t count = 0;
-	std::apply([&](const auto&... c) { (collectOne(c, out.data(), count, axis, availCross), ...); }, children);
+	auto collect = [&](const auto& child) {
+		const auto& st = widgetChrome(child);
+		const bool show = st.shown();
+		if (included) *included++ = show;
+		if (!show) return;
+		const Size hint = hintOf(child, Size{axis ? 0.f : cross, axis ? cross : 0.f});
+		out[count++] = makeLayoutItemCore(hint, policyOf(child), st.stretch, st.sizeOrEmpty(), axis);
+	};
+	std::apply([&](const auto&... c) { (collect(c), ...); }, children);
 	return count;
 }
 
 // 行列求解器：接受任意连续容器（静态容器用栈数组、窗口用自己的缓冲区）。
 inline void solveRow(std::span<const LayoutItem> items, std::size_t count, float room,
 	std::span<float> out) {
-	const int cnt = static_cast<int>(count);
-	if (cnt == 0) return;
-
-	float sumHint = 0.0f, sumShrink = 0.0f, sumStretch = 0.0f, sumExpand = 0.0f;
-	for (int i = 0; i < cnt; ++i) {
-		out[i] = items[i].hint;
-		sumHint += items[i].hint;
-		sumShrink += items[i].canShrink ? (items[i].hint - items[i].mn) : 0.0f;
-		if (items[i].canGrow && items[i].stretch > 0.0f) sumStretch += items[i].stretch;
-		if (items[i].canGrow && items[i].wantsExpand) sumExpand += 1.0f;
+	double used = 0, capacity = 0;
+	for (std::size_t i = 0; i < count; ++i) {
+		const auto& item = items[i];
+		out[i] = std::clamp(item.hint, item.mn, item.mx);
+		used += out[i];
+		if (item.canShrink) capacity += out[i] - item.mn;
+	}
+	if (used > room) {
+		if (!capacity) return;
+		const double ratio = std::min(1.0, (used - room) / capacity);
+		for (std::size_t i = 0; i < count; ++i)
+			if (items[i].canShrink)
+				out[i] = std::max(items[i].mn, float(out[i] - (out[i] - items[i].mn) * ratio));
+		return;
 	}
 
-	if (sumHint > room && sumShrink > 0.0f) {
-		const float k = std::min(1.0f, (sumHint - room) / sumShrink);
-		for (int i = 0; i < cnt; ++i) {
-			if (!items[i].canShrink) continue;
-			out[i] = items[i].hint - (items[i].hint - items[i].mn) * k;
+	// 每轮耗尽余量或至少有一个条目触顶，触顶项不再参与下一轮分配。
+	double remaining = room - used;
+	for (int tier = 0; tier < 3 && remaining > 0; ++tier) {
+		auto weight = [&](std::size_t i) -> double {
+			const auto& item = items[i];
+			if (!item.canGrow || out[i] >= item.mx) return 0;
+			if (tier == 0) return std::max(0.f, item.stretch);
+			if (tier == 1) return item.wantsExpand ? 1 : 0;
+			return 1;
+		};
+		while (remaining > 0) {
+			double total = 0;
+			for (std::size_t i = 0; i < count; ++i) total += weight(i);
+			if (total <= 0) break;
+			const double unit = remaining / total;
+			double excess = 0;
+			for (std::size_t i = 0; i < count; ++i) {
+				const double share = unit * weight(i);
+				if (!share) continue;
+				const double desired = out[i] + share;
+				out[i] = float(std::min(desired, double(items[i].mx)));
+				if (desired > items[i].mx) excess += desired - items[i].mx;
+			}
+			remaining = excess;
 		}
-	}
-
-	float used = 0.0f;
-	for (float v : out) used += v;
-
-	const float extra = room - used;
-	if (extra > 0.01f) {
-		if (sumStretch > 0.0f) {
-			for (int i = 0; i < cnt; ++i) {
-				if (items[i].canGrow && items[i].stretch > 0.0f)
-					out[i] += extra * (items[i].stretch / sumStretch);
-			}
-		} else if (sumExpand > 0.0f) {
-			for (int i = 0; i < cnt; ++i) {
-				if (items[i].canGrow && items[i].wantsExpand)
-					out[i] += extra / sumExpand;
-			}
-		} else {
-			int g = 0;
-			for (int i = 0; i < cnt; ++i) if (items[i].canGrow) ++g;
-			if (g > 0) {
-				for (int i = 0; i < cnt; ++i) if (items[i].canGrow) out[i] += extra / static_cast<float>(g);
-			}
-		}
-	}
-
-	for (int i = 0; i < cnt; ++i) {
-		// 用 min/max 而非 std::clamp：mn/mx 此时保证有序，且 clamp 的调试期边界断言不值当
-		out[i] = std::min(std::max(out[i], items[i].mn), items[i].mx);
 	}
 }
+
+// 输入按值比较，包含动态测量、可见项顺序与主轴约束。命中时仍提交所有交互项。
+class TrackCache {
+	std::vector<LayoutItem> previous_;
+	std::vector<float> tracks_;
+	float room_ = -1;
+public:
+	std::span<const float> solve(std::span<const LayoutItem> items, float room) {
+		if (room != room_ || !std::ranges::equal(items, previous_)) {
+			tracks_.resize(items.size());
+			previous_.assign(items.begin(), items.end());
+			solveRow(items, items.size(), room, tracks_);
+			room_ = room;
+		}
+		return tracks_;
+	}
+};
 
 template<class W, FixedString Key>
 consteval bool childIdMatches() {
@@ -288,10 +297,99 @@ inline Size flowChildrenHint(const Tuple& children, const Size& avail) {
 } // namespace detail
 
 // ============ 借用控件适配（窗口直接子项） ============
-// 窗口只借用控件对象的地址（不拥有），通过共享操作表调用 hint/policy/draw；
+// 布局算法借用节点地址。窗口槽独占根的存储，读区结束后才允许释放。
 // 控件状态仍保存在控件自身的 ChromeSlot 里，地址稳定，因此身份独立于数组下标。
+namespace detail {
+template<class W, class F>
+void visitChildren(W& node, F fn) {
+	if constexpr (requires { node.visitChildren(fn); }) node.visitChildren(fn);
+	else if constexpr (requires { std::tuple_size<decltype(node.children)>::value; })
+		std::apply([&](auto&... child) { (fn(child), ...); }, node.children);
+	else if constexpr (requires { widgetRef(node.child).chromeSlot; }) fn(node.child);
+	else if constexpr (requires { widgetRef(node.root).chromeSlot; }) fn(node.root);
+}
+
+// 挂载失败时只撤回成功登记的链接。卸载无需再次调用业务访问函数。
+struct TreeBinding {
+	struct Entry { void* object; void (*release)(void*) noexcept; Chrome* chrome{}; };
+	void invalidateWeak() noexcept {
+		for (auto& e : entries) if (e.chrome) e.chrome->invalidateWeak();
+	}
+	std::vector<Entry> entries;
+	void reset() noexcept {
+		while (!entries.empty()) {
+			auto entry = entries.back();
+			entries.pop_back();
+			entry.release(entry.object);
+		}
+	}
+
+	template<class Storage>
+	void bind(Storage& storage, Mk::window* owner, Chrome* parent, Chrome**& tail) {
+		auto& node = widgetRef(storage);
+		using W = std::remove_reference_t<decltype(node)>;
+		if constexpr (HasChromeSlot<W>) {
+			auto& link = widgetChrome(node);
+			if (link.object) throw std::invalid_argument("MKUI: widget already mounted");
+			entries.push_back({&node, [](void* p) noexcept {
+				auto& w = *static_cast<W*>(p);
+				auto& st = widgetChrome(w);
+				if constexpr (requires { typename W::DynamicContainer; }) w.disconnectChildren();
+				if constexpr (requires { w.bindProperties(PropertyLink{nullptr}); }) w.bindProperties(PropertyLink{nullptr});
+				st.invalidateWeak();
+				if constexpr (requires { w.enabled.bind(nullptr); w.visible.bind(nullptr); }) {
+					w.enabled.bind(nullptr);
+					w.visible.bind(nullptr);
+				}
+				st.releaseInput();
+				st.consumeChange();
+				st.owner = nullptr;
+				st.object = nullptr;
+				st.first = st.next = st.parent = nullptr;
+				st.hintCache.valid = false;
+				st.focusRequest = st.focused = false;
+				if constexpr (requires { w.detachResource(); }) w.detachResource();
+			}, &link});
+			if constexpr (requires { node.bindProperties(PropertyLink{&link}); }) node.bindProperties(PropertyLink{&link});
+			if constexpr (requires { node.enabled.bind(&link); node.visible.bind(&link); }) {
+				node.enabled.bind(&link);
+				node.visible.bind(&link);
+			}
+			link.owner = owner;
+			link.object = &node;
+			link.parent = parent;
+			if (tail) *tail = &link;
+			tail = &link.next;
+			if constexpr (requires { typename W::DynamicContainer; }) node.connectChildren(link);
+			auto** childTail = &link.first;
+			visitChildren(node, [&](auto& child) { bind(child, owner, &link, childTail); });
+		} else {
+			visitChildren(node, [&](auto& child) { bind(child, owner, parent, tail); });
+		}
+		if constexpr (requires { typename W::FrameworkPage; }) {
+			if constexpr (requires { node.releasePage(); }) {
+				// 先预留清理记录的空间，装配未成功时不调用卸载钩子。
+				entries.push_back({&node, [](void* p) noexcept { static_cast<W*>(p)->releasePage(); }});
+				try { node.assemblePage(); }
+				catch (...) { entries.pop_back(); throw; }
+			} else node.assemblePage();
+		}
+	}
+};
+} // namespace detail
+
+namespace detail {
+// 唯一持有者是布局槽（或正在退出的读区）。视图仅保存弱引用。
+struct LayoutContent {
+	std::shared_ptr<void> root;
+	std::string_view name;
+	bool live = true;
+};
+}
+
 struct BorrowedWidget {
 	void* object = nullptr;
+	void (*bindFn)(void*, Mk::window*, detail::TreeBinding&) = nullptr;
 	Size (*hintFn)(const void*, const Size&) = nullptr;
 	Policy (*policyFn)(const void*) = nullptr;
 	Chrome& (*chromeFn)(void*) = nullptr;
@@ -309,6 +407,11 @@ struct BorrowedWidget {
 		using T = std::remove_cvref_t<W>;
 		BorrowedWidget b;
 		b.object = static_cast<void*>(&widget);
+		b.bindFn = [](void* p, Mk::window* owner, detail::TreeBinding& binding) {
+			Chrome** tail = nullptr;
+			try { binding.bind(*static_cast<T*>(p), owner, nullptr, tail); }
+			catch (...) { binding.reset(); throw; }
+		};
 		b.hintFn = [](const void* p, const Size& a) { return hintOf(*static_cast<const T*>(p), a); };
 		b.policyFn = [](const void* p) { return policyOf(*static_cast<const T*>(p)); };
 		b.chromeFn = [](void* p) -> Chrome& { return widgetChrome(*static_cast<T*>(p)); };
@@ -325,17 +428,21 @@ struct BorrowedWidget {
 
 // ============ 垂直盒 ============
 
-template<FixedString Id, class... Children>
-struct VBox {
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicVBoxStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicVBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
 
-	float spacing = -1.0f;
-	float marginX = -1.0f, marginY = -1.0f;
+	Property<float, Dirty::MeasureLayout> spacing{-1.f}, marginX{-1.f}, marginY{-1.f};
+	void bindProperties(detail::PropertyLink link) { link(spacing, marginX, marginY); }
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
 		const float innerW = std::max(0.0f, avail.w - mx * 2.0f);
 
@@ -361,17 +468,18 @@ struct VBox {
 		const float innerH = std::max(0.0f, r.h - my * 2.0f);
 
 		std::array<LayoutItem, sizeof...(Children)> items;
-		const std::size_t n = detail::collectItems(children, false, innerW, items);
+		std::array<bool, sizeof...(Children)> included{};
+		std::size_t source = 0;
+		const std::size_t n = detail::collectItems(children, false, innerW, items, included.data());
 		// 子项之间还要插入 sp 间距：先扣掉再求解，否则最后一子项整体溢出 (n-1)*sp
 		const float gaps = n > 1 ? sp * static_cast<float>(n - 1) : 0.0f;
-		std::array<float, sizeof...(Children)> tracks{};
-		detail::solveRow(items, n, std::max(0.0f, innerH - gaps), tracks);
+		const auto tracks = trackCache.solve(std::span(items).first(n), std::max(0.0f, innerH - gaps));
 
 		std::size_t vi = 0;
 		float y = r.y + my;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (!widgetChrome(child).visible) return;
+				if (!included[source++]) return;
 				const LayoutItem& li = items[vi];
 				float cw = li.crossFixed >= 0.0f
 					? std::min(li.crossFixed, innerW)
@@ -399,6 +507,8 @@ struct VBox {
 		return detail::childIndexById<Key, Children...>();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -421,22 +531,36 @@ struct VBox {
 			return c.template at<Rest...>();
 		}
 	}
+	EnabledFlag enabled;
+	VisibleFlag visible;
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+	detail::TrackCache trackCache;
 };
+
+template<FixedString Id, class R, class... Children>
+using BasicVBox = BasicVBoxStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
+template<FixedString Id, class... Children>
+using VBox = BasicVBox<Id, void, Children...>;
 
 // ============ 水平盒 ============
 
-template<FixedString Id, class... Children>
-struct HBox {
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicHBoxStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicHBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
 
-	float spacing = -1.0f;
-	float marginX = -1.0f, marginY = -1.0f;
+	Property<float, Dirty::MeasureLayout> spacing{-1.f}, marginX{-1.f}, marginY{-1.f};
+	void bindProperties(detail::PropertyLink link) { link(spacing, marginX, marginY); }
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
 		const float innerH = std::max(0.0f, avail.h - my * 2.0f);
 
@@ -462,17 +586,18 @@ struct HBox {
 		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
 
 		std::array<LayoutItem, sizeof...(Children)> items;
-		const std::size_t n = detail::collectItems(children, true, innerH, items);
+		std::array<bool, sizeof...(Children)> included{};
+		std::size_t source = 0;
+		const std::size_t n = detail::collectItems(children, true, innerH, items, included.data());
 		// 同上：列间距先扣除，避免末列被挤出容器右缘
 		const float gaps = n > 1 ? sp * static_cast<float>(n - 1) : 0.0f;
-		std::array<float, sizeof...(Children)> tracks{};
-		detail::solveRow(items, n, std::max(0.0f, innerW - gaps), tracks);
+		const auto tracks = trackCache.solve(std::span(items).first(n), std::max(0.0f, innerW - gaps));
 
 		std::size_t vi = 0;
 		float x = r.x + mx;
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (!widgetChrome(child).visible) return;
+				if (!included[source++]) return;
 				const LayoutItem& li = items[vi];
 				float ch = li.crossFixed >= 0.0f
 					? std::min(li.crossFixed, innerH)
@@ -500,6 +625,8 @@ struct HBox {
 		return detail::childIndexById<Key, Children...>();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -522,8 +649,18 @@ struct HBox {
 			return c.template at<Rest...>();
 		}
 	}
+	EnabledFlag enabled;
+	VisibleFlag visible;
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
+	detail::TrackCache trackCache;
 };
+
+template<FixedString Id, class R, class... Children>
+using BasicHBox = BasicHBoxStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
+template<FixedString Id, class... Children>
+using HBox = BasicHBox<Id, void, Children...>;
 
 // SplitH / SplitV：当前求解器已支持 stretch，语义与 HBox / VBox 相同。
 template<FixedString Id, class... Children>
@@ -534,39 +671,76 @@ using SplitV = VBox<Id, Children...>;
 
 // ============ 网格 ============
 
-template<FixedString Id, class... Children>
-struct Grid {
+namespace detail {
+// 两种网格都按实际列宽测量。只在绘制时保存各行高度，单独查询期望尺寸无需分配。
+struct GridMetrics {
+	std::size_t cols;
+	float gapX, gapY, width;
+	std::size_t count{};
+	float widest{}, height{}, rowHeight{};
+
+	GridMetrics(int columns, float inner, float x, float y)
+		: cols(std::max(1, columns)), gapX(x), gapY(y) {
+		if (cols > 1 && inner > 0) gapX = std::min(x, inner / float(cols - 1));
+		width = std::max(0.f, (inner - gapX * float(cols - 1)) / float(cols));
+	}
+
+	void add(Size hint, const Policy& policy, const Chrome& chrome, std::span<float> rows) {
+		const auto cell = makeLayoutItemCore(hint, policy, chrome.stretch, chrome.sizeOrEmpty(), true);
+		widest = std::max(widest, cell.hint);
+		if (count % cols == 0) {
+			if (count) height += gapY;
+			rowHeight = 0;
+		}
+		if (cell.cross > rowHeight) {
+			height += cell.cross - rowHeight;
+			rowHeight = cell.cross;
+		}
+		if (!rows.empty()) rows[count / cols] = rowHeight;
+		++count;
+	}
+
+	Size size(float mx, float my) const {
+		const auto used = std::min(cols, count);
+		return {float(used) * widest + (used ? float(used - 1) * gapX : 0) + 2 * mx, height + 2 * my};
+	}
+};
+} // namespace detail
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicGridStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicGridStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
 
-	int cols = 3;
-	float spacing = -1.0f;
-	float marginX = -1.0f, marginY = -1.0f;
+	void bindProperties(detail::PropertyLink link) { link(cols, spacing, marginX, marginY); }
+	Property<int, Dirty::MeasureLayout> cols{3};
+	Property<float, Dirty::MeasureLayout> spacing{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginX{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginY{-1.0f};
 
+private:
+	detail::GridMetrics measure(float innerW, std::span<float> rows = {}, bool* included = nullptr) const {
+		detail::GridMetrics grid(cols, innerW, detail::spacingX(spacing), detail::spacingY(spacing));
+		auto visit = [&](const auto& child) {
+			const auto& chrome = widgetChrome(child);
+			const bool show = chrome.shown();
+			if (included) *included++ = show;
+			if (show) grid.add(hintOf(child, {grid.width, 0}), policyOf(child), chrome, rows);
+		};
+		std::apply([&](const auto&... child) { (visit(child), ...); }, children);
+		return grid;
+	}
+
+public:
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return {};
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
-		const float spx = detail::spacingX(spacing), spy = detail::spacingY(spacing);
-		const int c = std::max(1, cols);
-
-		std::array<LayoutItem, sizeof...(Children)> items;
-		const std::size_t n = detail::collectItems(children, true, 0.0f, items);
-		const std::size_t rows = (n + static_cast<std::size_t>(c) - 1) / static_cast<std::size_t>(c);
-
-		float w = 0.0f, h = 0.0f;
-		for (std::size_t i = 0; i < n && i < static_cast<std::size_t>(c); ++i) w += items[i].hint;
-		if (n > 1) w += spx * static_cast<float>(std::min<std::size_t>(n, static_cast<std::size_t>(c)) - 1);
-
-		std::array<float, sizeof...(Children)> rowH{};
-		for (std::size_t i = 0; i < n; ++i) {
-			rowH[i / static_cast<std::size_t>(c)] = std::max(rowH[i / static_cast<std::size_t>(c)], items[i].cross);
-		}
-		for (std::size_t i = 0; i < rows; ++i) h += rowH[i];
-		if (rows > 1) h += spy * static_cast<float>(rows - 1);
-
-		(void)avail;
-		return Size{w + mx * 2.0f, h + my * 2.0f};
+		return measure(std::max(0.f, avail.w - 2 * mx)).size(mx, my);
 	}
 
 	Policy policy() const { return Policy{}; }
@@ -574,42 +748,21 @@ struct Grid {
 	void draw(const Rect& r) {
 		const Vec2 saved = backend::GetCursorPos();
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
-		const float spx = detail::spacingX(spacing), spy = detail::spacingY(spacing);
-		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
-		const int c = std::max(1, cols);
-
-		std::array<LayoutItem, sizeof...(Children)> items;
-		const std::size_t n = detail::collectItems(children, true, 0.0f, items);
-		const std::size_t rows = (n + static_cast<std::size_t>(c) - 1) / static_cast<std::size_t>(c);
-		const float colW = innerW > 0.0f
-			? (innerW - spx * static_cast<float>(c - 1)) / static_cast<float>(c)
-			: 0.0f;
-
-		std::array<float, sizeof...(Children)> rowH{};
-		for (std::size_t i = 0; i < n; ++i) {
-			rowH[i / static_cast<std::size_t>(c)] = std::max(rowH[i / static_cast<std::size_t>(c)], items[i].cross);
-		}
-		// 行首 y 用前缀和一次算好，避免每个单元格 O(rows²) 累加
-		std::array<float, sizeof...(Children)> rowY{};
-		float rowAcc = r.y + my;
-		for (std::size_t i = 0; i < rows; ++i) {
-			rowY[i] = rowAcc;
-			rowAcc += rowH[i] + spy;
-		}
-
-		std::size_t vi = 0;
-		std::apply([&](auto&... child) {
-			auto one = [&](auto& w) {
-				if (!widgetChrome(w).visible) return;
-				const std::size_t ri = vi / static_cast<std::size_t>(c);
-				const std::size_t ci = vi % static_cast<std::size_t>(c);
-				const float x = r.x + mx + static_cast<float>(ci) * (colW + spx);
-				drawWidget(w, Rect{x, rowY[ri], colW, rowH[ri]});
-				++vi;
-			};
-			(one(child), ...);
-		}, children);
-
+		std::array<float, sizeof...(Children)> rows{};
+		std::array<bool, sizeof...(Children)> included{};
+		const auto grid = measure(std::max(0.f, r.w - 2 * mx), rows, included.data());
+		float y = r.y + my;
+		std::size_t source{}, index{};
+		auto drawCell = [&](auto& child) {
+			if (!included[source++]) return;
+			const auto row = index / grid.cols;
+			const auto col = index % grid.cols;
+			const auto x = r.x + mx + float(col) * (grid.width + grid.gapX);
+			if (grid.width > 0.f) drawWidget(child, {x, y, grid.width, rows[row]});
+			else widgetChrome(child).releaseSubtree();
+			if (++index % grid.cols == 0) y += rows[row] + grid.gapY;
+		};
+		std::apply([&](auto&... child) { (drawCell(child), ...); }, children);
 		backend::SetCursorPos(saved);
 	}
 
@@ -624,6 +777,8 @@ struct Grid {
 		return detail::childIndexById<Key, Children...>();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -646,22 +801,35 @@ struct Grid {
 			return c.template at<Rest...>();
 		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-// ============ 自动换行 ============
+template<FixedString Id, class R, class... Children>
+using BasicGrid = BasicGridStorage<Id, R, detail::ResourceBases<R>, Children...>;
 
 template<FixedString Id, class... Children>
-struct Wrap {
+using Grid = BasicGrid<Id, void, Children...>;
+
+// ============ 自动换行 ============
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicWrapStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicWrapStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
 
-	float spacing = -1.0f;
-	float marginX = -1.0f, marginY = -1.0f;
+	void bindProperties(detail::PropertyLink link) { link(spacing, marginX, marginY); }
+	Property<float, Dirty::MeasureLayout> spacing{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginX{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginY{-1.0f};
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
 		const float spx = detail::spacingX(spacing), spy = detail::spacingY(spacing);
 		const float maxW = avail.w > 0.0f ? std::max(0.0f, avail.w - mx * 2.0f) : 1.0e9f;
@@ -696,13 +864,15 @@ struct Wrap {
 		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
 
 		std::array<LayoutItem, sizeof...(Children)> items;
-		detail::collectItems(children, true, 0.0f, items);
+		std::array<bool, sizeof...(Children)> included{};
+		std::size_t source = 0;
+		detail::collectItems(children, true, 0.0f, items, included.data());
 		std::size_t vi = 0;
 		float x = innerX, y = innerY, rowH = 0.0f;
 
 		std::apply([&](auto&... child) {
 			auto one = [&](auto& w) {
-				if (!widgetChrome(w).visible) return;
+				if (!included[source++]) return;
 				const LayoutItem& it = items[vi];
 				if (x > innerX && x + it.hint > innerX + innerW) {
 					y += rowH + spy;
@@ -731,6 +901,8 @@ struct Wrap {
 		return detail::childIndexById<Key, Children...>();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -753,26 +925,39 @@ struct Wrap {
 			return c.template at<Rest...>();
 		}
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-// ============ 覆盖盒 ============
+template<FixedString Id, class R, class... Children>
+using BasicWrap = BasicWrapStorage<Id, R, detail::ResourceBases<R>, Children...>;
 
 template<FixedString Id, class... Children>
-struct Overlay {
+using Wrap = BasicWrap<Id, void, Children...>;
+
+// ============ 覆盖盒 ============
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicOverlayStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicOverlayStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
 
-	float marginX = -1.0f, marginY = -1.0f;
+	void bindProperties(detail::PropertyLink link) { link(marginX, marginY); }
+	Property<float, Dirty::MeasureLayout> marginX{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginY{-1.0f};
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		const float mx = detail::marginX(marginX), my = detail::marginY(marginY);
 		float w = 0.0f, h = 0.0f;
 		std::apply([&](const auto&... c) {
 			auto one = [&](const auto& child) {
-				if (!widgetChrome(child).visible) return;
+				if (!widgetChrome(child).shown()) return;
 				const Size s = hintOf(child, Size{std::max(0.0f, avail.w - mx * 2.0f), 0.0f});
 				w = std::max(w, s.w);
 				h = std::max(h, s.h);
@@ -790,7 +975,7 @@ struct Overlay {
 		const Rect inner{r.x + mx, r.y + my, std::max(0.0f, r.w - mx * 2.0f), std::max(0.0f, r.h - my * 2.0f)};
 		std::apply([&](auto&... c) {
 			auto one = [&](auto& child) {
-				if (widgetChrome(child).visible) drawWidget(child, inner);
+				if (widgetChrome(child).shown()) drawWidget(child, inner);
 			};
 			(one(c), ...);
 		}, children);
@@ -808,6 +993,8 @@ struct Overlay {
 		return detail::childIndexById<Key, Children...>();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -830,37 +1017,17 @@ struct Overlay {
 			return c.template at<Rest...>();
 		}
 	}
+	EnabledFlag enabled;
+	VisibleFlag visible;
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-// ============ 控件树遍历（Qt 式两段式初始化） ============
-//   setupTree：自顶向下 setup(ctx) —— 各组件按上下文把自己配好（含登记子窗口/服务）
-//   readyTree：全部 setup 完成后 ready(ctx) —— 处理跨组件依赖（如状态栏取页标题）
-// 容器带 children 元组时自动递归；组合组件在 setup/ready 里调用本函数继续往下即可。
+template<FixedString Id, class R, class... Children>
+using BasicOverlay = BasicOverlayStorage<Id, R, detail::ResourceBases<R>, Children...>;
 
-template <class W, class Ctx>
-void setupTree(W& w, Ctx& ctx) {
-	if constexpr (requires { w.setup(ctx); }) w.setup(ctx);
-	if constexpr (requires { w.children; }) {
-		std::apply([&](auto&... child) { (setupTree(child, ctx), ...); }, w.children);
-	}
-}
-
-template <class W, class Ctx>
-void readyTree(W& w, Ctx& ctx) {
-	if constexpr (requires { w.ready(ctx); }) w.ready(ctx);
-	if constexpr (requires { w.children; }) {
-		std::apply([&](auto&... child) { (readyTree(child, ctx), ...); }, w.children);
-	}
-}
-
-// ============ 界面接入（Qt 式父子） ============
-// 把复合界面的 root 接到宿主（主窗口/父组件）上。
-// 挂到窗口上通常不用手写这一行——MainWindow::setContent(ui) 会代劳。
-
-// 接入：登记 root 的父节点（宿主窗口/父组件）
-template <class Root, class Host>
-void attach(Root& root, Host& host) { setParent(root, &host); }
+template<FixedString Id, class... Children>
+using Overlay = BasicOverlay<Id, void, Children...>;
 
 // ============ 动态层 ============
 // 只有真正需要运行时增删/查找的控件才使用。
@@ -872,145 +1039,229 @@ void attach(Root& root, Host& host) { setParent(root, &host); }
 //   · findById 运行时查找
 // 普通静态控件不携带这些能力。
 
-class AnyWidget {
-public:
-	using HintFn = Size(*)(void*, const Size&);
-	using PolicyFn = Policy(*)(void*);
-	using DrawFn = void(*)(void*, const Rect&);
-	using DestroyFn = void(*)(void*);
+struct NodeId {
+	std::uint32_t slot{};
+	std::uint64_t generation{};
+	bool operator==(const NodeId&) const = default;
+	explicit operator bool() const { return generation != 0; }
+};
 
+namespace detail { class DynamicIndex; }
+
+class AnyWidget {
+	friend class detail::DynamicIndex;
+	using Owner = std::unique_ptr<void, void(*)(void*)>;
+	Owner storage_{nullptr, [](void*) {}};
+	BorrowedWidget widget_;
+	detail::TreeBinding binding_;
+	NodeId id_;
+	void requireDetached() const {
+		// 索引持有包装对象地址，解绑记录持有底层对象地址。挂载期间两者都不能被替换。
+		if (id_ || !binding_.entries.empty() || chromeSlot.chrome.object || (valid() && widget_.chrome().object))
+			throw std::logic_error("MKUI: detach the widget before moving it");
+	}
+public:
 	AnyWidget() = default;
 	AnyWidget(const AnyWidget&) = delete;
 	AnyWidget& operator=(const AnyWidget&) = delete;
-
-	AnyWidget(AnyWidget&& other) noexcept
-		: obj_(std::exchange(other.obj_, nullptr)),
-		  hintFn_(std::exchange(other.hintFn_, nullptr)),
-		  policyFn_(std::exchange(other.policyFn_, nullptr)),
-		  drawFn_(std::exchange(other.drawFn_, nullptr)),
-		  destroyFn_(std::exchange(other.destroyFn_, nullptr)),
-		  idname(std::move(other.idname)),
-		  chromeSlot(std::move(other.chromeSlot)) {}   // 内嵌状态随对象迁移
-
-	AnyWidget& operator=(AnyWidget&& other) noexcept {
-		if (this != &other) {
-			reset();
-			obj_ = std::exchange(other.obj_, nullptr);
-			hintFn_ = std::exchange(other.hintFn_, nullptr);
-			policyFn_ = std::exchange(other.policyFn_, nullptr);
-			drawFn_ = std::exchange(other.drawFn_, nullptr);
-			destroyFn_ = std::exchange(other.destroyFn_, nullptr);
-			idname = std::move(other.idname);
-			chromeSlot = std::move(other.chromeSlot);   // 内嵌状态随对象迁移
-		}
+	AnyWidget(AnyWidget&& other) { *this = std::move(other); }
+	AnyWidget& operator=(AnyWidget&& other) {
+		if (this == &other) return *this;
+		requireDetached();
+		other.requireDetached();
+		idname = std::move(other.idname);
+		chromeSlot = std::move(other.chromeSlot);
+		auto previous = std::move(storage_);
+		widget_ = std::exchange(other.widget_, {});
+		storage_ = std::move(other.storage_);
 		return *this;
 	}
-
-	~AnyWidget() { reset(); }
+	~AnyWidget() { binding_.reset(); }
 
 	template<StaticWidget W>
 	static AnyWidget own(std::unique_ptr<W> w) {
 		AnyWidget a;
 		if (!w) return a;
-		a.obj_ = w.release();
-		a.hintFn_ = [](void* p, const Size& s) -> Size {
-			return hintOf(*static_cast<const W*>(p), s);
-		};
-		a.policyFn_ = [](void* p) -> Policy {
-			return policyOf(*static_cast<const W*>(p));
-		};
-		a.drawFn_ = [](void* p, const Rect& r) {
-			drawWidget(*static_cast<W*>(p), r);
-		};
-		a.destroyFn_ = [](void* p) { delete static_cast<W*>(p); };   // 状态随对象析构
+		a.widget_ = BorrowedWidget::of(*w);
+		a.storage_ = Owner(w.release(), [](void* p) { delete static_cast<W*>(p); });
 		return a;
 	}
-
-	bool valid() const { return obj_ != nullptr; }
-
-	Size hint(const Size& avail) const {
-		return hintFn_ ? hintFn_(obj_, avail) : Size{0.0f, 0.0f};
-	}
-
-	Policy policy() const {
-		return policyFn_ ? policyFn_(obj_) : Policy{};
-	}
-
+	NodeId nodeId() const { return id_; }
+	bool valid() const { return storage_ != nullptr; }
+	// 类型擦除只改变访问方式，显隐、尺寸和失效仍归同一个已挂载的子节点。
+	friend Chrome& widgetChrome(AnyWidget& w);
+	friend Chrome& widgetChrome(const AnyWidget& w);
+	Size hint(const Size& avail) const { return valid() ? widget_.hint(avail) : Size{}; }
+	Policy policy() const { return valid() ? widget_.policy() : Policy{}; }
 	void draw(const Rect& r) const {
-		if (drawFn_) drawFn_(obj_, r);
+		if (!valid()) return;
+		backend::PushID(storage_.get());
+		struct Scope { ~Scope() { backend::PopID(); } } scope;
+		widget_.draw(r);
 	}
 
-	std::string idname;
-	ChromeSlot chromeSlot{};   // 内嵌状态槽（AnyWidget 自身也是控件）
-
-private:
-	void reset() {
-		if (obj_) {
-			if (destroyFn_) destroyFn_(obj_);   // 内层控件的状态回收在 destroyFn 里
-		}
-		obj_ = nullptr;
-		hintFn_ = nullptr;
-		policyFn_ = nullptr;
-		drawFn_ = nullptr;
-		destroyFn_ = nullptr;
-	}
-
-	void* obj_ = nullptr;
-	HintFn hintFn_ = nullptr;
-	PolicyFn policyFn_ = nullptr;
-	DrawFn drawFn_ = nullptr;
-	DestroyFn destroyFn_ = nullptr;
+	void bindProperties(detail::PropertyLink link) { link(idname); }
+	Property<std::string, Dirty::Paint> idname;
+	auto weak() { return chromeSlot.chrome.weak(*this); }
+	ChromeSlot chromeSlot{};
 };
 
-template<FixedString Id = FixedString<1>{}>
-class RuntimeList {
+inline Chrome& widgetChrome(AnyWidget& w) {
+	return w.valid() ? w.widget_.chrome() : w.chromeSlot.chrome;
+}
+inline Chrome& widgetChrome(const AnyWidget& w) {
+	return widgetChrome(const_cast<AnyWidget&>(w));
+}
+
+namespace detail {
+// 动态子项拥有自己的解绑记录。撤销索引与释放控件分开，允许回调移除自身。
+class DynamicIndex {
+	static constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+	struct Slot {
+		AnyWidget* item{};
+		std::uint64_t generation{};
+		std::uint32_t prev = none, next = none;
+	};
+	std::vector<Slot> slots_;
+	std::uint32_t free_ = none, last_ = none;
+	Chrome* parent_{};
+	Chrome& chrome(std::uint32_t i) const { return slots_[i].item->widget_.chrome(); }
 public:
+	AnyWidget* find(NodeId id) const {
+		if (!id || id.slot >= slots_.size()) return nullptr;
+		const auto& s = slots_[id.slot];
+		return s.generation == id.generation ? s.item : nullptr;
+	}
+	void connect(Chrome& parent) { parent_ = &parent; }
+	void attach(AnyWidget& w) {
+		if (!parent_) return;
+		if (free_ == none) {
+			slots_.emplace_back();
+			free_ = static_cast<std::uint32_t>(slots_.size() - 1);
+		}
+		w.widget_.bindFn(w.widget_.object, parent_->owner, w.binding_);
+		const auto index = free_;
+		auto& slot = slots_[index];
+		free_ = slot.next;
+		slot.item = &w;
+		slot.prev = last_;
+		slot.next = none;
+		w.id_ = {index, ++slot.generation};
+		chrome(index).parent = parent_;
+		w.bindProperties(PropertyLink{&chrome(index)});
+		if (last_ == none) parent_->first = &chrome(index);
+		else {
+			slots_[last_].next = index;
+			chrome(last_).next = &chrome(index);
+		}
+		last_ = index;
+		parent_->invalidate(Dirty::Structure);
+	}
+	void unlink(AnyWidget& w) noexcept {
+		const auto id = std::exchange(w.id_, {});
+		if (!find(id)) return;
+		w.bindProperties(PropertyLink{nullptr});
+		auto& slot = slots_[id.slot];
+		if (slot.prev == none) parent_->first = chrome(id.slot).next;
+		else {
+			slots_[slot.prev].next = slot.next;
+			chrome(slot.prev).next = chrome(id.slot).next;
+		}
+		if (slot.next == none) last_ = slot.prev;
+		else slots_[slot.next].prev = slot.prev;
+		auto& link = chrome(id.slot);
+		link.parent = link.next = nullptr;
+		slot.item = nullptr;
+		if (slot.generation != std::numeric_limits<std::uint64_t>::max()) {
+			slot.next = free_;
+			free_ = id.slot;
+		}
+		parent_->invalidate(Dirty::Structure);
+	}
+	void disconnect() noexcept {
+		while (last_ != none) {
+			auto& item = *slots_[last_].item;
+			unlink(item);
+			item.binding_.reset();
+		}
+		parent_ = nullptr;
+	}
+};
+
+// 装配回调可能再次入队，先取出旧批次，整个装配过程不跨回调持有队列迭代器。
+template<class T, class Append>
+void flushDynamic(std::vector<std::unique_ptr<T>>& items,
+		std::vector<std::pair<std::uint64_t, T>>& pending, std::uint64_t& clearEpoch, Append append) {
+	if (clearEpoch && clearEpoch != RenderScope::epoch) {
+		std::erase(items, nullptr);
+		clearEpoch = 0;
+	}
+	if (pending.empty() || (g_RenderDepth && pending.front().first == RenderScope::epoch)) return;
+	auto ready = std::exchange(pending, {});
+	if (g_RenderDepth) {
+		auto next = std::ranges::find_if(ready, [](const auto& p) { return p.first == RenderScope::epoch; });
+		std::move(next, ready.end(), std::back_inserter(pending));
+		ready.erase(next, ready.end());
+	}
+	for (auto& entry : ready) append(std::move(entry.second));
+}
+} // namespace detail
+
+template<FixedString Id = FixedString<1>{}, class R = void>
+class RuntimeList : public WidgetResource<R> {
+public:
+	using DynamicContainer = void;
+	void connectChildren(Chrome& parent) {
+		index_.connect(parent);
+		for (auto& slot : items_) if (slot) index_.attach(*slot);
+	}
+	void disconnectChildren() noexcept {
+		index_.disconnect();
+
+	}
+	AnyWidget* find(NodeId node) const { return index_.find(node); }
 	static constexpr auto id = Id;
 
-	std::string idname;
+	void bindProperties(detail::PropertyLink link) { link(idname, spacing, marginX, marginY); }
+	Property<std::string, Dirty::Paint> idname;
 
-	float spacing = -1.0f;
-	float marginX = -1.0f, marginY = -1.0f;
+	Property<float, Dirty::MeasureLayout> spacing{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginX{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginY{-1.0f};
 
 	// —— 运行时增删（渲染回调内安全）——
 	void add(AnyWidget w) {
 		if (!w.valid()) return;
-		if (g_RenderDepth > 0) {
-			pending_.push_back(std::move(w));
+		if (g_RenderDepth > 0 || !pending_.empty()) {
+			pending_.emplace_back(g_RenderDepth ? detail::RenderScope::epoch : 0, std::move(w));
+			chromeSlot.chrome.invalidate(Dirty::Structure);
 			return;
 		}
-		items_.push_back(std::make_unique<AnyWidget>(std::move(w)));
+		append(std::move(w));
 	}
 
 	void removeAt(std::size_t index) {
 		if (index >= items_.size() || !items_[index]) return;
-		// 渲染期延迟销毁：回调里删除本行时对象可能仍在 drawWidget 栈上
-		if (g_RenderDepth > 0) {
-			retired_.push_back(std::move(items_[index]));
-			return;
-		}
-		items_[index].reset();   // 墓碑：不搬移后续元素
+		index_.unlink(*items_[index]);
+		detail::RenderScope::remove(items_[index]);
 	}
 
 	void removeLast() {
-		if (!items_.empty()) removeAt(items_.size() - 1);
+		if (!pending_.empty()) { pending_.pop_back(); return; }
+		for (auto i = items_.size(); i > 0; --i)
+			if (items_[i - 1]) { removeAt(i - 1); return; }
 	}
 
 	void clear() {
-		if (g_RenderDepth > 0) {
-			for (auto& slot : items_) {
-				if (slot) retired_.push_back(std::move(slot));
-			}
-			pending_.clear();          // 未提交的项没人引用，可直接销毁
-			clearPending_ = true;      // items_ 的 null 槽在帧末统一收掉
-			return;
-		}
-		items_.clear();
+		for (auto& slot : items_) if (slot) index_.unlink(*slot);
 		pending_.clear();
-		retired_.clear();
+		if (!g_RenderDepth) { items_.clear(); clearEpoch_ = 0; return; }
+		for (auto& slot : items_) detail::RenderScope::remove(slot);
+		clearEpoch_ = detail::RenderScope::epoch;
 	}
 
 	void compact() {
+		if (g_RenderDepth) return;
 		items_.erase(
 			std::remove(items_.begin(), items_.end(), nullptr),
 			items_.end());
@@ -1038,7 +1289,8 @@ public:
 	}
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
+		detail::RenderScope read;
 		flushPending();
 		const float mx = detailMarginX(), my = detailMarginY();
 		const float innerW = std::max(0.0f, avail.w - mx * 2.0f);
@@ -1046,14 +1298,8 @@ public:
 		float h = 0.0f, w = 0.0f;
 		std::size_t n = 0;
 		for (auto& slot : items_) {
-			if (!slot) continue;
+			if (!slot || !widgetChrome(*slot).shown()) continue;
 			const Size s = slot->hint(Size{innerW, 0.0f});
-			h += s.h;
-			w = std::max(w, s.w);
-			++n;
-		}
-		for (auto& p : pending_) {
-			const Size s = p.hint(Size{innerW, 0.0f});
 			h += s.h;
 			w = std::max(w, s.w);
 			++n;
@@ -1066,7 +1312,6 @@ public:
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		if (g_RenderDepth == 0) retired_.clear();   // 上一帧的延迟销毁对象此时已无引用
 		detail::RenderScope scope;
 		flushPending();
 
@@ -1075,52 +1320,67 @@ public:
 		const float sp = detailSpacingY();
 		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
 
+		// 先确定各行占用的空间。绘制回调移除后续行时，本帧保留空位。
+		rows_.clear();
+		for (std::size_t i = 0; i < items_.size(); ++i) {
+			auto& slot = items_[i];
+			if (!slot || !widgetChrome(*slot).shown()) continue;
+			rows_.emplace_back(i, slot->hint(Size{innerW, 0.0f}).h);
+		}
 		float y = r.y + my;
-		for (auto& slot : items_) {
-			if (!slot) continue;
-			const Size hs = slot->hint(Size{innerW, 0.0f});
-			const Rect cr{r.x + mx, y, innerW, hs.h};
-			slot->draw(cr);
-			y += hs.h + sp;
+		for (const auto [i, height] : rows_) {
+			if (auto& slot = items_[i]) slot->draw({r.x + mx, y, innerW, height});
+			y += height + sp;
 		}
-
 		backend::SetCursorPos(saved);
-		if (clearPending_) {          // 渲染期 clear() 的收尾
-			items_.clear();
-			clearPending_ = false;
-		}
-		if (g_RenderDepth == 1) retired_.clear();   // 最外层：此时所有子绘制栈已返回
 	}
 
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 private:
+	std::vector<std::pair<std::size_t, float>> rows_;
+	mutable detail::DynamicIndex index_;
+	void append(AnyWidget item) const {
+		auto slot = std::make_unique<AnyWidget>(std::move(item));
+		items_.push_back(std::move(slot));
+		try { index_.attach(*items_.back()); }
+		catch (...) { items_.pop_back(); throw; }
+	}
+	mutable std::uint64_t clearEpoch_{};
 	void flushPending() const {
-		for (auto& p : pending_) {
-			if (p.valid()) items_.push_back(std::make_unique<AnyWidget>(std::move(p)));
-		}
-		pending_.clear();
+		detail::flushDynamic(items_, pending_, clearEpoch_, [this](auto item) { append(std::move(item)); });
 	}
 
-	float detailSpacingY() const { return spacing >= 0.0f ? spacing : backend::Style().itemSpacing.y; }
-	float detailMarginX() const { return marginX >= 0.0f ? marginX : backend::Style().windowPadding.x; }
-	float detailMarginY() const { return marginY >= 0.0f ? marginY : backend::Style().windowPadding.y; }
+	float detailSpacingY() const { return spacing >= 0.0f ? spacing.get() : backend::Style().itemSpacing.y; }
+	float detailMarginX() const { return marginX >= 0.0f ? marginX.get() : backend::Style().windowPadding.x; }
+	float detailMarginY() const { return marginY >= 0.0f ? marginY.get() : backend::Style().windowPadding.y; }
 
 	mutable std::vector<std::unique_ptr<AnyWidget>> items_;
-	mutable std::vector<AnyWidget> pending_;
-	std::vector<std::unique_ptr<AnyWidget>> retired_;   // 渲染期删除的条目，帧末释放
-	bool clearPending_ = false;
+	mutable std::vector<std::pair<std::uint64_t, AnyWidget>> pending_;
+
 };
 
 // ============ RuntimeTabs：动态页签容器 ============
 
-template<FixedString Id = FixedString<1>{}>
-class RuntimeTabs {
+template<FixedString Id = FixedString<1>{}, class R = void>
+class RuntimeTabs : public WidgetResource<R> {
 public:
+	using DynamicContainer = void;
+	void connectChildren(Chrome& parent) {
+		index_.connect(parent);
+		for (auto& slot : items_) if (slot) index_.attach(slot->widget);
+	}
+	void disconnectChildren() noexcept {
+		index_.disconnect();
+
+	}
+	AnyWidget* find(NodeId node) const { return index_.find(node); }
 	static constexpr auto id = Id;
 
-	std::string idname;
-	TabBarFlags flags = 0;
-	std::string closeRequest;
+	void bindProperties(detail::PropertyLink link) { link(idname, flags, closeRequest); }
+	Property<std::string, Dirty::Paint> idname;
+	Property<TabBarFlags, Dirty::Paint> flags{0};
+	Property<std::string, Dirty::Layout> closeRequest;
 
 	void add(std::string title, AnyWidget w, TabItemFlags itemFlags = 0) {
 		if (!w.valid()) return;
@@ -1128,40 +1388,37 @@ public:
 		e.title = std::move(title);
 		e.flags = itemFlags;
 		e.widget = std::move(w);
-		if (g_RenderDepth > 0) {
-			pending_.push_back(std::move(e));
+		if (g_RenderDepth > 0 || !pending_.empty()) {
+			pending_.emplace_back(g_RenderDepth ? detail::RenderScope::epoch : 0, std::move(e));
+			chromeSlot.chrome.invalidate(Dirty::Structure);
 			return;
 		}
-		items_.push_back(std::make_unique<Entry>(std::move(e)));
+		append(std::move(e));
 	}
 
 	void removeAt(std::size_t index) {
 		if (index >= items_.size() || !items_[index]) return;
+		index_.unlink(items_[index]->widget);
 		closeRequest = items_[index]->title;
-		if (g_RenderDepth > 0) {
-			retired_.push_back(std::move(items_[index]));   // 渲染期延迟销毁
-			return;
-		}
-		items_[index].reset();
+		detail::RenderScope::remove(items_[index]);
 	}
 
 	void removeLast() {
-		if (!items_.empty()) removeAt(items_.size() - 1);
+		if (!pending_.empty()) { pending_.pop_back(); return; }
+		for (auto i = items_.size(); i > 0; --i)
+			if (items_[i - 1]) { removeAt(i - 1); return; }
 	}
 
 	void clear() {
-		if (g_RenderDepth > 0) {
-			for (auto& slot : items_) if (slot) retired_.push_back(std::move(slot));
-			pending_.clear();
-			clearPending_ = true;
-			return;
-		}
-		items_.clear();
+		for (auto& slot : items_) if (slot) index_.unlink(slot->widget);
 		pending_.clear();
-		retired_.clear();
+		if (!g_RenderDepth) { items_.clear(); clearEpoch_ = 0; return; }
+		for (auto& slot : items_) detail::RenderScope::remove(slot);
+		clearEpoch_ = detail::RenderScope::epoch;
 	}
 
 	void compact() {
+		if (g_RenderDepth) return;
 		items_.erase(std::remove(items_.begin(), items_.end(), nullptr), items_.end());
 	}
 
@@ -1180,17 +1437,13 @@ public:
 	}
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
+		detail::RenderScope read;
 		flushPending();
 		float w = 0.0f, h = 0.0f;
 		for (auto& slot : items_) {
-			if (!slot) continue;
+			if (!slot || !widgetChrome(slot->widget).shown()) continue;
 			const Size s = slot->widget.hint(avail);
-			w = std::max(w, s.w);
-			h = std::max(h, s.h);
-		}
-		for (auto& e : pending_) {
-			const Size s = e.widget.hint(avail);
 			w = std::max(w, s.w);
 			h = std::max(h, s.h);
 		}
@@ -1200,25 +1453,34 @@ public:
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		if (g_RenderDepth == 0) retired_.clear();
 		detail::RenderScope scope;
 		flushPending();
+		// 空页签条会让原生后端误判为持续显示，第一张重新出现的页要再等一帧。
+		const auto first = std::ranges::find_if(items_, [](const auto& slot) {
+			return slot && widgetChrome(slot->widget).shown();
+		});
+		if (first == items_.end()) {
+			closeRequest.clear();
+			return;
+		}
 		const std::string_view tid = idname.empty() ? std::string_view(id.data, id.size) : std::string_view(idname);
 		if (backend::BeginTabBar(tid, flags)) {
 			if (!closeRequest.empty()) {
 				backend::SetTabItemClosed(closeRequest);
 				closeRequest.clear();
 			}
-			int tabSeq = 0;
-			for (auto& slot : items_) {
-				if (!slot) continue;
+			bool active = false;
+			for (auto it = first; it != items_.end(); ++it) {
+				auto& slot = *it;
+				if (!slot || !widgetChrome(slot->widget).shown()) continue;
 				// 页签身份：优先 idname，否则用稳定序号（标题可能重复，不能拿标题当后端 ID）
-				if (slot->widget.idname.empty()) backend::PushID(tabSeq);
+				if (slot->widget.idname.empty()) backend::PushID(slot.get());
 				else backend::PushID(std::string_view(slot->widget.idname));
 				// 页签按标题自然宽（默认会拉满整条）
 				backend::SetNextItemWidth(detail::cachedTextSize(slot->title).x
 					+ backend::Style().framePadding.x * 2.0f + 12.0f);
 				if (backend::BeginTabItem(slot->title, slot->flags)) {
+					active = true;
 					// 用页签条之后的当前光标作为内容起点（直接传页签栏矩形会画重叠）
 					const Vec2 p = backend::GetCursorPos();
 					const Vec2 av = backend::GetContentRegionAvail();
@@ -1227,17 +1489,14 @@ public:
 					backend::EndTabItem();
 				}
 				backend::PopID();
-				++tabSeq;
 			}
 			backend::EndTabBar();
+			if (!active) requestFrame();
 		}
-		if (clearPending_) {
-			items_.clear();
-			clearPending_ = false;
-		}
-		if (g_RenderDepth == 1) retired_.clear();
+
 	}
 
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 private:
 	struct Entry {
@@ -1246,67 +1505,80 @@ private:
 		AnyWidget widget;
 	};
 
+	mutable detail::DynamicIndex index_;
+	void append(Entry item) const {
+		auto slot = std::make_unique<Entry>(std::move(item));
+		items_.push_back(std::move(slot));
+		try { index_.attach(items_.back()->widget); }
+		catch (...) { items_.pop_back(); throw; }
+	}
+	mutable std::uint64_t clearEpoch_{};
 	void flushPending() const {
-		for (auto& e : pending_) {
-			if (e.widget.valid()) items_.push_back(std::make_unique<Entry>(std::move(e)));
-		}
-		pending_.clear();
+		detail::flushDynamic(items_, pending_, clearEpoch_, [this](auto item) { append(std::move(item)); });
 	}
 
 	mutable std::vector<std::unique_ptr<Entry>> items_;
-	mutable std::vector<Entry> pending_;
-	std::vector<std::unique_ptr<Entry>> retired_;   // 渲染期关闭的页签，帧末释放
-	bool clearPending_ = false;
+	mutable std::vector<std::pair<std::uint64_t, Entry>> pending_;
+
 };
 
 // ============ RuntimeGrid：动态网格容器 ============
 
-template<FixedString Id = FixedString<1>{}>
-class RuntimeGrid {
+template<FixedString Id = FixedString<1>{}, class R = void>
+class RuntimeGrid : public WidgetResource<R> {
 public:
+	using DynamicContainer = void;
+	void connectChildren(Chrome& parent) {
+		index_.connect(parent);
+		for (auto& slot : items_) if (slot) index_.attach(*slot);
+	}
+	void disconnectChildren() noexcept {
+		index_.disconnect();
+
+	}
+	AnyWidget* find(NodeId node) const { return index_.find(node); }
 	static constexpr auto id = Id;
 
-	std::string idname;
+	void bindProperties(detail::PropertyLink link) { link(idname, cols, spacing, marginX, marginY); }
+	Property<std::string, Dirty::Paint> idname;
 
-	int cols = 3;
-	float spacing = -1.0f;
-	float marginX = -1.0f, marginY = -1.0f;
+	Property<int, Dirty::MeasureLayout> cols{3};
+	Property<float, Dirty::MeasureLayout> spacing{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginX{-1.0f};
+	Property<float, Dirty::MeasureLayout> marginY{-1.0f};
 
 	void add(AnyWidget w) {
 		if (!w.valid()) return;
-		if (g_RenderDepth > 0) {
-			pending_.push_back(std::move(w));
+		if (g_RenderDepth > 0 || !pending_.empty()) {
+			pending_.emplace_back(g_RenderDepth ? detail::RenderScope::epoch : 0, std::move(w));
+			chromeSlot.chrome.invalidate(Dirty::Structure);
 			return;
 		}
-		items_.push_back(std::make_unique<AnyWidget>(std::move(w)));
+		append(std::move(w));
 	}
 
 	void removeAt(std::size_t index) {
 		if (index >= items_.size() || !items_[index]) return;
-		if (g_RenderDepth > 0) {
-			retired_.push_back(std::move(items_[index]));   // 渲染期延迟销毁
-			return;
-		}
-		items_[index].reset();
+		index_.unlink(*items_[index]);
+		detail::RenderScope::remove(items_[index]);
 	}
 
 	void removeLast() {
-		if (!items_.empty()) removeAt(items_.size() - 1);
+		if (!pending_.empty()) { pending_.pop_back(); return; }
+		for (auto i = items_.size(); i > 0; --i)
+			if (items_[i - 1]) { removeAt(i - 1); return; }
 	}
 
 	void clear() {
-		if (g_RenderDepth > 0) {
-			for (auto& slot : items_) if (slot) retired_.push_back(std::move(slot));
-			pending_.clear();
-			clearPending_ = true;
-			return;
-		}
-		items_.clear();
+		for (auto& slot : items_) if (slot) index_.unlink(*slot);
 		pending_.clear();
-		retired_.clear();
+		if (!g_RenderDepth) { items_.clear(); clearEpoch_ = 0; return; }
+		for (auto& slot : items_) detail::RenderScope::remove(slot);
+		clearEpoch_ = detail::RenderScope::epoch;
 	}
 
 	void compact() {
+		if (g_RenderDepth) return;
 		items_.erase(std::remove(items_.begin(), items_.end(), nullptr), items_.end());
 	}
 
@@ -1325,133 +1597,94 @@ public:
 	}
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return {};
+		detail::RenderScope read;
 		flushPending();
 		const float mx = detailMarginX(), my = detailMarginY();
-		const float spx = detailSpacingX(), spy = detailSpacingY();
-		const int c = std::max(1, cols);
-
-		std::size_t n = 0;
-		float maxW = 0.0f;
-		std::vector<float>& rowH = rowHintScratch_;   // 复用容量：稳态零分配
-		rowH.clear();
-		float curRowH = 0.0f;
-
-		auto feed = [&](const AnyWidget& w) {
-			const Size s = w.hint(Size{avail.w > 0.0f ? avail.w : 0.0f, 0.0f});
-			maxW = std::max(maxW, s.w);
-			curRowH = std::max(curRowH, s.h);
-			if (++n % static_cast<std::size_t>(c) == 0) {
-				rowH.push_back(curRowH);
-				curRowH = 0.0f;
-			}
-		};
-
-		for (auto& slot : items_) if (slot) feed(*slot);
-		for (auto& p : pending_) feed(p);
-
-		if (n % static_cast<std::size_t>(c) != 0) rowH.push_back(curRowH);
-
-		float h = 0.0f;
-		for (float v : rowH) h += v;
-		if (rowH.size() > 1) h += spy * static_cast<float>(rowH.size() - 1);
-
-		const std::size_t firstRow = std::min<std::size_t>(n, static_cast<std::size_t>(c));
-		const float w = firstRow == 0
-			? 0.0f
-			: maxW * static_cast<float>(firstRow) + spx * static_cast<float>(firstRow - 1);
-		return Size{w + mx * 2.0f, h + my * 2.0f};
+		return measure(std::max(0.f, avail.w - 2 * mx)).size(mx, my);
 	}
 
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		if (g_RenderDepth == 0) retired_.clear();
 		detail::RenderScope scope;
 		flushPending();
-
 		const Vec2 saved = backend::GetCursorPos();
 		const float mx = detailMarginX(), my = detailMarginY();
-		const float spx = detailSpacingX(), spy = detailSpacingY();
-		const float innerW = std::max(0.0f, r.w - mx * 2.0f);
-		const int c = std::max(1, cols);
-		const float colW = innerW > 0.0f
-			? (innerW - spx * static_cast<float>(c - 1)) / static_cast<float>(c)
-			: 0.0f;
-
-		std::size_t ri = 0, ci = 0, seen = 0;
-		std::vector<float>& rowHeights = rowDrawScratch_;   // 复用容量：稳态零分配
-		rowHeights.clear();
-		float rowH = 0.0f;
-		for (auto& slot : items_) {
-			if (!slot) continue;
-			const Size s = slot->hint(Size{colW, 0.0f});
-			rowH = std::max(rowH, s.h);
-			++seen;
-			if (++ci >= static_cast<std::size_t>(c)) {
-				rowHeights.push_back(rowH);
-				rowH = 0.0f;
-				ci = 0;
+		const auto colsNow = std::size_t(std::max(1, cols.get()));
+		rowDrawScratch_.resize((items_.size() + colsNow - 1) / colsNow);
+		visible_.clear();
+		const auto grid = measure(std::max(0.f, r.w - 2 * mx), rowDrawScratch_, &visible_);
+		float y = r.y + my;
+		for (std::size_t i = 0; i < visible_.size(); ++i) {
+			const auto row = i / grid.cols;
+			const auto col = i % grid.cols;
+			const auto x = r.x + mx + float(col) * (grid.width + grid.gapX);
+			// 回调可以删除后续兄弟。保留本帧轨道，下轮布局再压缩空位。
+			if (auto& item = items_[visible_[i]]) {
+				if (grid.width > 0.f) item->draw({x, y, grid.width, rowDrawScratch_[row]});
+				else widgetChrome(*item).releaseSubtree();
 			}
+			if (col + 1 == grid.cols) y += rowDrawScratch_[row] + grid.gapY;
 		}
-		if (ci != 0 && seen != 0) rowHeights.push_back(rowH);
-
-		ci = 0;
-		ri = 0;
-		float rowY = r.y + my;   // 行首 y 随行推进累计，不再对每格做 O(rows²) 前缀求和
-		for (auto& slot : items_) {
-			if (!slot) continue;
-			const float h = rowHeights[ri];
-			const float x = r.x + mx + static_cast<float>(ci) * (colW + spx);
-			slot->draw(Rect{x, rowY, colW, h});
-			if (++ci >= static_cast<std::size_t>(c)) {
-				ci = 0;
-				rowY += rowHeights[ri] + spy;
-				++ri;
-			}
-		}
-
 		backend::SetCursorPos(saved);
-		if (clearPending_) {
-			items_.clear();
-			clearPending_ = false;
-		}
-		if (g_RenderDepth == 1) retired_.clear();
 	}
 
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 private:
+	mutable detail::DynamicIndex index_;
+	void append(AnyWidget item) const {
+		auto slot = std::make_unique<AnyWidget>(std::move(item));
+		items_.push_back(std::move(slot));
+		try { index_.attach(*items_.back()); }
+		catch (...) { items_.pop_back(); throw; }
+	}
+	mutable std::uint64_t clearEpoch_{};
 	void flushPending() const {
-		for (auto& p : pending_) {
-			if (p.valid()) items_.push_back(std::make_unique<AnyWidget>(std::move(p)));
-		}
-		pending_.clear();
+		detail::flushDynamic(items_, pending_, clearEpoch_, [this](auto item) { append(std::move(item)); });
 	}
 
-	float detailSpacingX() const { return spacing >= 0.0f ? spacing : backend::Style().itemSpacing.x; }
-	float detailSpacingY() const { return spacing >= 0.0f ? spacing : backend::Style().itemSpacing.y; }
-	float detailMarginX() const { return marginX >= 0.0f ? marginX : backend::Style().windowPadding.x; }
-	float detailMarginY() const { return marginY >= 0.0f ? marginY : backend::Style().windowPadding.y; }
+	float detailSpacingX() const { return spacing >= 0.0f ? spacing.get() : backend::Style().itemSpacing.x; }
+	float detailSpacingY() const { return spacing >= 0.0f ? spacing.get() : backend::Style().itemSpacing.y; }
+	float detailMarginX() const { return marginX >= 0.0f ? marginX.get() : backend::Style().windowPadding.x; }
+	float detailMarginY() const { return marginY >= 0.0f ? marginY.get() : backend::Style().windowPadding.y; }
 
 	mutable std::vector<std::unique_ptr<AnyWidget>> items_;
-	mutable std::vector<AnyWidget> pending_;
-	std::vector<std::unique_ptr<AnyWidget>> retired_;   // 渲染期删除的条目，帧末释放
-	bool clearPending_ = false;
-	mutable std::vector<float> rowHintScratch_;   // hint 度量行高复用
-	mutable std::vector<float> rowDrawScratch_;   // draw 行高复用
+	mutable std::vector<std::pair<std::uint64_t, AnyWidget>> pending_;
+
+	detail::GridMetrics measure(float innerW, std::span<float> rows = {},
+		std::vector<std::size_t>* visible = nullptr) const {
+		detail::GridMetrics grid(cols, innerW, detailSpacingX(), detailSpacingY());
+		for (std::size_t i = 0; i < items_.size(); ++i) {
+			auto* slot = items_[i].get();
+			if (!slot) continue;
+			const auto& chrome = widgetChrome(*slot);
+			if (!chrome.shown()) continue;
+			grid.add(slot->hint({grid.width, 0}), slot->policy(), chrome, rows);
+			if (visible) visible->push_back(i);
+		}
+		return grid;
+	}
+	std::vector<std::size_t> visible_;
+	std::vector<float> rowDrawScratch_;
 };
 
 // ============ 原生 Begin/End 作用域容器 ============
 // 内容仍是 wg2 静态控件树，不退回裸后端调用。
 
-template<FixedString Id, class... Children>
-struct ComboBox {
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicComboBoxStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicComboBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 	std::tuple<Children...> children;
-	std::string name;
-	std::string preview;
-	std::function<std::string()> previewFn;
-	ComboFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(name, preview, previewFn, flags); }
+	Property<std::string, Dirty::Measure> name;
+	Property<std::string, Dirty::Paint> preview;
+	Property<std::function<std::string()>, Dirty::Paint> previewFn;
+	Property<ComboFlags, Dirty::Paint> flags{0};
 
 	Size hint(const Size& avail) const {
 		return Size{avail.w > 0.0f ? avail.w : 220.0f, detail::frameH()};
@@ -1460,8 +1693,8 @@ struct ComboBox {
 	void draw(const Rect& r) {
 		const std::string_view label = name.empty() ? std::string_view(id.data, id.size) : std::string_view(name);
 		backend::SetNextItemWidth(detail::frameWidthFor(r.w, label));
-		if (previewFn) preview = previewFn();
-		if (!backend::BeginCombo(label, preview, flags)) return;
+		const auto dynamicPreview = previewFn ? previewFn() : std::string{};
+		if (!backend::BeginCombo(label, previewFn ? dynamicPreview : preview.get(), flags)) return;
 		detail::drawFlowChildren(children);
 		backend::EndCombo();
 	}
@@ -1470,6 +1703,8 @@ struct ComboBox {
 	template<std::size_t I> constexpr decltype(auto) child() const & { return std::get<I>(children); }
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1477,26 +1712,37 @@ struct ComboBox {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+template<FixedString Id, class R, class... Children>
+using BasicComboBox = BasicComboBoxStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
 template<FixedString Id, class... Children>
-struct ListBoxScope {
+using ComboBox = BasicComboBox<Id, void, Children...>;
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicListBoxScopeStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicListBoxScopeStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 	std::tuple<Children...> children;
-	std::string name;
-	Vec2 size{0.0f, 0.0f};       // 非零值覆盖布局 hint；负值保留原生对齐语义
+	void bindProperties(detail::PropertyLink link) { link(name, size); }
+	Property<std::string, Dirty::Measure> name;
+	Property<Vec2, Dirty::Measure> size{Vec2{0.0f, 0.0f}};   // 非零值覆盖布局 hint；负值保留原生对齐语义
 
 	Size hint(const Size& avail) const {
 		const Size content = detail::flowChildrenHint(children, avail);
-		const float w = size.x != 0.0f ? size.x : (avail.w > 0.0f ? avail.w : std::max(220.0f, content.w));
-		const float h = size.y != 0.0f ? size.y : content.h + backend::Style().windowPadding.y * 2.0f;
+		const float w = size.get().x != 0.0f ? size.get().x : (avail.w > 0.0f ? avail.w : std::max(220.0f, content.w));
+		const float h = size.get().y != 0.0f ? size.get().y : content.h + backend::Style().windowPadding.y * 2.0f;
 		return Size{w, h};
 	}
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect& r) {
 		const std::string_view label = name.empty() ? std::string_view(id.data, id.size) : std::string_view(name);
-		const Vec2 sz{r.w != 0.0f ? r.w : size.x, r.h != 0.0f ? r.h : size.y};
+		const Vec2 sz{r.w != 0.0f ? r.w : size.get().x, r.h != 0.0f ? r.h : size.get().y};
 		if (!backend::BeginListBox(label, sz)) return;
 		detail::drawFlowChildren(children);
 		backend::EndListBox();
@@ -1506,6 +1752,8 @@ struct ListBoxScope {
 	template<std::size_t I> constexpr decltype(auto) child() const & { return std::get<I>(children); }
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1513,11 +1761,21 @@ struct ListBoxScope {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+template<FixedString Id, class R, class... Children>
+using BasicListBoxScope = BasicListBoxScopeStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
 template<FixedString Id, class... Children>
-struct WindowMenuBar {
+using ListBoxScope = BasicListBoxScope<Id, void, Children...>;
+
+template<FixedString Id, class R, class Bases, class... Children>
+struct BasicWindowMenuBarStorage;
+
+template<FixedString Id, class R, class... Bases, class... Children>
+struct BasicWindowMenuBarStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static constexpr auto id = Id;
 	std::tuple<Children...> children;
 
@@ -1534,6 +1792,8 @@ struct WindowMenuBar {
 	template<std::size_t I> constexpr decltype(auto) child() const & { return std::get<I>(children); }
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1541,17 +1801,28 @@ struct WindowMenuBar {
 		if constexpr (sizeof...(Rest) == 0) return c;
 		else return c.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
+template<FixedString Id, class R, class... Children>
+using BasicWindowMenuBar = BasicWindowMenuBarStorage<Id, R, detail::ResourceBases<R>, Children...>;
+
+template<FixedString Id, class... Children>
+using WindowMenuBar = BasicWindowMenuBar<Id, void, Children...>;
+
 // 富内容 Tooltip。默认跟随前一个 item；forPreviousItem=false 时用 BeginTooltip，
 // 可由 when 控制显隐（空回调表示每次提交都显示）。
-template<FixedString Id, class Child>
-struct RichTooltip {
+template<FixedString Id, class Child, class R = void, class = detail::ResourceBases<R>>
+struct RichTooltip;
+
+template<FixedString Id, class Child, class R, class... Bases>
+struct RichTooltip<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 	Child child;
-	bool forPreviousItem = true;
-	std::function<bool()> when;
+	void bindProperties(detail::PropertyLink link) { link(forPreviousItem, when); }
+	Property<bool, Dirty::Measure> forPreviousItem{true};
+	Property<std::function<bool()>, Dirty::Measure> when;
 
 	Size hint(const Size&) const { return Size{}; }
 	Policy policy() const { return Policy{Policy::Fixed, Policy::Fixed}; }
@@ -1569,12 +1840,15 @@ struct RichTooltip {
 		backend::EndTooltip();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: RichTooltip child id mismatch");
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 

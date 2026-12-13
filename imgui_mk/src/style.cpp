@@ -1,6 +1,6 @@
 module;
 #include <imgui.h>
-#include <GLFW/glfw3.h>
+#include "sdl_window.h"
 
 module mkui;
 
@@ -13,7 +13,6 @@ namespace Mk::wg2 {
 
 namespace {
 ImVec4 toIm(Vec4 v) { return ImVec4(v.x, v.y, v.z, v.w); }
-ImVec2 toIm(Vec2 v) { return ImVec2(v.x, v.y); }
 
 float pick(float absOrSentinel, float ratio, float fontSize) {
 	return absOrSentinel >= 0.0f ? absOrSentinel : ratio * fontSize;
@@ -22,18 +21,8 @@ float pick(float absOrSentinel, float ratio, float fontSize) {
 
 namespace detail {
 
-Theme& defaultThemeSlot() {
-	static Theme theme = Theme::dark();
-	return theme;
-}
-
-void applyThemeToContext(NativeContextHandle ctx, const Theme& t) {
-	if (!ctx) return;
-	detail::bumpCacheGeneration();
-	ImGuiContext* previous = ImGui::GetCurrentContext();
-	ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx));
-	ImGuiStyle& s = ImGui::GetStyle();
-
+namespace {
+void writeTheme(ImGuiStyle& s, const Theme& t) {
 	s.WindowRounding = t.rounding;
 	s.ChildRounding = t.rounding;
 	s.PopupRounding = t.rounding;
@@ -92,9 +81,9 @@ void applyThemeToContext(NativeContextHandle ctx, const Theme& t) {
 	c[ImGuiCol_ResizeGripActive] = toIm(t.accentActive);
 	c[ImGuiCol_Tab] = toIm(t.header);
 	c[ImGuiCol_TabHovered] = toIm(t.accentHover);
-	c[ImGuiCol_TabActive] = toIm(t.accent);
-	c[ImGuiCol_TabUnfocused] = toIm(t.header);
-	c[ImGuiCol_TabUnfocusedActive] = toIm(t.headerHovered);
+	c[ImGuiCol_TabSelected] = toIm(t.accent);
+	c[ImGuiCol_TabDimmed] = toIm(t.header);
+	c[ImGuiCol_TabDimmedSelected] = toIm(t.headerHovered);
 	c[ImGuiCol_PlotLines] = toIm(t.accent);
 	c[ImGuiCol_PlotHistogram] = toIm(t.accent);
 	c[ImGuiCol_TableHeaderBg] = toIm(t.header);
@@ -105,69 +94,62 @@ void applyThemeToContext(NativeContextHandle ctx, const Theme& t) {
 	c[ImGuiCol_DragDropTarget] = toIm(t.accent);
 	c[ImGuiCol_NavCursor] = toIm(t.accent);
 	c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.10f, 0.10f, 0.12f, 0.55f);
+}
+
+auto themeMetrics(const ImGuiStyle& s) {
+	return std::array{
+		std::pair{ImGuiStyleVar_WindowRounding, s.WindowRounding},
+		std::pair{ImGuiStyleVar_ChildRounding, s.ChildRounding},
+		std::pair{ImGuiStyleVar_PopupRounding, s.PopupRounding},
+		std::pair{ImGuiStyleVar_FrameRounding, s.FrameRounding},
+		std::pair{ImGuiStyleVar_GrabRounding, s.GrabRounding},
+		std::pair{ImGuiStyleVar_ScrollbarRounding, s.ScrollbarRounding},
+		std::pair{ImGuiStyleVar_TabRounding, s.TabRounding},
+		std::pair{ImGuiStyleVar_IndentSpacing, s.IndentSpacing},
+		std::pair{ImGuiStyleVar_GrabMinSize, s.GrabMinSize},
+		std::pair{ImGuiStyleVar_ScrollbarSize, s.ScrollbarSize}
+	};
+}
+auto themeSpacing(const ImGuiStyle& s) {
+	return std::array{
+		std::pair{ImGuiStyleVar_WindowPadding, s.WindowPadding},
+		std::pair{ImGuiStyleVar_FramePadding, s.FramePadding},
+		std::pair{ImGuiStyleVar_ItemSpacing, s.ItemSpacing}
+	};
+}
+} // namespace
+
+void applyThemeToContext(NativeContextHandle ctx, const Theme& t) {
+	if (!ctx) return;
+	ImGuiContext* previous = ImGui::GetCurrentContext();
+	ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx));
+	detail::bumpCacheGeneration();
+	writeTheme(ImGui::GetStyle(), t);
 	ImGui::SetCurrentContext(previous);
 }
 
+// 内嵌窗口与独立宿主使用相同的颜色和几何映射。离开时恢复外层控件的样式栈。
 void pushTheme(const Theme& t) {
-	backend::PushStyleColor(ColorSlot::Text, t.text);
-	backend::PushStyleColor(ColorSlot::TextDisabled, t.textDisabled);
-	backend::PushStyleColor(ColorSlot::WindowBg, t.windowBg);
-	backend::PushStyleColor(ColorSlot::ChildBg, t.childBg);
-	backend::PushStyleColor(ColorSlot::PopupBg, t.popupBg);
-	backend::PushStyleColor(ColorSlot::Border, t.border);
-	backend::PushStyleColor(ColorSlot::FrameBg, t.frameBg);
-	backend::PushStyleColor(ColorSlot::FrameBgHovered, t.frameBgHover);
-	backend::PushStyleColor(ColorSlot::FrameBgActive, t.frameBgActive);
-	backend::PushStyleColor(ColorSlot::TextLink, t.textLink);
-	backend::PushStyleColor(ColorSlot::TextSelectedBg,
-		Vec4(t.accent.x, t.accent.y, t.accent.z, 0.35f));
-	backend::PushStyleColor(ColorSlot::Button, t.button);
-	backend::PushStyleColor(ColorSlot::ButtonHovered, t.buttonHovered);
-	backend::PushStyleColor(ColorSlot::ButtonActive, t.buttonActive);
-	backend::PushStyleColor(ColorSlot::Header, t.header);
-	backend::PushStyleColor(ColorSlot::HeaderHovered, t.headerHovered);
-	backend::PushStyleColor(ColorSlot::HeaderActive, t.headerActive);
-	backend::PushStyleColor(ColorSlot::CheckMark, t.accent);
-	backend::PushStyleColor(ColorSlot::SliderGrab, t.accent);
-	backend::PushStyleColor(ColorSlot::SliderGrabActive, t.accentActive);
-	backend::PushStyleColor(ColorSlot::Separator, t.border);
-	backend::PushStyleColor(ColorSlot::PlotLines, t.accent);
-	backend::PushStyleColor(ColorSlot::PlotHistogram, t.accent);
-	backend::PushStyleColor(ColorSlot::Tab, t.header);
-	backend::PushStyleColor(ColorSlot::TabHovered, t.accentHover);
-	backend::PushStyleColor(ColorSlot::TabActive, t.accent);
-	backend::PushStyleColor(ColorSlot::TableHeaderBg, t.header);
-
-	const float D = t.density > 0.0f ? t.density : 1.0f;
-	backend::PushStyleVarFloat(StyleVar::FrameRounding, t.frameRounding);
-	backend::PushStyleVarVec2(StyleVar::FramePadding,
-		Vec2(pick(t.framePaddingX, 0.38f, t.fontSize) * D, pick(t.framePaddingY, 0.16f, t.fontSize) * D));
-	backend::PushStyleVarVec2(StyleVar::ItemSpacing,
-		Vec2(pick(t.itemSpacingX, 0.42f, t.fontSize) * D, pick(t.itemSpacingY, 0.23f, t.fontSize) * D));
+	auto style = ImGui::GetStyle();
+	writeTheme(style, t);
+	for (int i = 0; i < ImGuiCol_COUNT; ++i) ImGui::PushStyleColor(i, style.Colors[i]);
+	for (auto [slot, value] : themeMetrics(style)) ImGui::PushStyleVar(slot, value);
+	for (auto [slot, value] : themeSpacing(style)) ImGui::PushStyleVar(slot, value);
 }
 
 void popTheme() {
-	backend::PopStyleColor(27);
-	backend::PopStyleVar(3);
+	constexpr auto metrics = std::tuple_size_v<decltype(themeMetrics(ImGui::GetStyle()))>;
+	constexpr auto spacing = std::tuple_size_v<decltype(themeSpacing(ImGui::GetStyle()))>;
+	ImGui::PopStyleVar(static_cast<int>(metrics + spacing));
+	ImGui::PopStyleColor(ImGuiCol_COUNT);
 }
 
 } // namespace detail
 
 void applyTheme(const Theme& theme) { detail::applyThemeToContext(backend::GetCurrentContext(), theme); }
-const Theme& defaultTheme() { return detail::defaultThemeSlot(); }
-void setDefaultTheme(const Theme& theme) { detail::defaultThemeSlot() = theme; }
 
 float dpiScale() {
-	static const float cached = [] {
-		if (!glfwInit()) return 1.0f;
-		if (GLFWmonitor* m = glfwGetPrimaryMonitor()) {
-			float x = 1.0f, y = 1.0f;
-			glfwGetMonitorContentScale(m, &x, &y);
-			return (x > 0.0f && y > 0.0f) ? (x + y) * 0.5f : 1.0f;
-		}
-		return 1.0f;
-	}();
-	return cached;
+	return mkui_native::primaryScale();
 }
 
 Theme scaledForMonitor(const Theme& theme) {

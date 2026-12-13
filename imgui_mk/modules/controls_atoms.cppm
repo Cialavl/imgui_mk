@@ -11,77 +11,88 @@ import :widget;
 
 export namespace Mk::wg2 {
 
-template<FixedString Id>
-struct Label {
+template<FixedString Id, class R = void>
+struct Label : public WidgetResource<R> {
 	static constexpr auto id = Id;
 
-	std::string text;
+	Property<std::string, Dirty::Measure> text;
 	// 拉取式文本：每帧取（标题/状态这类随外部状态变化的文本）
-	std::function<std::string()> textFn;
-	std::optional<ColorSlot> textColor;   // 空 = 默认；否则用该主题色槽（随主题变化）
+	void bindProperties(detail::PropertyLink link) { link(text, textFn, textColor); }
+	Property<std::function<std::string()>, Dirty::Measure> textFn;
+	Property<std::optional<ColorSlot>, Dirty::Paint> textColor;   // 空 = 默认；否则用该主题色槽（随主题变化）
 
 	Label() = default;
 	Label(std::string t) : text(std::move(t)) {}
 
+	bool stableHint() const { return !textFn; }
+	std::string_view caption() const { return snapshot.read(text.get(), textFn.get()); }
+
 	Size hint(const Size&) const {
-		if (textFn) {
-			const std::string shown = textFn();
-			const Vec2 s = detail::cachedTextSize(shown);
-			return Size{s.x, s.y};
-		}
-		const Vec2 s = detail::cachedTextSize(text);
-		return Size{s.x, s.y};
+		const auto s = detail::cachedTextSize(caption());
+		return {s.x, s.y};
 	}
 
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		if (textFn) text = textFn();
+		const auto shown = caption();
 		// 旧实现把 textColor 指向的主题色取出来压到 Text 槽（不是压同名槽），这里保持同样语义：
 		// 目标槽固定为 Text，*textColor 只决定取哪个主题色。
-		if (textColor) backend::PushStyleColor(ColorSlot::Text, backend::GetStyleColorVec4(*textColor));
+		if (textColor.get()) backend::PushStyleColor(ColorSlot::Text, backend::GetStyleColorVec4(*textColor.get()));
 		// 容器给了宽度时按宽度省略，避免长文本被右缘硬切（r.w == 0 为流式上下文，原样输出）
-		if (r.w > 0.0f && detail::cachedTextSize(text).x > r.w) {
-			const std::string clipped = detail::ellipsize(text, r.w);
+		if (r.w > 0.0f && detail::cachedTextSize(shown).x > r.w) {
+			const std::string clipped = detail::ellipsize(shown, r.w);
 			backend::TextUnformatted(clipped);
 		}
 		else {
-			backend::TextUnformatted(text);
+			backend::TextUnformatted(shown);
 		}
-		if (textColor) backend::PopStyleColor();
+		if (textColor.get()) backend::PopStyleColor();
 	}
 	// 几何缓存签名：静态文案才有意义（textFn 是每帧拉取的动态文本，缓存必然 miss）
 	std::uint64_t cacheSignature() const {
 		if (textFn) return 0;
-		const std::uint64_t colorTag = textColor
-			? static_cast<std::uint64_t>(static_cast<int>(*textColor)) + 1ull
+		const std::uint64_t colorTag = textColor.get()
+			? static_cast<std::uint64_t>(static_cast<int>(*textColor.get())) + 1ull
 			: 0ull;
 		return hashText(text) ^ (colorTag * 2654435761ull);
 	}
+	detail::TextSnapshot snapshot;
+	EnabledFlag enabled;
+	VisibleFlag visible;
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id, class Click = std::function<void()>>
+struct ButtonAction : std::function<void()> {
+	using std::function<void()>::function;
+	using std::function<void()>::operator=;
+	using std::function<void()>::operator();
+	ButtonAction() = default;
+	ButtonAction(std::function<void()> fn) : std::function<void()>(std::move(fn)) {}
+	void operator()(std::function<void()> fn) { *this = std::move(fn); }
+};
+
+template<FixedString Id, class Click = std::function<void()>, class R = void>
 requires std::invocable<Click&>
-struct Button {
+struct Button : public WidgetResource<R> {
 	static constexpr auto id = Id;
 
-	std::string label;
-	Click onClick{};
+	Property<std::string, Dirty::Measure> label;
+	std::conditional_t<std::same_as<Click, std::function<void()>>, ButtonAction, Click> onClick{};
+	void bindProperties(detail::PropertyLink link) { link(label); }
+	bool stableHint() const { return true; }
 
 	Button() requires std::default_initializable<Click> = default;
 	Button(std::string l, Click cb = {})
 		: label(std::move(l)), onClick(std::move(cb)) {}
 
-	template<class F>
-	requires std::is_assignable_v<Click&, F&&>
-	void setOnClick(F&& cb) { onClick = std::forward<F>(cb); }
 
 	Size hint(const Size&) const {
 		const Vec2 s = detail::cachedTextSize(label);
 		const backend::StyleSnapshot st = backend::Style();
 		return Size{
-			s.x + st.framePadding.x * 2.0f + st.itemInnerSpacing.x * 2.0f,
+			s.x + st.framePadding.x * 2.0f,
 			backend::GetFrameHeight()
 		};
 	}
@@ -102,21 +113,25 @@ struct Button {
 		}
 		onClick();
 	}
+	EnabledFlag enabled;
+	VisibleFlag visible;
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 构造时确定回调：按钮按值持有具体类型，可直接调用捕获 lambda。
-template<FixedString Id, class F>
+template<FixedString Id, class R = void, class F>
 auto makeButton(std::string label, F&& onClick) {
-	return Button<Id, std::decay_t<F>>{std::move(label), std::forward<F>(onClick)};
+	return Button<Id, std::decay_t<F>, R>{std::move(label), std::forward<F>(onClick)};
 }
 
-template<FixedString Id>
-struct TextColored {
+template<FixedString Id, class R = void>
+struct TextColored : public WidgetResource<R> {
 	static constexpr auto id = Id;
 
-	std::string text;
-	Vec4 color{0.92f, 0.92f, 0.94f, 1.0f};
+	void bindProperties(detail::PropertyLink link) { link(text, color); }
+	Property<std::string, Dirty::Measure> text;
+	Property<Vec4, Dirty::Paint> color{Vec4{0.92f, 0.92f, 0.94f, 1.0f}};
 
 	TextColored() = default;
 	TextColored(std::string t, Vec4 c = {0.92f, 0.92f, 0.94f, 1.0f})
@@ -132,15 +147,19 @@ struct TextColored {
 	void draw(const Rect&) {
 		backend::TextColored(color, text);
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct Separator {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct Separator;
+
+template<FixedString Id, class R, class... Bases>
+struct Separator<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
 	Size hint(const Size&) const {
-		return Size{0.0f, backend::GetFrameHeight() + backend::Style().itemSpacing.y};
+		return Size{0.0f, backend::Style().itemSpacing.y};
 	}
 
 	Policy policy() const { return Policy{}; }
@@ -148,32 +167,45 @@ struct Separator {
 	void draw(const Rect&) {
 		backend::Separator();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 
-template<FixedString Id>
-struct InvisibleButton {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct InvisibleButton;
+
+template<FixedString Id, class R, class... Bases>
+struct InvisibleButton<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string idname;
-	Vec2 size{64.0f, 24.0f};
-	ButtonFlags flags = 0;
+	void bindProperties(detail::PropertyLink link) { link(idname, size, flags); }
+	Property<std::string, Dirty::Paint> idname;
+	Property<Vec2, Dirty::Measure> size{Vec2{64.0f, 24.0f}};
+	Property<ButtonFlags, Dirty::Paint> flags{0};
 	std::function<void()> onClick;
 
-	Size hint(const Size&) const { return Size{size.x, size.y}; }
+	Size hint(const Size&) const { return Size{size.get().x, size.get().y}; }
 	Policy policy() const { return Policy{}; }
-	void draw(const Rect&) {
+	void draw(const Rect& r) {
+		const auto authority = detail::drawSizeAuthority();
+		const Vec2 hit{authority.width ? r.w : size.get().x, authority.height ? r.h : size.get().y};
+		if (!(hit.x > 0 && hit.y > 0)) { backend::Dummy({}); return; }
 		const char* cid = idname.empty() ? id.data : idname.c_str();
-		if (backend::InvisibleButton(cid, size, flags) && onClick) onClick();
+		if (backend::InvisibleButton(cid, hit, flags) && onClick) onClick();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct ArrowButton {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct ArrowButton;
+
+template<FixedString Id, class R, class... Bases>
+struct ArrowButton<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string idname;
-	Dir direction = Dir::Right;
+	void bindProperties(detail::PropertyLink link) { link(idname, direction); }
+	Property<std::string, Dirty::Paint> idname;
+	Property<Dir, Dirty::Paint> direction{Dir::Right};
 	std::function<void()> onClick;
 
 	Size hint(const Size&) const { return Size{backend::GetFrameHeight(), backend::GetFrameHeight()}; }
@@ -182,60 +214,81 @@ struct ArrowButton {
 		const char* cid = idname.empty() ? id.data : idname.c_str();
 		if (backend::ArrowButton(cid, direction) && onClick) onClick();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct TextLink {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct TextLink;
+
+template<FixedString Id, class R, class... Bases>
+struct TextLink<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string label;
+	void bindProperties(detail::PropertyLink link) { link(label); }
+	Property<std::string, Dirty::Measure> label;
 	std::function<void()> onClick;
 
 	Size hint(const Size&) const { const Vec2 s = detail::cachedTextSize(label); return Size{s.x, s.y}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) { if (backend::TextLink(label) && onClick) onClick(); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct TextLinkOpenURL {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct TextLinkOpenURL;
+
+template<FixedString Id, class R, class... Bases>
+struct TextLinkOpenURL<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string label;
-	std::string url;             // 空 = 以 label 作为 URL
+	void bindProperties(detail::PropertyLink link) { link(label, url); }
+	Property<std::string, Dirty::Measure> label;
+	Property<std::string, Dirty::Paint> url;   // 空 = 以 label 作为 URL
 
 	Size hint(const Size&) const { const Vec2 s = detail::cachedTextSize(label); return Size{s.x, s.y}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) { backend::TextLinkOpenURL(label, url); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct TextDisabled {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct TextDisabled;
+
+template<FixedString Id, class R, class... Bases>
+struct TextDisabled<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string text;
+	void bindProperties(detail::PropertyLink link) { link(text); }
+	Property<std::string, Dirty::Measure> text;
 
 	Size hint(const Size&) const { const Vec2 s = detail::cachedTextSize(text); return Size{s.x, s.y}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) { backend::TextDisabled(text); }
 	std::uint64_t cacheSignature() const { return hashText(text); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct Bullet {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct Bullet;
+
+template<FixedString Id, class R, class... Bases>
+struct Bullet<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 	Size hint(const Size&) const { return Size{backend::GetTreeNodeToLabelSpacing(), backend::GetTextLineHeight()}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) { backend::Bullet(); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 裸绘制桥：把普通 callable 包装成静态控件（可再被 AnyWidget::own 包装）
-template<FixedString Id, class F>
-struct FnWidget {
+template<FixedString Id, class F, class R = void>
+struct FnWidget : public WidgetResource<R> {
 	static constexpr auto id = Id;
 
-	F fn;
+	void bindProperties(detail::PropertyLink link) { link(fn); }
+	Property<F, Dirty::Paint, FnWidget> fn;
 
 	FnWidget() = default;
 	FnWidget(F f) : fn(std::move(f)) {}
@@ -248,31 +301,41 @@ struct FnWidget {
 
 	void draw(const Rect& r) {
 		backend::SetCursorPos(Vec2{r.x, r.y});
-		fn();
+		fn.edit()();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 弹性空白：HBox 里推挤后续控件到右端；width>0 时固定宽
-template<FixedString Id>
-struct Spacer {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct Spacer;
+
+template<FixedString Id, class R, class... Bases>
+struct Spacer<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	float width = 0.0f;
+	void bindProperties(detail::PropertyLink link) { link(width); }
+	Property<float, Dirty::Measure> width{0.0f};
 
 	Size hint(const Size& avail) const {
 		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
-		return Size{width > 0.0f ? width : avail.w, 0.0f};
+		return Size{width > 0.0f ? width.get() : avail.w, 0.0f};
 	}
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect& r) { backend::Dummy(Vec2{r.w > 0.0f ? r.w : 0.0f, r.h > 0.0f ? r.h : 0.0f}); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 小按钮：与原生 SmallButton 等价，带点击回调
-template<FixedString Id>
-struct SmallButton {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct SmallButton;
+
+template<FixedString Id, class R, class... Bases>
+struct SmallButton<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
-	std::string label;
+	void bindProperties(detail::PropertyLink link) { link(label); }
+	Property<std::string, Dirty::Measure> label;
 	std::function<void()> onClick;
 
 	Size hint(const Size&) const {
@@ -284,12 +347,16 @@ struct SmallButton {
 	void draw(const Rect&) {
 		if (backend::SmallButton(label) && onClick) onClick();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 水平分隔线（对应原生 Separator）：高度 = 行距
-template<FixedString Id>
-struct Rule {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct Rule;
+
+template<FixedString Id, class R, class... Bases>
+struct Rule<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
 	Size hint(const Size& avail) const {
@@ -298,41 +365,57 @@ struct Rule {
 	}
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect&) { backend::Separator(); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 将下一段文本基线对齐到带 Frame 的控件；本身不占布局空间。
-template<FixedString Id>
-struct AlignTextToFramePadding {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct AlignTextToFramePadding;
+
+template<FixedString Id, class R, class... Bases>
+struct AlignTextToFramePadding<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 	Size hint(const Size&) const { return Size{}; }
 	Policy policy() const { return Policy{Policy::Fixed, Policy::Fixed}; }
 	void draw(const Rect&) { backend::AlignTextToFramePadding(); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // 流式上下文中的强制换行与垂直间隔。
-template<FixedString Id>
-struct NewLine {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct NewLine;
+
+template<FixedString Id, class R, class... Bases>
+struct NewLine<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 	Size hint(const Size&) const { return Size{}; }
 	Policy policy() const { return Policy{Policy::Fixed, Policy::Fixed}; }
 	void draw(const Rect&) { backend::NewLine(); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
-template<FixedString Id>
-struct Spacing {
+template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
+struct Spacing;
+
+template<FixedString Id, class R, class... Bases>
+struct Spacing<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 	Size hint(const Size&) const { return Size{}; }
 	Policy policy() const { return Policy{Policy::Fixed, Policy::Fixed}; }
 	void draw(const Rect&) { backend::Spacing(); }
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // BeginGroup/EndGroup：子控件作为一个整体参与 item 查询和流式布局。
-template<FixedString Id, class Child>
-struct Group {
+template<FixedString Id, class Child, class R = void, class = detail::ResourceBases<R>>
+struct Group;
+
+template<FixedString Id, class Child, class R, class... Bases>
+struct Group<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 	Child child;
 
@@ -344,18 +427,24 @@ struct Group {
 		backend::EndGroup();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: Group child id mismatch");
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
 // PushClipRect/PopClipRect RAII：裁剪子控件绘制与命中测试。
-template<FixedString Id, class Child>
-struct ClipRect {
+template<FixedString Id, class Child, class R = void, class = detail::ResourceBases<R>>
+struct ClipRect;
+
+template<FixedString Id, class Child, class R, class... Bases>
+struct ClipRect<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 	Child child;
 
@@ -369,12 +458,15 @@ struct ClipRect {
 		backend::PopClipRect();
 	}
 
+	template<FixedString Key>
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: ClipRect child id mismatch");
 		if constexpr (sizeof...(Rest) == 0) return (child);
 		else return child.template at<Rest...>();
 	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 };
 
