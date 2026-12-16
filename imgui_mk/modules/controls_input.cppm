@@ -550,6 +550,31 @@ template<FixedString Id, class R = void> using VSliderInt = VSliderScalar<Id, st
 
 // ============ 下拉 / 单选 / 列表 ============
 
+enum class ComboWidth { Current, Longest };
+
+namespace detail {
+inline float comboLabelWidth(std::string_view label) {
+	const float w = cachedTextSize(label, true).x;
+	return w > 0 ? w + backend::Style().itemInnerSpacing.x : 0.f;
+}
+
+inline float comboRequiredWidth(std::string_view label, float textWidth) {
+	// 与原生 WidthFitPreview 相同。箭头占一帧高度，描边画在框内，框宽按整像素提交。
+	return std::ceil(textWidth + backend::GetFrameHeight() + 2 * backend::Style().framePadding.x)
+		+ comboLabelWidth(label);
+}
+
+inline void prepareCombo(float width, std::string_view label, std::string_view preview) {
+	if (width <= 0.f) return; // 流式调用沿用后端宽度
+	backend::SetNextItemWidth(std::max(1.f, width - comboLabelWidth(label)));
+	if (!trace || trace->current == noLayoutNode) return;
+	auto& record = trace->frame.records[trace->current];
+	const float required = comboRequiredWidth(label, cachedTextSize(preview, true).x);
+	record.previewFits = width >= required;
+	record.measured = Size{required, backend::GetFrameHeight()};
+}
+} // namespace detail
+
 template<FixedString Id, class R = void, class = detail::ResourceBases<R>>
 struct Combo;
 
@@ -564,11 +589,29 @@ struct Combo<Id, R, std::tuple<Bases...>> : Bases... {
 	Property<int, Dirty::Paint> count{0};
 	Property<int, Dirty::Paint> popupMaxHeightInItems{-1};
 
+	std::string_view preview() const {
+		if (!items || !current || *current < 0 || *current >= count || !items[*current]) return {};
+		return items[*current];
+	}
+	float requiredWidth(std::string_view text) const {
+		detail::StyleScope style(styleOf(*this));
+		return detail::comboRequiredWidth(name, detail::cachedTextSize(text, true).x);
+	}
+	float requiredWidth(ComboWidth mode = ComboWidth::Current) const {
+		if (mode == ComboWidth::Current) return requiredWidth(preview());
+		detail::StyleScope style(styleOf(*this));
+		float widest{};
+		if (items) {
+			for (int i = 0; i < count; ++i)
+				if (items[i]) widest = std::max(widest, detail::cachedTextSize(items[i], true).x);
+		}
+		return detail::comboRequiredWidth(name, widest);
+	}
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 220.0f, detail::frameH()}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect& r) {
 		if (!current || !items) return;
-		backend::SetNextItemWidth(detail::frameWidthFor(r.w, name));
+		detail::prepareCombo(r.w, name, preview());
 		backend::Combo(name, current, items, count, popupMaxHeightInItems);
 	}
 	auto weak() { return chromeSlot.chrome.weak(*this); }
@@ -719,18 +762,33 @@ struct SearchCombo<Id, R, std::tuple<Bases...>> : Bases... {
 	std::function<void(int)> onChange;
 	Property<std::array<char, 128>, Dirty::Paint, SearchCombo> query;
 
+	std::string_view label() const { return name.empty() ? id.data : name.c_str(); }
+	std::string_view preview() const {
+		if (selected && *selected >= 0 && static_cast<std::size_t>(*selected) < items.size())
+			return items[static_cast<std::size_t>(*selected)];
+		return placeholder;
+	}
+	float requiredWidth(std::string_view text) const {
+		detail::StyleScope style(styleOf(*this));
+		return detail::comboRequiredWidth(label(), detail::cachedTextSize(text, true).x);
+	}
+	float requiredWidth(ComboWidth mode = ComboWidth::Current) const {
+		if (mode == ComboWidth::Current) return requiredWidth(preview());
+		detail::StyleScope style(styleOf(*this));
+		float widest = items.empty() ? detail::cachedTextSize(placeholder, true).x : 0.f;
+		for (const auto& item : items)
+			widest = std::max(widest, detail::cachedTextSize(item, true).x);
+		return detail::comboRequiredWidth(label(), widest);
+	}
 	Size hint(const Size& avail) const {
 		return Size{avail.w > 0.0f ? avail.w : 220.0f, backend::GetFrameHeight()};
 	}
 	Policy policy() const { return Policy{}; }
 
-	void draw(const Rect&) {
-		std::string_view preview = placeholder;
-		if (selected && *selected >= 0 && *selected < static_cast<int>(items.size())) {
-			preview = items[static_cast<std::size_t>(*selected)];
-		}
-		const char* cid = name.empty() ? id.data : name.c_str();
-		if (backend::BeginCombo(cid, preview)) {
+	void draw(const Rect& r) {
+		const auto text = preview();
+		detail::prepareCombo(r.w, label(), text);
+		if (backend::BeginCombo(label(), text)) {
 			if (backend::InputTextWithHint("##filter", placeholder, query.edit().data(), query.size(), 0, nullptr, nullptr)) query.changed();
 			backend::Separator();
 			const std::vector<int> shown = detail::filterItems(items.get(), query.data());

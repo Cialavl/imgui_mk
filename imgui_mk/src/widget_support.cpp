@@ -147,6 +147,8 @@ float frameWidthFor(float totalW, std::string_view name) {
 
 // ============ 可选的单帧布局诊断 ============
 namespace {
+thread_local const ChildContentScope* currentChild{};
+
 Rect intersection(Rect a, Rect b) {
 	const float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
 	return {x, y, std::max(0.f, std::min(a.x + a.w, b.x + b.w) - x),
@@ -157,6 +159,35 @@ Size outside(Rect r, Rect bounds) {
 	return {std::max({0.f, bounds.x - r.x, r.x + r.w - bounds.x - bounds.w}),
 		std::max({0.f, bounds.y - r.y, r.y + r.h - bounds.y - bounds.h})};
 }
+}
+
+ChildContentScope::ChildContentScope(Rect allocation)
+	: list(backend::WindowDrawList()), previous(currentChild) {
+	// BeginChild 分别截断位置和大小。保留未裁剪的实际视口，不能把祖先的裁剪当成可用宽度。
+	const auto* window = ImGui::GetCurrentWindow();
+	auto view = window->InnerRect;
+	// InnerClipRect 已叠加祖先裁剪。仅按子窗自身的描边计算可绘制的内缘。
+	const float halfBorder = window->WindowBorderSize * .5f;
+	const float top = (window->Flags & ImGuiWindowFlags_MenuBar) ? ImGui::GetStyle().FrameBorderSize * .5f : halfBorder;
+	view.Min.x = std::floor(view.Min.x + .5f + halfBorder);
+	view.Min.y = std::floor(view.Min.y + .5f + top);
+	view.Max.x = std::floor(view.Max.x - halfBorder);
+	view.Max.y = std::floor(view.Max.y - halfBorder);
+	bounds = intersection(allocation, {view.Min.x, view.Min.y, view.GetWidth(), view.GetHeight()});
+	// 内容原点随滚动移动，滚动距离不能被当作取整误差消掉。
+	bounds.x -= window->Scroll.x;
+	bounds.y -= window->Scroll.y;
+	if (trace && trace->current != noLayoutNode)
+		trace->frame.records[trace->current].childBounds = bounds;
+	currentChild = this;
+}
+
+ChildContentScope::~ChildContentScope() { currentChild = previous; }
+
+Rect boundChildContent(Rect content) {
+	if (currentChild && currentChild->list == backend::WindowDrawList())
+		return intersection(content, currentChild->bounds);
+	return content;
 }
 
 void TraceNode::begin(std::string_view name, LayoutRole role, const Rect& bounds, const Chrome& st) {
@@ -183,7 +214,8 @@ void TraceNode::begin(std::string_view name, LayoutRole role, const Rect& bounds
 	const auto constraints = makeLayoutItemCore({}, {}, 0, st.sizeOrEmpty(), true);
 	record.minimum = {constraints.mn, std::max(constraints.crossFixed, constraints.crossMin)};
 	previousItem = ImGui::GetItemID();
-	enabled = !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+	record.enabled = st.enabled && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)
+		&& (record.parent == noLayoutNode || data.frame.records[record.parent].enabled);
 	requireText = st.sizeOrEmpty().requireFullText;
 	warnOnCompression = st.sizeOrEmpty().warnOnCompression;
 	data.frame.records.push_back(std::move(record));
@@ -224,10 +256,12 @@ void appendLayoutPart(LayoutTrace& trace, std::string_view name, Rect body, cons
 	part.reported = true;
 	part.allowOverlap = options.allowOverlap;
 	part.checkOverlap = options.checkOverlap;
-	auto excess = outside(body, parent.allocated);
-	if (options.hit && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
+	part.enabled = parent.enabled && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+	const Rect bounds = parent.childBounds.value_or(parent.allocated);
+	auto excess = outside(body, bounds);
+	if (options.hit && part.enabled) {
 		part.hit = intersection(*options.hit, visible);
-		const auto extra = outside(*options.hit, parent.allocated);
+		const auto extra = outside(*options.hit, bounds);
 		excess = {std::max(excess.w, extra.w), std::max(excess.h, extra.h)};
 	}
 	if (excess.w > .5f || excess.h > .5f)
@@ -250,13 +284,13 @@ void TraceNode::end(const ItemState& item) {
 	if (!record.replayed && (role == LayoutRole::Button || role == LayoutRole::Field)
 		&& item.id && item.id != previousItem) {
 		record.submitted = item.rect;
-		if (enabled) record.hit = intersection(item.rect, record.clip);
+		if (record.enabled) record.hit = intersection(item.rect, record.clip);
 	} else if (!record.replayed && role == LayoutRole::Text && record.allocated.w > 0 && record.allocated.h > 0) {
 		record.submitted = item.rect;
 	}
 	checkNaturalSize(frame, index, requireText, warnOnCompression);
 	if (!record.submitted || role == LayoutRole::Surface || role == LayoutRole::Text) return;
-	auto excess = outside(*record.submitted, record.allocated);
+	auto excess = outside(*record.submitted, record.childBounds.value_or(record.allocated));
 	// 后端可能按像素取整。滚动视口的裁剪不改变原始分配范围。
 	if (excess.w > .5f || excess.h > .5f)
 		frame.issues.push_back({LayoutIssueKind::Overflow, index, noLayoutNode, excess});

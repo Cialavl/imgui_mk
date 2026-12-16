@@ -44,6 +44,16 @@ inline bool beginPaddedChild(const char* id, Vec2 size, Vec2 padding, bool borde
 	if (local) backend::PopStyleVar();
 	return open;
 }
+
+// 即使窗口不可见或应用回调抛出异常，仍需与 BeginChild 配对。
+struct PaddedChildScope {
+	const bool open;
+	PaddedChildScope(const char* id, Vec2 size, Vec2 padding, bool border, WindowFlags flags)
+		: open(beginPaddedChild(id, size, padding, border, flags)) {}
+	~PaddedChildScope() { backend::EndChild(); }
+	PaddedChildScope(const PaddedChildScope&) = delete;
+	PaddedChildScope& operator=(const PaddedChildScope&) = delete;
+};
 } // namespace detail
 
 // ============ SubWindow（独立滚动的子窗口区域） ============
@@ -64,6 +74,8 @@ struct BasicSubWindowStorage<Id, R, std::tuple<Bases...>, Children...> : Bases..
 	Property<Vec2, Dirty::MeasureLayout> padding{Vec2{-1.0f, -1.0f}};   // 内容内边距：<0 用主题 WindowPadding
 	Property<float, Dirty::MeasureLayout> spacing{-1.0f};
 	Property<std::string, Dirty::Paint> idname;
+	// 每次进入可见视口，在子项测量前提供本帧净宽（已扣内边距和实际纵向滚动条）。
+	std::function<void(float)> onContentWidth;
 
 	Size hint(const Size& avail) const {
 		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
@@ -93,8 +105,8 @@ struct BasicSubWindowStorage<Id, R, std::tuple<Bases...>, Children...> : Bases..
 	void draw(const Rect& r) {
 		const float hGuard = r.h > 1.0f ? r.h : backend::GetFrameHeight() * 2.0f;
 		const char* cid = idname.empty() ? id.data : idname.c_str();
-		const bool open = detail::beginPaddedChild(cid, {r.w, hGuard}, padding, border, 0);
-		if (open) {
+		const detail::PaddedChildScope childScope(cid, {r.w, hGuard}, padding, border, 0);
+		if (childScope.open) {
 			if (detail::containerScrollDebugEnabled()) {
 				const Vec2 crMin = backend::GetWindowContentRegionMin();
 				const Vec2 crMax = backend::GetWindowContentRegionMax();
@@ -105,6 +117,7 @@ struct BasicSubWindowStorage<Id, R, std::tuple<Bases...>, Children...> : Bases..
 			const Vec2 origin = backend::GetCursorPos();
 			const Vec2 inner = backend::GetContentRegionAvail();
 			const float innerW = std::max(0.0f, inner.x);
+			if (onContentWidth) onContentWidth(innerW);
 			const float sp = spacing >= 0.0f ? spacing.get() : backend::Style().itemSpacing.y;
 			float y = 0.0f;
 			std::apply([&](auto&... c) {
@@ -117,7 +130,6 @@ struct BasicSubWindowStorage<Id, R, std::tuple<Bases...>, Children...> : Bases..
 				(one(c), ...);
 			}, children);
 		}
-		backend::EndChild();   // BeginChild 即使返回 false 也必须配对 EndChild
 	}
 
 	template<std::size_t I> constexpr decltype(auto) child() & { return std::get<I>(children); }
@@ -763,18 +775,18 @@ struct ChildRegion<Id, R, std::tuple<Bases...>> : Bases... {
 
 	void draw(const Rect& r) {
 		backend::SetCursorPos(Vec2{r.x, r.y});   // 容器给的矩形是窗口局部坐标：先按它定位
+		const Vec2 screen = backend::GetCursorScreenPos();
 		const Vec2 sz(r.w > 0.0f ? r.w : 1.0f, r.h > 0.0f ? r.h : 1.0f);
 		const char* cid = idname.empty() ? id.data : idname.c_str();
-		const bool open = detail::beginPaddedChild(cid, sz, padding, border, flags);
-		if (open) {
+		const detail::PaddedChildScope childScope(cid, sz, padding, border, flags);
+		if (childScope.open) {
 			static const bool dbgScroll = detail::containerScrollDebugEnabled();
 			if (dbgScroll) {
 				detail::containerScrollDebugLog(cid, backend::GetScrollY(), backend::GetScrollMaxY());
 			}
-			const Vec2 cp = backend::GetCursorPos();
-			if (body) body(cp);
+			const detail::ChildContentScope content({screen.x, screen.y, r.w, r.h});
+			if (body) body(backend::GetCursorPos());
 		}
-		backend::EndChild();   // 即使 BeginChild 返回 false 也必须配对
 	}
 	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）

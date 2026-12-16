@@ -44,13 +44,14 @@ bool modifierState(Mk::wg2::Modifier modifier);
 // ============ Harness ============
 
 struct Harness {
-	Harness() {
+	Harness() : Harness(16.f) {}
+	explicit Harness(float fontPixels) {
 		Mk::wg2::clearTextures();
 		Mk::wg2::clearFonts();
 		createContext();
 		setDisplaySize(Mk::wg2::Vec2(800.0f, 600.0f));
 		setDeltaTime(1.0f / 60.0f);
-		addDefaultFont(16.0f);
+		addDefaultFont(fontPixels);
 		setupOfflineRenderer();
 		Mk::wg2::applyTheme(Mk::wg2::Theme::dark());
 	}

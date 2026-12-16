@@ -19,6 +19,19 @@ enum class LayoutIssueKind {
 	CompressedBelowHint, Clipped, PartOverlap
 };
 enum class LayoutSeverity { Warning, Error };
+constexpr std::string_view layoutIssueName(LayoutIssueKind kind) {
+	switch (kind) {
+	case LayoutIssueKind::MinimumExceeded: return "MinimumExceeded";
+	case LayoutIssueKind::Overflow: return "Overflow";
+	case LayoutIssueKind::HitConflict: return "HitConflict";
+	case LayoutIssueKind::TextTruncated: return "TextTruncated";
+	case LayoutIssueKind::CompressedBelowHint: return "CompressedBelowHint";
+	case LayoutIssueKind::Clipped: return "Clipped";
+	case LayoutIssueKind::PartOverlap: return "PartOverlap";
+	}
+	return "Unknown";
+}
+enum class LayoutHitState { Available, Disabled, Clipped, NoSubmissionData, Replayed, Unknown };
 inline constexpr std::size_t noLayoutNode = std::size_t(-1);
 
 struct LayoutRecord {
@@ -34,6 +47,18 @@ struct LayoutRecord {
 	bool reported{};       // 自绘控件主动上报，未上报不代表通过检查
 	bool allowOverlap{};   // 装饰或有意叠放的自绘子项
 	bool checkOverlap{};   // 两个都声明互斥的可见主体才检查相交
+	bool enabled = true;   // 含父级禁用
+	std::optional<Rect> childBounds; // ChildRegion 贴边范围，随内容滚动，未扣祖先裁剪
+	std::optional<bool> previewFits; // 当前下拉预览和标签能否按完整内边距排下
+
+	LayoutHitState hitState() const {
+		if (replayed) return LayoutHitState::Replayed;
+		if (!enabled) return LayoutHitState::Disabled;
+		if (!submitted) return LayoutHitState::NoSubmissionData;
+		if (!hit) return LayoutHitState::Unknown;
+		if (hit->w > 0 && hit->h > 0) return LayoutHitState::Available;
+		return LayoutHitState::Clipped;
+	}
 };
 
 struct LayoutIssue {
@@ -64,7 +89,7 @@ inline thread_local LayoutTrace* trace{};
 struct TraceNode {
 	LayoutTrace* owner{};
 	std::uint64_t previousItem{};
-	bool enabled{}, requireText{}, warnOnCompression{};
+	bool requireText{}, warnOnCompression{};
 	void begin(std::string_view name, LayoutRole role, const Rect& bounds, const Chrome& st);
 	void end(const ItemState& item);
 	~TraceNode() {
@@ -86,7 +111,7 @@ inline void reportLayoutItem(Rect submitted, std::optional<Rect> hit = {}) {
 	if (!trace || trace->current == noLayoutNode) return;
 	auto& record = trace->frame.records[trace->current];
 	record.submitted = submitted;
-	record.hit = hit;
+	record.hit = record.enabled ? hit : std::nullopt;
 	record.reported = true;
 }
 
@@ -102,6 +127,18 @@ struct LayoutPartOptions {
 
 namespace detail {
 void appendLayoutPart(LayoutTrace&, std::string_view, Rect, const LayoutPartOptions&);
+
+// 仅修正当前子窗的像素取整。进入嵌套窗口时不能沿用外层内容边界。
+struct ChildContentScope {
+	backend::NativeDrawList list;
+	Rect bounds;
+	const ChildContentScope* previous;
+	explicit ChildContentScope(Rect allocation);
+	~ChildContentScope();
+	ChildContentScope(const ChildContentScope&) = delete;
+	ChildContentScope& operator=(const ChildContentScope&) = delete;
+};
+Rect boundChildContent(Rect content);
 }
 inline void reportLayoutPart(std::string_view name, Rect body, const LayoutPartOptions& options = {}) {
 	auto* trace = detail::trace;
@@ -612,6 +649,36 @@ public:
 		overrides_.sizes[&widgetChrome(w)] = size;
 	}
 
+	// 第一次编辑取正式约束的快照，后续只编辑本方案。回调或校验失败不改变原方案。
+	template<StaticWidget W, class Edit>
+	void updateSizeOverrides(W& w, Edit&& edit) {
+		auto& st = widgetChrome(w);
+		const auto it = overrides_.sizes.find(&st);
+		auto next = it == overrides_.sizes.end() ? st.sizeOrEmpty() : it->second;
+		std::invoke(std::forward<Edit>(edit), next);
+		setSizeOverrides(w, next);
+	}
+
+	template<StaticWidget W>
+	void setFixedWidth(W& w, float pixels) {
+		updateSizeOverrides(w, [=](auto& s) { s.fixedW = pixels; s.fixedWEm = -1; });
+	}
+
+	template<StaticWidget W>
+	void setFixedHeight(W& w, float pixels) {
+		updateSizeOverrides(w, [=](auto& s) { s.fixedH = pixels; s.fixedHEm = -1; });
+	}
+
+	template<StaticWidget W>
+	void setRequireFullText(W& w, bool required = true) {
+		updateSizeOverrides(w, [=](auto& s) { s.requireFullText = required; });
+	}
+
+	template<StaticWidget W>
+	void setWarnOnCompression(W& w, bool enabled = true) {
+		updateSizeOverrides(w, [=](auto& s) { s.warnOnCompression = enabled; });
+	}
+
 	void setLength(Property<float, Dirty::MeasureLayout>& property, float value) {
 		if (!std::isfinite(value)) throw std::invalid_argument("MKUI: invalid layout length");
 		overrides_.lengths[&property] = value;
@@ -793,6 +860,14 @@ struct Hit {
 Hit hitTest(std::string_view label, const Rect& rect);
 Hit hitTest(int id, std::string_view label, const Rect& rect);
 
+// 限高排版拥有分行文本，测量和绘制复用同一结果。空行也占一行。
+struct WrappedTextLayout {
+	Rect box;
+	float fontSize{}, lineHeight{}, height{};
+	std::vector<std::string> lines;
+	bool truncated{};
+};
+
 class Canvas {
 public:
 	Canvas() = default;
@@ -816,6 +891,7 @@ public:
 	void pushClip(const Rect& r);
 	void popClip();
 	float textWrapped(const Rect& box, std::string_view s, Color32 c, float size = 0.0f, int maxLines = 0);
+	void textWrapped(const WrappedTextLayout& text, Color32 c);
 
 private:
 	explicit Canvas(backend::NativeDrawList list) : list_(list) {}
@@ -836,6 +912,7 @@ Vec2 cursorPos();
 Vec2 availRegion();
 
 Vec2 textSizeAt(float size, std::string_view s);
+WrappedTextLayout wrapText(Rect box, std::string_view text, float size = 0.f, int maxLines = 0);
 float time();
 float deltaTime();
 float mouseWheel();

@@ -44,18 +44,22 @@ using Details = VBox<"fields", Label<"heading">, InputTextString<"draft">,
 struct Editor {
 	static constexpr auto id = Id("editor");
 	ChromeSlot chromeSlot{};
-	Preview preview;
-	Card<"card", Details> card;
-	LayoutCandidate full, compact, minimal;
+	VBox<"stack", Preview, Card<"card", Details>> stack;
+	LayoutCandidate full, compact, compactMinimum, minimal;
 	std::string saved = "清晨的第一段旁白";
 	bool horizontal{};
 	std::string_view mode;
 
-	void visitChildren(auto visit) { visit(preview); visit(card); }
+	void visitChildren(auto visit) { visit(stack); }
 	Size hint(const Size& available) const { return {available.w, 14 * metrics::fontSize()}; }
 
 	// 装配后才保存借用关系，候选方案与控件一起销毁。
 	void init() {
+		stack.marginX = 0; stack.marginY = 0; stack.spacing = 12;
+		auto& preview = stack.at<"preview">();
+		auto& card = stack.at<"card">();
+		setSizeOverrides(preview, {.minWEm = 14, .minHEm = 4, .maxHEm = 9,
+			.prefHEm = 6, .shrinkPriority = 1});
 		auto& fields = card.child;
 		card.marginX = 0; card.marginY = 0;
 		fields.marginX = 0; fields.marginY = 0;
@@ -70,8 +74,8 @@ struct Editor {
 		auto& restore = actions["restore"_id];
 		keep.label = "记下草稿";
 		restore.label = "恢复草稿";
-		keep.onClick([this] { saved = card.child["draft"_id].c_str(); });
-		restore.onClick([this] { card.child["draft"_id].setText(saved); });
+		keep.onClick([this] { saved = stack.at<"card">().child["draft"_id].c_str(); });
+		restore.onClick([this] { stack.at<"card">().child["draft"_id].setText(saved); });
 		setWarnOnCompression(keep);
 		setWarnOnCompression(restore);
 		setRequireFullText(fields["heading"_id]);
@@ -81,28 +85,38 @@ struct Editor {
 			plan.setVisible(fields["hint"_id], hint);
 			plan.setLength(fields.spacing, gap);
 			plan.setLength(card.paddingY, gap);
-			plan.setSizeOverrides(actions, {.minHEm = 1.6f});
+			plan.updateSizeOverrides(actions, [](auto& size) { size.minHEm = 1.6f; });
 		};
 		configure(full, true, true, 16);
 		configure(compact, true, false, 8);
 		configure(minimal, false, false, 4);
+		// 紧凑档只在试排时把波形固定到下限。正式方案仍允许它在 4–9 em 间伸缩。
+		compactMinimum = compact;
+		compactMinimum.updateSizeOverrides(preview, [](auto& size) { size.fixedHEm = size.minHEm; });
 	}
 
 	void draw(const Rect& area) {
+		auto& preview = stack.at<"preview">();
+		auto& card = stack.at<"card">();
 		const float em = metrics::fontSize();
 		const auto split = responsiveSplit(area, preview, card, {
-			.gap = 12, .firstFraction = .49f, .firstStackedFraction = .38f,
-			.firstMinimum = {14 * em, 4 * em}, .secondMinimum = {15 * em, 5 * em + 20}});
+			.gap = stack.spacing, .firstFraction = .49f, .secondMinimum = {15 * em, 5 * em + 20}});
 		horizontal = split.horizontal;
 		const auto fits = [&](const LayoutCandidate& plan) {
-			return plan.measureAtWidth(card, split.second.w).h <= split.second.h;
+			if (horizontal) return plan.measureAtWidth(card, split.second.w).h <= split.second.h;
+			return plan.measureAtWidth(stack, area.w).h <= area.h;
 		};
 		// 只提交一次，试算不会让仍可见的输入框丢失焦点。
 		if (fits(full)) { full.apply(); mode = "完整"; }
-		else if (fits(compact)) { compact.apply(); mode = "紧凑"; }
+		else if (fits(compactMinimum)) { compact.apply(); mode = "紧凑"; }
 		else { minimal.apply(); mode = "精简"; }
-		Mk::wg2::layout(preview, split.first);
-		Mk::wg2::layout(card, split.second);
+		if (horizontal) {
+			Mk::wg2::layout(preview, split.first);
+			Mk::wg2::layout(card, split.second);
+		} else {
+			// 复用编辑器的标识作用域，切换方向时输入框的父级标识不变。
+			stack.draw(area);
+		}
 	}
 };
 

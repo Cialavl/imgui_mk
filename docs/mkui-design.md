@@ -1222,6 +1222,8 @@ layout(detail, split.second);
 
 两栏最小宽度与间距之和等于可用宽度时仍横排。`firstHint`、`secondHint` 是按实际分配宽度取得的测量结果，`deficit` 给出无法满足的下限。函数只测量与分配，应用可以独立判断详情密度，继续绘制同一对子项。测量回调应无副作用。
 
+<a id="layout-r12"></a>
+
 #### 按分栏实际宽度选择详情密度
 
 `Preferred` 默认允许沿主轴收缩到 0，`hint` 表示自然尺寸。若外层纵排压低操作行，内层横排的按钮也会变矮，`mainAxisDeficit() == 0` 只说明可缩容量足够。对必须保留高度的操作行明确指定 `minHEm`、`fixedH` 或不可缩策略。所有硬下限仍放不下时，应用需选择滚动或精简内容。
@@ -1234,13 +1236,25 @@ auto split = responsiveSplit(bounds, list, detail, options);
 LayoutCandidate full, compact;
 full.setVisible(info, true);
 full.setLength(fields.spacing, 12);
-full.setSizeOverrides(wave, {.fixedHEm = 7});
+full.updateSizeOverrides(wave, [](auto& s) { s.fixedHEm = 7; });
 compact.setVisible(info, false);
 compact.setLength(fields.spacing, 6);
-compact.setSizeOverrides(wave, {.minHEm = 1.5f, .prefHEm = 4, .shrinkPriority = 1});
+compact.updateSizeOverrides(wave, [](auto& s) {
+    s.fixedH = s.fixedHEm = -1;
+    s.minHEm = 1.5f;
+    s.prefHEm = 4;
+    s.maxHEm = 7;
+    s.shrinkPriority = 1;
+});
+auto minimum = compact;
+minimum.updateSizeOverrides(wave, [](auto& s) { s.fixedHEm = s.minHEm; });
 
-const auto needed = full.measureAtWidth(detail, split.second.w);
-(needed.h <= split.second.h ? full : compact).apply();
+const auto fits = [&](const LayoutCandidate& plan) {
+    return plan.measureAtWidth(detail, split.second.w).h <= split.second.h;
+};
+if (fits(full)) full.apply();
+else if (fits(minimum)) compact.apply();
+else minimum.apply();  // 选择最小方案，仍不足时由外层滚动区承接
 layout(list, split.first);
 layout(detail, split.second);
 ~~~
@@ -1250,6 +1264,31 @@ layout(detail, split.second);
 - `setLength` 支持 `Property<float, Dirty::MeasureLayout>`，例如容器的间距、边距和卡片内边距。每个候选都应明确写出随密度变化的字段，省略的字段沿用当前值。
 - 试算绕过正式布局的尺寸缓存，不提交图元、不改真实显隐、不释放焦点、不向帧诊断写入候选尺寸。自定义 `hint` 和可见性回调须无副作用，并通过 `shown()` 和属性读取候选值。在本帧进行试算前更新影响测量的业务数据。最终只对选中的方案调用一次 `apply()`，实际隐藏的子树会正常释放输入。
 - `setSizeOverrides` 整体替换尺寸和诊断设置。对已有样式，可用 `setFixedWidth(button, 120)`、`setFixedHeight(button, 36)`、`setRequireFullText(button)` 独立更新。单轴像素设置会清除同轴的固定 em 值。多项更新可用 `updateSizeOverrides(button, [](auto& s) { s.minHEm = 1.5f; s.shrinkPriority = 1; })`，校验通过后一次提交。
+- R16 让 `LayoutCandidate` 支持相同的局部编辑及 `setWarnOnCompression`。第一次局部编辑复制该控件当时的尺寸设置，后续编辑以同一候选中的结果为准。整组替换或局部编辑均先校验，失败保留原方案。正式约束变化后，按需重新建立候选快照。
+- 上例用波形下限计算紧凑档能否完整保留其他行。选择紧凑档时提交 `compact`，波形能按剩余高度在下限和上限之间伸缩。在[旁白工作台](../examples/responsive_layout/main.cpp)中，完整、紧凑都放不下时另选精简档。
+
+#### 按预览和滚动区净宽安排表单（R13）
+
+`Combo` 和 `SearchCombo` 保留原来的伸展 `hint`。在有字体上下文的帧内，`requiredWidth()` 测量当前预览，`requiredWidth(ComboWidth::Longest)` 测量最长选项，`requiredWidth("完整文案")` 直接测量拟选文字，无需先修改选项。结果包含可见标签、间距、箭头和局部样式下的内边距。后端将描边绘在框内。无有效选择时普通下拉框测空预览，搜索下拉框测占位符，后者的空列表也以占位符测最长项。
+
+`ScrollArea` 和 `SubWindow` 的 `onContentWidth` 在进入可见子窗后、测量和绘制本次子项前调用。传入的宽度已扣该子窗左右内边距和本帧实际占宽的纵向滚动条。预排时不调用。以下假设无边距的 `row` 是滚动区直接子项，包含两个等宽下拉框和复选框，完整与缩写选项按相同索引排列。
+
+~~~cpp
+scroll.onContentWidth = [&](float width) {
+    const float toggle = std::ceil(hintOf(dpo, {}).w);
+    setFixedWidth(dpo, toggle);
+    const float required = std::max(device.requiredWidth("CPU（基础包训练）"),
+                                    precision.requiredWidth("FP16（混合精度）"));
+    LayoutCandidate full;
+    full.setFixedWidth(device, required);
+    full.setFixedWidth(precision, required);
+    const bool useShort = full.measureAtWidth(row, width).w > width;
+    device.items = useShort ? shortDevices : devices;
+    precision.items = useShort ? shortModes : modes;
+};
+~~~
+
+将回调绑定在控件挂载后，确保所引用对象在回调期间仍然有效。行内分配策略由应用配置。可用 `LayoutRecord::previewFits` 检查实际选用的预览和标签是否有足够宽度保留完整内边距，空值表示未测。应用自行保存 `useShort` 即可区分业务缩写和完整文案。开启 `setRequireFullText` 后，下拉框以当前预览所需的尺寸检查截断。祖先裁剪仍需单独查看。
 
 #### 按窗口检查布局
 
@@ -1260,6 +1299,26 @@ layout(detail, split.second);
 - `setRequireFullText(button)` 启用必读文案检查。有测量值时比较分配宽高和测量宽高，任一轴不足超过 0.01 px 产生 `TextTruncated`。它只控制诊断，不能保证文本实际排下。
 - `setWarnOnCompression(button)` 显式开启自然尺寸警告，传 `false` 关闭。分配宽高比测量值少超过 0.5 px 时产生 `CompressedBelowHint`。也能定位直接布局的按钮和分到零尺寸的受检节点。若同一处已报告 `TextTruncated`，只保留该错误。用 `issue.severity() == LayoutSeverity::Warning` 区分警告与错误，允许缩小的波形可保持默认关闭。
 - 查看祖先布局缺口时，从目标记录按 `parent` 追溯到 `noLayoutNode`，并核对实际 `hit` 的宽高。未收集到的区域保持未知，空问题列表只表示已启用的检查通过。
+
+R14 的 `record.enabled` 包含父级禁用。用 `record.hitState()` 解读本帧数据，已提交且有正面积命中区为 `Available`，禁用为 `Disabled`，命中面积经裁剪归零为 `Clipped`，无提交数据为 `NoSubmissionData`，回放为 `Replayed`。已提交但没有提供命中信息的文本或自绘项保留 `Unknown`。以下例子只记录结构标识和问题名称，路径各段须使用稳定的控件名。
+
+~~~cpp
+for (const auto& issue : frame.issues) {
+    const auto& record = frame.records.at(issue.node);
+    std::println("{} {}", record.path, layoutIssueName(issue.kind));
+}
+for (const auto& record : frame.records) {
+    if (record.role != LayoutRole::Button) continue;
+    switch (record.hitState()) {
+    case LayoutHitState::Available:        break;
+    case LayoutHitState::Disabled:         std::println("{} disabled", record.path); break;
+    case LayoutHitState::Clipped:          std::println("{} clipped", record.path); break;
+    case LayoutHitState::NoSubmissionData: std::println("{} no submission data", record.path); break;
+    case LayoutHitState::Replayed:         std::println("{} replayed", record.path); break;
+    case LayoutHitState::Unknown:          std::println("{} unknown", record.path); break;
+    }
+}
+~~~
 
 #### 自绘子项和裁剪
 
@@ -1274,6 +1333,23 @@ reportLayoutPart("badge", badgeBox, {.hit = badgeBox, .checkOverlap = true});
 子项主体和命中区超出父节点的分配范围会报告 `Overflow`。命中区按祖先和当前窗口 Canvas 裁剪后再检查同父级的 `HitConflict`。当两个子项都启用 `checkOverlap` 时，检查可见主体相交并报告 `PartOverlap`。装饰叠层可设 `allowOverlap` 排除相交检查。滚动区边缘通常允许裁剪，仅对需要完整显示的主体设置 `requireUnclipped`，裁剪损失超过 0.5 px 时报告 `Clipped`。在对应的 `pushClip` 和 `popClip` 之间上报。
 
 `reported` 表示该记录由应用主动上报。几何缓存命中时不执行自绘回调，父记录标记 `replayed`，不复制旧帧的子项或命中区。依赖动态文本或交互上报的控件应按需重新绘制。未订阅时上报入口不创建帧记录或路径。综合用法见[响应式布局示例](../examples/responsive_layout/main.cpp)。
+
+#### 子窗贴边与多行文本（R12、R15）
+
+`ChildRegion::body` 的参数仍是窗口局部坐标。在回调开始时用 `metrics::screenContentRect()` 取得贴边矩形，让绘制和上报使用同一个值。R12 将子窗按像素取整后的可绘制范围与原始浮点分配相交，保留滚动偏移。诊断用 `allocated` 记录原分配，`childBounds` 记录子窗贴边范围，子项的 `clip` 反映祖先及画布实际裁剪。额外内边距仍会缩小可用内容。无需为坐标取整手动预留 1 px。
+
+~~~cpp
+region.body = [&](const Vec2&) {
+    const auto box = metrics::screenContentRect();
+    auto canvas = Canvas::window();
+    canvas.rectFilled(box, color(ColorSlot::ChildBg));
+    reportLayoutPart("edge", box, {.requireUnclipped = true});
+    const auto caption = metrics::wrapText(box, content, metrics::fontSize(), 6);
+    canvas.textWrapped(caption, color(ColorSlot::Text));
+};
+~~~
+
+`metrics::wrapText` 以字号的 1.45 倍为行高，按 UTF-8 码点分行，保留显式空行，只放入完整行。正的 `maxLines` 进一步限制行数。`height` 为占用高度，`lines.size()` 为行数，`truncated` 表示有内容未排入。省略号 `...` 放在可见末行内，宽度不足以容纳省略号时只保留能放下的文字。放不下一整行时，非空输入返回零行并标记截断。绘制复用已排好的各行，须保持测量时的字体。原 `Canvas::textWrapped(box, text, color, size, maxLines)` 仍只受宽度和行数限制。
 
 ### 7.2 内嵌子窗口
 

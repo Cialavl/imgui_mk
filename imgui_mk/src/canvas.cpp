@@ -88,6 +88,16 @@ float Canvas::textWrapped(const Rect& box, std::string_view s, Color32 c, float 
 	return y - box.y;
 }
 
+void Canvas::textWrapped(const WrappedTextLayout& layout, Color32 c) {
+	if (layout.lines.empty()) return;
+	pushClip(layout.box);
+	for (std::size_t i = 0; i < layout.lines.size(); ++i) {
+		const float y = layout.box.y + static_cast<float>(i) * layout.lineHeight;
+		text({layout.box.x, y}, layout.lines[i], c, layout.fontSize);
+	}
+	popClip();
+}
+
 // ============ 命中测试 ============
 
 Hit hitTest(std::string_view label, const Rect& r) {
@@ -127,6 +137,60 @@ Vec2 textSizeAt(float size, std::string_view s) {
 	return backend::CalcTextSizeAt(px, s);
 }
 
+WrappedTextLayout wrapText(Rect box, std::string_view text, float size, int maxLines) {
+	WrappedTextLayout result;
+	result.box = box;
+	result.fontSize = size > 0 ? size : fontSize();
+	result.lineHeight = result.fontSize * 1.45f;
+	if (text.empty()) return result;
+	// 字体接口在宽度相等时停止，向上取相邻浮点数以容纳恰好贴边的码点。
+	const auto fit = [&](std::string_view part, float width) -> std::size_t {
+		if (part.empty() || width <= 0) return 0;
+		const char* rest{};
+		ImGui::GetFont()->CalcTextSizeA(result.fontSize,
+			std::nextafter(width, std::numeric_limits<float>::infinity()), 0.f,
+			part.data(), part.data() + part.size(), &rest);
+		return static_cast<std::size_t>(rest - part.data());
+	};
+	const auto truncate = [&] {
+		result.truncated = true;
+		if (result.lines.empty()) return;
+		constexpr std::string_view dots = "...";
+		const float available = box.w - textSizeAt(result.fontSize, dots).x;
+		if (available < 0) return;
+		auto& last = result.lines.back();
+		last.resize(fit(last, available));
+		last += dots;
+	};
+	for (;;) {
+		const auto end = text.find('\n');
+		auto paragraph = text.substr(0, end);
+		if (paragraph.ends_with('\r')) paragraph.remove_suffix(1);
+		do {
+			const float height = static_cast<float>(result.lines.size() + 1) * result.lineHeight;
+			if (box.w <= 0 || height > box.h ||
+				(maxLines > 0 && result.lines.size() >= static_cast<std::size_t>(maxLines))) {
+				truncate();
+				return result;
+			}
+			const auto count = fit(paragraph, box.w);
+			if (count == 0 && !paragraph.empty()) {
+				if (textSizeAt(result.fontSize, "...").x <= box.w) {
+					result.lines.emplace_back("...");
+					result.height = height;
+				}
+				result.truncated = true;
+				return result;
+			}
+			result.lines.emplace_back(paragraph.substr(0, count));
+			result.height = height;
+			paragraph.remove_prefix(count);
+		} while (!paragraph.empty());
+		if (end == std::string_view::npos) return result;
+		text.remove_prefix(end + 1);
+	}
+}
+
 float time() { return static_cast<float>(backend::GetTime()); }
 float deltaTime() { return backend::IO().deltaTime; }
 float mouseWheel() { return backend::IO().mouseWheel; }
@@ -138,7 +202,7 @@ bool mouseClicked(int button) { return backend::IsMouseClicked(static_cast<Mouse
 Rect screenContentRect() {
 	const Vec2 p = backend::GetCursorScreenPos();
 	const Vec2 a = backend::GetContentRegionAvail();
-	return Rect{p.x, p.y, a.x > 0.0f ? a.x : 0.0f, a.y > 0.0f ? a.y : 0.0f};
+	return detail::boundChildContent({p.x, p.y, std::max(0.f, a.x), std::max(0.f, a.y)});
 }
 void setCursorScreenPos(const Vec2& p) { backend::SetCursorScreenPos(p); }
 bool windowHovered() { return backend::IsWindowHovered(hoveredflags::ChildWindows); }
