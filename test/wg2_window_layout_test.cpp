@@ -6,7 +6,7 @@ import std;
 import mkui;
 import mkui_test_support;
 
-// 窗口级布局。场景编号 A01–A09、A11 见 docs/archive/mkui-legacy.md#layout-cases。
+// 窗口内容区的布局求解、裁剪与命中测试。
 // 用离线 Harness 直接驱动 Mk::wg2::detail::WindowLayoutEngine（窗口 render 每帧做的同一件事），
 // 不创建真实 SDL3 窗口。
 

@@ -4,7 +4,7 @@
 
 ## 2.1 窗口持有控件，绘制时读取数据
 
-`Lesson02UI::layout()` 声明布局。构造函数通过 `window(win.mountLayout(Lesson02UI::layout()))` 初始化 `Lesson02UI::View window`。屏幕保存点击次数和显隐状态。点击按钮时回调修改成员，绘制时从同一份数据读取文本。
+`Lesson02UI::layout()` 声明布局。`Lesson02::layout()` 返回该描述，框架关联 `Mk::View<Lesson02> window`。屏幕保存点击次数和显隐状态。点击按钮时回调修改成员，绘制时从同一份数据读取文本。
 
 ```cpp
 using namespace Mk::ui;
@@ -18,7 +18,7 @@ MKUI 保留控件树。宿主需要绘制时，框架为当前帧向 Dear ImGui 
 
 ## 2.2 回调与借用
 
-把 `int clicks{};`、`bool showText = true;` 等状态声明为屏幕成员。传给控件的指针、引用以及回调捕获必须覆盖实际使用期。构造函数中的普通局部变量会在构造结束时销毁。
+把 `int clicks{};`、`bool showText = true;` 等状态声明为屏幕成员。传给控件的指针、引用以及回调捕获必须覆盖实际使用期。`init()` 中的普通局部变量会在函数返回时销毁。
 
 ```cpp
 window["toggle"_id].checked = &showText;
@@ -28,11 +28,11 @@ window["echo"_id].valueFn = [this] {
 };
 ```
 
-当 `showText` 为假时，条件文本不参与测量、绘制和命中。恢复可见后仍是原来的控件。若某块内容可能被替换，延迟操作前应检查对应的 `View::valid()` 或之前保存的节点弱引用。
+当 `showText` 为假时，条件文本不参与测量、绘制和命中。恢复可见后仍是原来的控件。延迟操作前应检查 `window.valid()` 或之前保存的节点弱引用。
 
 ## 2.3 帧回调与按需绘制
 
-`valueFn`、`textFn` 和 `fractionFn` 只负责取值。测量与绘制可能共享计算结果，这些函数应避免修改模型或发起 I/O。需要在布局前更新模型时，可以在构造函数中登记 `window.onFrame(...)`。
+`valueFn`、`textFn` 和 `fractionFn` 只负责取值。测量与绘制可能共享计算结果，这些函数应避免修改模型或发起 I/O。需要在布局前更新模型时，可以在 `init()` 中登记 `window.onFrame(...)`。
 
 ```cpp
 window["frames"_id].valueFn = [this] {

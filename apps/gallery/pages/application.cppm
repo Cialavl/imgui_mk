@@ -27,7 +27,7 @@ struct PageTheme {
 	static constexpr auto code = snips::kTheme;
 	decltype(Mk::ui::part(themeLayout())) root{themeLayout()};
 
-	void configure(Mk::window& win) {
+	void configure(Mk::WindowCore& win) {
 		auto& buttons = root["row"_id];
 		auto apply = [bus = &win.events()](const ui::Theme& theme) { bus->emit(Mk::ThemeChanged{theme}); };
 		buttons["dark"_id].onClick([apply] { apply(ui::Theme::dark()); });
@@ -41,7 +41,7 @@ struct PageTheme {
 inline auto windowsLayout() {
 	using namespace Mk::ui;
 	return column("root"_id).children(
-		labelText("gal"_id), labelText<const Mk::WindowId>("ins"_id),
+		labelText("gal"_id), labelText("ins"_id),
 		button("toggle"_id, "显示/隐藏 Inspector"), textWrapped("note"_id));
 }
 
@@ -51,17 +51,17 @@ struct PageWindow {
 	static constexpr auto code = snips::kMultiWindow;
 
 	Mk::WindowId inspector;
-	decltype(Mk::ui::part(windowsLayout())) root{windowsLayout()};
+	decltype(Mk::ui::part(windowsLayout().bind("ins"_id, std::as_const(inspector)))) root{
+		windowsLayout().bind("ins"_id, std::as_const(inspector))};
 	Mk::EventSubscription connected;
 
-	void configure(Mk::window& win) {
+	void configure(Mk::WindowCore& win) {
 		auto& main = root["gal"_id];
 		main.name = "Gallery 帧";
 		main.valueFn = [window = &win] { return std::to_string(window->frameIndex()); };
 		auto& frames = root["ins"_id];
 		frames.name = "Inspector 帧";
-		frames.rebind(inspector);
-		frames.valueFn = [&frames] { return frames.resource() ? frameText(*frames.resource()) : "-"; };
+		frames.valueFn = [&frames] { return frameText(*frames.resource()); };
 		connected =
 			win.events().on<InspectorConnected>([this](const auto& message) { inspector = message.id; });
 		root["toggle"_id].onClick([bus = &win.events()] { bus->emit(ToggleInspector{}); });
@@ -100,8 +100,8 @@ struct FileInfo {
 inline auto fileLayout() {
 	using namespace Mk::ui;
 	return column("root"_id).children(
-		button("open"_id, "选文件…"), labelText<const FileInfo>("size"_id),
-		ellipsisLabel<const FileInfo>("path"_id), labelText("binaryText"_id),
+		button("open"_id, "选文件…"), labelText("size"_id),
+		ellipsisLabel("path"_id), labelText("binaryText"_id),
 		labelText("missingText"_id));
 }
 
@@ -113,18 +113,17 @@ struct PageFile {
 	std::jthread reader;
 	std::shared_ptr<std::atomic_bool> reading = std::make_shared<std::atomic_bool>(false);
 	ui::FileDialog dialog;
-	decltype(Mk::ui::part(fileLayout())) root{fileLayout()};
+	decltype(Mk::ui::part(fileLayout().bind("size"_id, std::as_const(*file)).bind("path"_id, std::as_const(*file)))) root{
+		fileLayout().bind("size"_id, std::as_const(*file)).bind("path"_id, std::as_const(*file))};
 	Mk::EventSubscription open;
 
-	void configure(Mk::window& win) {
+	void configure(Mk::WindowCore& win) {
 		auto request = [bus = &win.events()] { bus->emit(OpenFile{}); };
 		root["open"_id].onClick(request);
 		auto& size = root["size"_id];
-		size.rebind(*file);
 		size.name = "文件大小";
 		size.valueFn = [&size] { return std::to_string(size.resource()->size) + " bytes"; };
 		auto& path = root["path"_id];
-		path.rebind(*file);
 		path.valueFn = [&path] { return path.resource()->path.empty() ? "(none)" : path.resource()->path; };
 		auto& binary = root["binaryText"_id];
 		binary.name = "二进制";
@@ -178,7 +177,7 @@ struct PageFnRender {
 	static constexpr std::string_view code = snips::kFnRender;
 	decltype(Mk::ui::part(fnRenderLayout())) root{fnRenderLayout()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		root["fnView"_id].fn = FnDrawerImpl{}; // 自带演示值，不再依赖共享状态
 	}

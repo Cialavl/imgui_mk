@@ -1,0 +1,20 @@
+# MSVC/Ninja 在同一构建树内生成 .ifc 或散列命名的 .bmi。
+# 读取当前目标的完整引用表，覆盖所有翻译单元和导入的模块分区。
+cmake_minimum_required(VERSION 4.5)
+file(READ "${MODULE_MAP}" map)
+string(JSON refs GET "${map}" references)
+string(JSON count LENGTH "${refs}")
+file(MAKE_DIRECTORY "${IFC_DIR}")
+set(index 0)
+while(index LESS count)
+    string(JSON name MEMBER "${refs}" ${index})
+    string(JSON path GET "${refs}" "${name}" path)
+    file(TO_CMAKE_PATH "${path}" path)
+    cmake_path(ABSOLUTE_PATH path BASE_DIRECTORY "${BUILD_DIR}" NORMALIZE)
+    # 引用表也列出未使用的标准库分区，只登记实际生成的模块。
+    if(EXISTS "${path}")
+        string(REPLACE ":" "-" file_name "${name}")
+        file(CREATE_LINK "${path}" "${IFC_DIR}/${file_name}.ifc")
+    endif()
+    math(EXPR index "${index} + 1")
+endwhile()

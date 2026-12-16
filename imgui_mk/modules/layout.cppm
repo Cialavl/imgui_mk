@@ -276,6 +276,34 @@ consteval bool childIdMatches() {
 	}
 }
 
+template<FixedString Key, class W>
+consteval std::size_t matchesIn() {
+	constexpr std::size_t own = childIdMatches<W, Key>() ? 1 : 0;
+	if constexpr (requires(W& w) { w.panelObject(); }) return own;
+	else if constexpr (requires(W& w) { std::tuple_size<decltype(w.children)>::value; })
+		return own + []<class... C>(std::tuple<C...>*) {
+			return (matchesIn<Key, C>() + ... + 0);
+		}(static_cast<decltype(std::declval<W&>().children)*>(nullptr));
+	else if constexpr (requires(W& w) { w.child.chromeSlot; })
+		return own + matchesIn<Key, decltype(std::declval<W&>().child)>();
+	else return own;
+}
+
+template<FixedString Key, class W, bool Root = false>
+decltype(auto) findStatic(W& w) {
+	if constexpr (!Root && childIdMatches<W, Key>()) return accessNode(w);
+	else if constexpr (requires { std::tuple_size<decltype(w.children)>::value; }) {
+		constexpr auto index = []<class... C>(std::tuple<C...>*) {
+			static_assert((matchesIn<Key, C>() + ... + 0) == 1, "MKUI: expected a unique static descendant");
+			std::size_t i = 0;
+			((matchesIn<Key, C>() != 0 || (++i, false)) || ...);
+			return i;
+		}(static_cast<decltype(w.children)*>(nullptr));
+		return findStatic<Key>(std::get<index>(w.children));
+	} else if constexpr (requires { w.child; }) return findStatic<Key>(w.child);
+	else static_assert(sizeof(W) == 0, "MKUI: unknown descendant");
+}
+
 template<FixedString Key, class... Cs>
 consteval std::size_t childIndexById() {
 	constexpr std::size_t n = sizeof...(Cs);
@@ -341,7 +369,7 @@ struct TreeBinding {
 	}
 
 	template<class Storage>
-	void bind(Storage& storage, Mk::window* owner, Chrome* parent, Chrome**& tail) {
+	void bind(Storage& storage, Mk::WindowCore* owner, Chrome* parent, Chrome**& tail) {
 		auto& node = widgetRef(storage);
 		using W = std::remove_reference_t<decltype(node)>;
 		if constexpr (HasChromeSlot<W>) {
@@ -382,6 +410,7 @@ struct TreeBinding {
 		} else {
 			visitChildren(node, [&](auto& child) { bind(child, owner, parent, tail); });
 		}
+		if constexpr (requires { node.activatePanel(owner); }) node.activatePanel(owner);
 		if constexpr (requires { typename W::FrameworkPage; }) {
 			if constexpr (requires { node.releasePage(); }) {
 				// 先预留清理记录的空间，装配未成功时不调用卸载钩子。
@@ -405,7 +434,7 @@ struct LayoutContent {
 
 struct BorrowedWidget {
 	void* object = nullptr;
-	void (*bindFn)(void*, Mk::window*, detail::TreeBinding&) = nullptr;
+	void (*bindFn)(void*, Mk::WindowCore*, detail::TreeBinding&) = nullptr;
 	Size (*hintFn)(const void*, const Size&) = nullptr;
 	Policy (*policyFn)(const void*) = nullptr;
 	Chrome& (*chromeFn)(void*) = nullptr;
@@ -423,7 +452,7 @@ struct BorrowedWidget {
 		using T = std::remove_cvref_t<W>;
 		BorrowedWidget b;
 		b.object = static_cast<void*>(&widget);
-		b.bindFn = [](void* p, Mk::window* owner, detail::TreeBinding& binding) {
+		b.bindFn = [](void* p, Mk::WindowCore* owner, detail::TreeBinding& binding) {
 			Chrome** tail = nullptr;
 			try { binding.bind(*static_cast<T*>(p), owner, nullptr, tail); }
 			catch (...) { binding.reset(); throw; }
@@ -526,7 +555,7 @@ struct BasicVBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -686,7 +715,7 @@ struct BasicHBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -839,7 +868,7 @@ public:
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -964,7 +993,7 @@ struct BasicWrapStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1057,7 +1086,7 @@ struct BasicOverlayStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... 
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1767,7 +1796,7 @@ struct BasicComboBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases...
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1816,7 +1845,7 @@ struct BasicListBoxScopeStorage<Id, R, std::tuple<Bases...>, Children...> : Base
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1857,7 +1886,7 @@ struct BasicWindowMenuBarStorage<Id, R, std::tuple<Bases...>, Children...> : Bas
 	template<FixedString Key>
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -1906,7 +1935,7 @@ struct RichTooltip<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: RichTooltip child id mismatch");

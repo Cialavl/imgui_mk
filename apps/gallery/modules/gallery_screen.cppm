@@ -17,23 +17,25 @@ inline auto layout() {
 		.margin(0)
 		.spacing(0)
 		.children(
-			component("menuBar"_id, [] { return MenuBar{}; }),
-			component("content"_id, [] { return ContentArea{}; }));
+			customWidget("menuBar"_id, [] { return MenuBar{}; }),
+			customWidget("content"_id, [] { return ContentArea{}; }));
 }
 
-using View = decltype(layout())::View;
 }
 
 struct GalleryScreen {
 	Mk::EventBus* events{};
-	GalleryUI::View window;
+	static constexpr auto title = "mkui Widget Gallery";
+	Mk::View<GalleryScreen> window;
+	auto layout() { return GalleryUI::layout(); }
 	Mk::EventSubscription theme, rescale, toggle;
 
 	MenuBar& menu() { return window["menuBar"_id]; }
 
 	ContentArea& content() { return window["content"_id]; }
 
-	explicit GalleryScreen(Mk::window& win) : window(win.mountLayout(GalleryUI::layout())) {
+	void init() {
+		auto& win = window.host();
 		menu().configure(win);
 		content().configure(win);
 		events = &win.events();
@@ -43,8 +45,8 @@ struct GalleryScreen {
 	}
 };
 
-using GalleryHandle = Mk::WindowHandle<GalleryScreen>;
-using InspectorHandle = Mk::WindowHandle<InspectorScreen>;
+using GalleryHandle = Mk::WindowRef<GalleryScreen>;
+using InspectorHandle = Mk::WindowRef<InspectorScreen>;
 
 inline void bindGallery(GalleryHandle main, InspectorHandle inspector) {
 	auto& screen = *main.get();

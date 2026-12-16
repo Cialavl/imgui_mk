@@ -29,7 +29,6 @@ auto layout() {
 			sliderF("vol"_id)),
 		label("sample"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson08 {
@@ -37,10 +36,12 @@ struct Lesson08 {
 	bool flag = true;
 	Theme theme = Theme::dark();   // 状态外置：当前主题
 	float fontSize{};
-	Lesson08UI::View window;
+	static constexpr auto title = "教程08：主题与自适应";
+	Mk::View<Lesson08> window;
+	auto layout() { return Lesson08UI::layout(); }
 
-	explicit Lesson08(Mk::window& win) : window(win.mountLayout(Lesson08UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		fontSize = mainWindow.fontSize();
 		window["themeRow"_id]["dark"_id].label = "深色主题";
 		window["themeRow"_id]["dark"_id].onClick = [&] {
@@ -85,7 +86,7 @@ struct Lesson08 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson08>("教程08：主题与自适应", 1200, 800);
+	Mk::Window<Lesson08> screen(Mk::Floating{}.size(1200, 800));
 	screen.show();
 	return engine.run();
 }

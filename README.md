@@ -2,58 +2,50 @@
 
 MKUI 是基于 Dear ImGui 的 C++23 界面库。业务程序使用 `import mkui;`。SDL3 在 UI 线程处理窗口和输入，Vulkan 在渲染线程消费帧快照。内嵌窗共享宿主，浮动窗拥有独立原生窗口。
 
-[设计与接口](docs/mkui-design.md) · [验收范围](docs/mkui-acceptance.md) · [计数器](examples/chain_counter/main.cpp) · [分模块计数器](examples/modular_counter/counter_ui.cppm) · [工作台](examples/workspace/main.cpp) · [窗口布局](examples/window_layout/main.cpp) · [Gallery](apps/gallery/README.md) · [教程](tutorials/README.md) · [测试](test/README.md)
+[设计与接口](docs/mkui-design.md) · [验收范围](docs/mkui-acceptance.md) · [计数器](examples/chain_counter/main.cpp) · [分模块计数器](examples/modular_counter/counter_window.cppm) · [工作台](examples/workspace/main.cpp) · [窗口布局](examples/window_layout/main.cpp) · [Gallery](apps/gallery/README.md) · [教程](tutorials/README.md) · [测试](test/README.md)
 
 ## 使用
 
-```cpp
+~~~cpp
 import std;
 import mkui;
-
-namespace CounterUI {
-    auto layout() {
-        using namespace Mk::ui;
-        return column("root"_id).children(
-            label("value"_id, "0"),
-            button("add"_id, "增加"));
-    }
-    using View = decltype(layout())::View;
-}
+using namespace Mk::ui;
 
 struct Counter {
+    static constexpr auto title = "计数器";
     int count{};
-    CounterUI::View window;
+    Mk::View<Counter> window;
 
-    explicit Counter(Mk::window& w) : window(w.mountLayout(CounterUI::layout())) {
-        using namespace Mk::ui;
-        window["add"_id].onClick([this] { increment(); });
+    auto layout() {
+        return column("root"_id).margin(20).spacing(12).children(
+            label("value"_id, "0"), button("add"_id, "增加"));
     }
 
-    void increment() {
-        using namespace Mk::ui;
-        window["value"_id].text = std::to_string(++count);
+    void init() {
+        window["add"_id].onClick([this] {
+            window["value"_id].text = std::to_string(++count);
+        });
     }
 };
 
 int main() {
-    auto& app = Mk::engine();
-    auto counter = app.create<Counter>("计数器", 480, 300);
+    Mk::Window<Counter> counter(Mk::Floating{}.size(480, 300));
     counter.show();
-    return app.run();
+    return Mk::engine().run();
 }
-```
+~~~
 
-引擎持有逻辑窗口，窗口持有每次 `mountLayout` 创建的控件树。屏幕保存 `View`，各成员函数都可通过 `window["value"_id]` 访问控件。编译器逐层检查路径和类型。把复杂界面拆成多个 C++ 模块的完整例子见[分模块计数器](examples/modular_counter/)。
+一个业务结构体提供标题和无参 `layout()`。`Mk::Window<T>` 构造时自动登记，装配唯一根并关联成员视图，然后执行可选的 `init()`。只展示界面时可省略视图和初始化。控件路径由编译器检查。
 
-`window.slot()` 返回位置句柄，可交给 `setPlacement`、`replaceLayout` 和 `removeLayout`。替换保留位置，返回绑定到新内容的视图。旧视图的 `valid()` 变为 `false`。替换前用 `weak()` 保存的节点引用此后调用 `get()` 会返回空。同一窗口可以挂载多项，示例见[工具栏、编辑区和状态栏](examples/window_layout/main.cpp)。
+[分模块计数器](examples/modular_counter/counter_panel.cppm)展示局部视图。[纯 UI 工作台](examples/workbench/pure/workbench.cppm)把同一组件摆放三次。[业务工作台](examples/workbench/connected/workbench.cppm)通过 `.connect(job)` 分别连接训练、推理、下载。两个版本共用[面板布局](examples/workbench/ui/task_layout.cppm)。
 
 ## 多窗口和链式布局
 
-- 用 `parent.createChild<Panel>("属性", Mk::Embedded::right(320))` 创建侧栏，或用 `Mk::Floating().size(480, 320).center()` 创建浮动子窗口。显式调用 `show()`。`floatOut()` 和 `dock()` 在帧边界切换宿主，窗口句柄保持有效。
-- 弹出内嵌面板时，原面板在新宿主准备期间继续更新。可通过 `getWindow()->embedded()` 判断是否已完成切换。新宿主准备失败会保留原布局。切换完成时间取决于驱动，避免用固定帧数判断。
+- 用 `Mk::Window<Panel> panel(parent, Mk::Embedded::right(320))` 创建侧栏，或用 `Mk::Floating().size(480, 320).center()` 创建浮动子窗口。显式调用 `show()`。`floatOut()` 和 `dock()` 在帧边界切换宿主，窗口句柄保持有效。
+- 弹出内嵌面板时，原面板在新宿主准备期间继续更新。可通过 `panel.host().embedded()` 判断是否已完成切换。新宿主准备失败会保留原布局。切换完成时间取决于驱动，避免用固定帧数判断。
 - 在本窗口的帧回调里调用 `restoreLayout()` 时，新位置和尺寸在下次绘制前生效，多次请求取最后一次。
 - `onCloseRequest` 可返回 `Close`、`Hide` 或 `Reject`。`onClosing` 在控件解绑前执行。`engine().quit()` 先收集所有顶层窗口的决定。
-- 仅在 UI 线程借用 `handle.get()` 和 `handle.getWindow()`。工作线程使用提前取得的 `handle.endpoint<Message>()` 投递消息。队列满或关闭时应检查投递结果。高频进度的合并方式见工作台。
+- 仅在 UI 线程借用 `app.business()` 和 `app.host()`。工作线程使用提前取得的 `app.endpoint<Message>()` 投递消息。队列满或关闭时应检查投递结果。高频进度的合并方式见工作台。
 - 应用可为整个窗口树逐一设置 `setLayoutKey`，然后在根窗口调用 `saveWorkspace()` 获得文本。重建相同业务键和父子关系后调用 `restoreWorkspace(text)`。校验失败返回 `false` 并输出原因。主循环内的成功返回表示已接收恢复请求，实际切换在帧边界完成。应用自行决定保存位置和时机。
 - `RuntimeList`、`RuntimeGrid` 和 `RuntimeTabs` 中的 `NodeId` 只在所属容器内有效。 已挂载的 `AnyWidget` 不能移出或被另一控件覆盖，违规操作抛出 `std::logic_error`。大列表可给 `VirtualList::heights` 提供等长的 `RowHeights`，通过 `set` 更新单行高度。
 - `VirtualList`、`DataTable`、`FnTable`、`Table` 可设置 `rowKeys`。按源数据顺序提供与 `rowCount` 等长、互不重复的非负整数，留空时沿用源行号。例如 `list.rowKeys = {101, 205, 308};`，筛选后把 `rowCount` 设为 2，并同步改为 `{205, 308}`。
@@ -112,30 +104,49 @@ ui::setStyle(title, style);
 
 `get()`、下标和迭代器只提供只读访问。修改集合中的元素时先复制，改好后一次赋回。`setSizeOverrides` 和 `setStyle` 会替换整份覆盖设置。固定输入框的 `setText` 会截断过长的文本，比较时使用实际保存的内容。
 
-`textFn`、`valueFn` 等动态文案提供者应保持无副作用，测量与绘制在同一布局周期复用取值。替换无法比较的捕获闭包会按变化处理。`onClick`、`onChange` 等事件回调可直接绑定。创建描述时用 `.borrow(state)` 借用模型，挂载后用 `control.resource()` 读取，或用 `control.rebind(other)` 换绑。修改指针所指的模型时，请由业务事件更新对应属性，或在使用动态提供者时由 UI 线程调用所属窗口的 `requestFrame()`。后台线程通过 `endpoint<Message>()` 或 `UiPoster` 投递，避免直接访问窗口对象。
+`textFn`、`valueFn` 等动态文案提供者应保持无副作用，测量与绘制在同一布局周期复用取值。替换无法比较的捕获闭包会按变化处理。`onClick`、`onChange` 等事件回调可直接绑定。在布局描述末尾用 `.bind("status"_id, model.status)` 借用具名字段。外部修改该字段后调用 `control.invalidate()`。使用 `control.resource()` 读取指针，或用 `control.rebind(other)` 换绑。后台线程通过 `endpoint<Message>()` 或 `UiPoster` 投递，避免直接访问窗口对象。
 
 ## 构建
 
-在 Windows x64 的 MSVC 开发终端中使用 CMake 4.5+ 和 Ninja。以下示例使用 Release、静态 CRT、SDL3 3.4.22 静态包和提供 glslc 的 Vulkan SDK。Release 和 Debug 消费工程分别使用对应配置的 SDK 和依赖，两个配置安装到各自目录。设备需支持呈现栅栏扩展 `VK_EXT_swapchain_maintenance1`。测试目标还需要同一运行库的 GTest 包。
+在 Windows x64 的 MSVC 开发终端中使用 CMake 4.5+ 和 Ninja。正式环境采用 SDL3 3.4.22 静态包、带 `glslc` 的 Vulkan SDK 和静态 CRT。设备需支持呈现栅栏扩展 `VK_EXT_swapchain_maintenance1`。构建测试程序还需要相同 CRT 的 GTest。
+
+[源码预设](CMakePresets.json)和[独立示例预设](examples/CMakePresets.json)共用 [Release x64 配置](cmake/MkuiPresets.json)。两者均使用 C++23、`/MT` 和 16 路并行。下表路径均相对仓库根目录。
+
+| 打开目录 | `default` 供 Visual Studio 使用 | `cli` 供命令行使用 | 链接对象 |
+|---|---|---|---|
+| 仓库根目录 | `out/build/release` | `build/release` | 当前源码生成的 `Mk::mkui` |
+| `examples/` | `examples/out/build/release` | `build/examples` | 正式安装的 `Mk::mkui` |
+
+在 Visual Studio 中打开相应目录并选择 `default`。从根目录使用命令行时，按需要选取目标。
 
 ```powershell
-# SDL3_DIR 和 GTest_DIR 指向对应包的 CMake 配置目录，VULKAN_SDK 指向 SDK 根目录。
-$b = "build/msvc-vulkan-release"
-cmake -S . -B $b -G Ninja -DCMAKE_BUILD_TYPE=Release "-DSDL3_DIR=$env:SDL3_DIR" "-DVulkan_ROOT=$env:VULKAN_SDK" -DBUILD_TESTING=ON "-DGTest_DIR=$env:GTest_DIR"
-cmake --build $b --target gallery mkui_workspace mkui_chain_counter mkui_modular_counter mkui_hello_modules mkui_window_layout_demo unit_tests
+$b = "build/release"
+cmake --preset cli
+cmake --build --preset cli --target gallery mkui_workspace
+cmake --build --preset cli --target mkui_workbench_pure mkui_workbench_connected
 ```
 
-只构建库和示例时可设 `-DBUILD_TESTING=OFF`，省去 GTest 和 `unit_tests`。`MKUI_FRAME_STATS=1` 输出帧统计，`MKUI_FRAME_LIMIT` 可设置默认限帧值。
+只需要库和应用时，可用 `cmake --preset cli -DBUILD_TESTING=OFF` 省去 GTest 和测试目标。默认配置会生成测试程序目标，运行测试另见[测试说明](test/README.md)。`MKUI_FRAME_STATS=1` 输出帧统计，`MKUI_FRAME_LIMIT` 可设置默认限帧值。
+
+本机的 SDL3、Vulkan 和 GTest 目录写在预设中，可用 `-DSDL3_DIR=...`、`-DVulkan_ROOT=...`、`-DGTest_DIR=...` 覆盖。Debug 使用 `/MTd`，须使用独立目录和相同配置的依赖。
+
+### 模块与智能提示
+
+- 新建普通示例时，在 `examples/<名称>/` 下放置 `main.cpp`。该示例目录及子目录中的 `.cpp`、`.cppm`、`.ixx` 会自动加入目标。源码工程添加前缀 `mkui_`，独立工程直接使用目录名。`window_layout` 保留目标名 `window_layout_demo`。
+- [工作台](examples/workbench/CMakeLists.txt)单独组织两个版本。`task.buttons` 和 `task.layout` 共用一份编译结果。`pure` 与 `connected` 分别编译自己的 `task.panel` 和 `workbench`，对应的冒烟入口复用该版本模块。
+- MSVC 构建目标后，在该构建树的 `isense/<配置>/<目标>/` 中按模块名建立 IFC 硬链接。每个目标有独立的 `/ifcSearchDir`，同名模块不会互相覆盖。使用不支持硬链接的文件系统时，可配置 `-DMKUI_INTELLISENSE=OFF`。真实编译的模块依赖由 CMake 和 Ninja 维护。
 
 ## 安装与消费
 
+根工程的 `default` 预设把安装内容暂存到 `out/install/release`，`cli` 预设暂存到 `build/sdk`。下列命令用 `--prefix` 指定正式安装位置，Gallery 单独安装。
+
 ```powershell
-$prefix = Join-Path $PWD "build/sdk"
+$prefix = "C:/Cpp_Libs/mt/lib/Release/mkui"
 cmake --install $b --prefix $prefix
 cmake --install $b --prefix $prefix --component Gallery
 ```
 
-SDK 包含静态库、公开模块源、模块编译产物、CMake 导出目标和文档。`docs/` 中的设计与验收范围对应当前版本，历史设计、审查与桌面验收记录集中在 `docs/archive/`。Gallery 单独安装到 `bin/gallery.exe`。消费工程指定 `mkui_DIR=$prefix/lib/cmake/mkui`、`SDL3_DIR` 和 `Vulkan_ROOT`，使用与生产方一致的 C++23 模块工具链及 CRT。
+SDK 包含静态库、公开模块源、模块编译产物、CMake 导出目标和文档。`docs/` 中的设计与验收范围对应当前版本，示例与教程按同一接口编写。Gallery 单独安装到 `bin/gallery.exe`。消费工程指定 `mkui_DIR=$prefix/lib/cmake/mkui`、`SDL3_DIR` 和 `Vulkan_ROOT`，使用与生产方一致的 C++23 模块工具链及 CRT。
 
 ```cmake
 cmake_minimum_required(VERSION 4.5)
@@ -147,14 +158,15 @@ add_executable(demo main.cpp)
 target_link_libraries(demo PRIVATE Mk::mkui)
 ```
 
-[教程工程](tutorials/CMakeLists.txt) 演示独立消费。公开模块使用框架类型，业务源码无需包含 Dear ImGui、SDL 或 Vulkan 的私有头文件。
+业务源码只需导入公开模块，无需包含 Dear ImGui、SDL 或 Vulkan 的私有头文件。
 
-[examples 工程](examples/CMakeLists.txt)与源码工程共用示例清单。单独构建时，五个示例只链接已安装的 `Mk::mkui`。
+[examples 工程](examples/CMakeLists.txt)和[教程工程](tutorials/CMakeLists.txt)共用仓库内的 `cmake/` 构建脚本。它们通过 `find_package(mkui)` 使用已安装的包。独立示例的预设直接指定 `C:/Cpp_Libs/mt/lib/Release/mkui/lib/cmake/mkui`。单独复制 [workbench 目录](examples/workbench/CMakeLists.txt) 也可使用上面的包路径自行配置。
 
 ```powershell
-$e = "build/examples-vulkan-release"
-cmake -S examples -B $e -G Ninja -DCMAKE_BUILD_TYPE=Release "-Dmkui_DIR=$prefix/lib/cmake/mkui" "-DSDL3_DIR=$env:SDL3_DIR" "-DVulkan_ROOT=$env:VULKAN_SDK"
-cmake --build $e --target chain_counter modular_counter workspace hello_modules window_layout_demo
+Push-Location examples
+cmake --preset cli
+cmake --build --preset cli --target chain_counter modular_counter workspace hello_modules window_layout_demo workbench_pure workbench_connected
+Pop-Location
 ```
 
 工作台的导航、编辑器、属性和日志按四边及中央区域布局。属性和波形可以浮动或停回。点“模型训练”再点“训练参数”可打开模态子窗口。独立监视器有自己的顶层窗口，关闭工作台后仍可单独关闭监视器。“记住布局”只在本次会话中保留快照。
@@ -173,6 +185,6 @@ cmake --build $e --target chain_counter modular_counter workspace hello_modules 
 | `mkui:builder` | `Mk::ui` 布局描述、组件工厂、页面组合和资源借用 | `imgui_mk/modules/builder.cppm` |
 | `mkui:engine` | `Mk::engine()`、窗口代次、类型化句柄和消息端点 | `imgui_mk/modules/engine.cppm` |
 | `mkui:events` | `EventBus` / `ThemeChanged` | `imgui_mk/modules/events.cppm` |
-| `mkui:window` | 引擎管理的 `Mk::window`、挂载、投递队列和工作区快照 | `imgui_mk/modules/window.cppm` |
+| `mkui:window` | `Mk::View<T>`、窗口装配、投递队列和工作区快照 | `imgui_mk/modules/window.cppm` |
 | `mkui:window_layout` | 窗口级内容布局引擎（直接子项登记/分行列/叠放/锚点/裁剪/绘制） | `imgui_mk/modules/window_layout.cppm` |
 | `mkui:util` | `mk::string<N>`、i18n、动效、平台集成（资源管理器/剪贴板） | `imgui_mk/modules/util.cppm` |

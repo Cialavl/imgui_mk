@@ -15,9 +15,9 @@ inline constexpr std::string_view kLife = R"cpp(auto layout() {
         label("when_text"_id, "（setVisibleFn 控制的文本，mute 时隐藏）"),
         runtimeList("dynamic"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["buttons"_id]["remove"_id].onClick([this] { window["dynamic"_id].removeLast(); });)cpp";
 
@@ -26,9 +26,9 @@ inline constexpr std::string_view kPanel = R"cpp(auto layout() {
     return column("root"_id).children(scroll("panel"_id, sliderF("slider"_id), labelText("frames"_id)),
                                       label("note"_id, "面板嵌在页面内独立滚动，菜单栏固定在主窗口顶部。"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["panel"_id].height = 110.0f;)cpp";
 
@@ -37,9 +37,9 @@ win.events().emit(Mk::ThemeChanged{theme});
 // 主窗口换肤后，未单独设置主题的 Inspector 自动跟随。)";
 
 inline constexpr std::string_view kMultiWindow = R"(auto& engine = Mk::engine();
-auto gallery = engine.create<GalleryScreen>("Gallery");
-auto inspector = gallery.createChild<InspectorScreen>("Inspector", Mk::Floating().size(420, 640).center());
-bindGallery(gallery, inspector);
+Mk::Window<GalleryScreen> gallery;
+Mk::Window<InspectorScreen> inspector(gallery, Mk::Floating().size(420, 640).center());
+bindGallery(gallery.weak(), inspector.weak());
 gallery.show();
 inspector.show();
 return engine.run();)";
@@ -59,7 +59,7 @@ inline constexpr std::string_view kFnRender = R"cpp(auto layout() {
         drawWith("fnView"_id, [] { Mk::wg2::backend::ProgressBar(0.42f, {-1, 0}); }),
         label("note"_id, "上方进度条用 backend 绘制函数画出，由 FnWidget 节点挂入 wg2 布局。"));
 }
-using View = decltype(layout())::View;)cpp";
+)cpp";
 
 // 示例代码（atoms）：页面 Code 区展示用
 
@@ -71,9 +71,9 @@ inline constexpr std::string_view kTexts = R"cpp(auto layout() {
         bulletText("bullet2"_id), labelText("pair"_id),
         ellipsisLabel("ellipsis"_id), separatorText("section"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["colored"_id].text = "彩色文本";
 window["pair"_id].name = "属性";
@@ -85,12 +85,14 @@ namespace CounterUI {
         return column("root"_id).children(
             button("plain"_id, "普通按钮"), label("count"_id, "0"));
     }
-    using View = decltype(layout())::View;
+
 }
 struct Counter {
     int clicks{};
-    CounterUI::View window;
-    explicit Counter(Mk::window& w) : window(w.mountLayout(CounterUI::layout())) {
+    static constexpr auto title = "计数";
+    Mk::View<Counter> window;
+    auto layout() { return CounterUI::layout(); }
+    void init() {
         window["plain"_id].onClick([this] {
             window["count"_id].text = std::to_string(++clicks);
         });
@@ -102,9 +104,9 @@ inline constexpr std::string_view kInputText = R"cpp(auto layout() {
     return column("root"_id).children(inputText<128>("big"_id), labelText("echo"_id),
                                       inputText<64>("small"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["big"_id].setText("初始值");
 window["echo"_id].valueFn = [this] { return window["big"_id].c_str(); };)cpp";
@@ -115,9 +117,9 @@ inline constexpr std::string_view kInputNum = R"cpp(auto layout() {
                                       inputDouble("d"_id), inputInt2("iv2"_id),
                                       inputFloat2("fv2"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["i"_id].value = &iVal;
 window["f"_id].value = &fVal;)cpp";
@@ -128,9 +130,9 @@ inline constexpr std::string_view kDrag = R"cpp(auto layout() {
                                       sliderF("slideF"_id), sliderInt("slideI"_id),
                                       sliderAngle("slideA"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["dragF"_id].speed = 0.01f;
 window["slideF"_id].value = &volume;)cpp";
@@ -144,9 +146,9 @@ inline constexpr std::string_view kSelect = R"cpp(auto layout() {
                                       checkboxFlags("bit2"_id),
                                       checkboxFlags("bit3"_id), labelText("bits"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["check"_id].name = "静音";
 window["check"_id].checked = &mute;)cpp";
@@ -157,9 +159,9 @@ inline constexpr std::string_view kFeedback = R"cpp(auto layout() {
                                       plotLines("plot"_id), separator("sep"_id),
                                       separatorText("section"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["bar2"_id].fraction = &volume;)cpp";
 
@@ -168,9 +170,9 @@ inline constexpr std::string_view kColor = R"cpp(auto layout() {
     return column("root"_id).children(colorEdit3("rgb"_id), colorEdit4("rgba"_id),
                                       collapsing("collapsing"_id, row("pickRow"_id).children(colorPicker3("pick3"_id), colorPicker4("pick4"_id))));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["rgb"_id].color = &rgb;
 window["collapsing"_id]["pickRow"_id]["pick3"_id].color = &rgb;)cpp";
@@ -187,9 +189,9 @@ inline constexpr std::string_view kContainers = R"cpp(auto layout() {
         tree("tree"_id, label("leaf1"_id, ""), label("leaf2"_id, "")),
         scroll("sub"_id, label("subLabel"_id, "")));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["overlay"_id]["overlayOffset"_id].dxEm = 7.5f;)cpp";
 
@@ -203,9 +205,9 @@ inline constexpr std::string_view kTabBar = R"cpp(auto layout() {
                 tab("tab2"_id, label("text2"_id, "")), tabItemButton("cycle"_id))),
         label("foot"_id, "条与内容都从控件矩形推出坐标：不会跨列、也不会被左侧导航遮住。"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 auto& tabs = window["row"_id]["tabs"_id];
 tabs["tab1"_id].title = "页一";
@@ -215,9 +217,9 @@ inline constexpr std::string_view kTable = R"cpp(auto layout() {
     using namespace Mk::ui;
     return column("root"_id).children(textTable("data"_id), fnTable("fn"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["fn"_id].cell = [](int r, int c) { return std::format("{},{}", r, c); };)cpp";
 
@@ -232,9 +234,9 @@ inline constexpr std::string_view kBase = R"cpp(auto layout() {
         label("l4"_id, "运行时增删的部分使用 RuntimeList、RuntimeTabs 或 RuntimeGrid"),
         button("btn"_id, "点我看看行为"), labelText("clicks"_id));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["btn"_id].onClick([this] { ++clicks; });
 window["clicks"_id].valueFn = [this] { return std::to_string(clicks); };)cpp";
@@ -248,9 +250,9 @@ inline constexpr std::string_view kSplit = R"cpp(auto layout() {
         wrap("wrap"_id, label("wA"_id, ""), label("wB"_id, ""), label("wC"_id, ""), label("wD"_id, "")),
         grid("grid"_id, label("g00"_id, ""), label("g01"_id, ""), label("g02"_id, ""), label("g10"_id, ""), label("g11"_id, ""), label("g12"_id, "")));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 setStretch(window["splitH"_id]["sfB"_id], 2.0f);)cpp";
 
@@ -267,9 +269,9 @@ inline constexpr std::string_view kDeco = R"cpp(auto layout() {
         colored("styled"_id, button("styledBtn"_id, "")),
         button("disabled"_id, "禁用按钮（state.enabled=false）"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["tip"_id].text = "提示";
 window["indent"_id].amount = 24.0f;)cpp";
@@ -285,9 +287,9 @@ inline constexpr std::string_view kLayout = R"cpp(auto layout() {
             column("rightCol"_id).children(label("right"_id, "H 行右格"))),
         label("note"_id, "布局数据约束：子控件在父容器内，路径访问全程一致。"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 auto& left = window["row"_id]["col"_id];
 left["volume"_id].value = &volume;
@@ -298,7 +300,7 @@ auto layout() { return column("root"_id).margin(0).spacing(8).children(
     row("row"_id).children(button("a"_id, "左"), button("b"_id, "右")),
     label("note"_id, "随窗口宽度调整"));
 }
-using View = decltype(layout())::View;)";
+)";
 
 inline constexpr std::string_view kLayoutSize = R"cpp(auto layout() {
     using namespace Mk::ui;
@@ -310,9 +312,9 @@ inline constexpr std::string_view kLayoutSize = R"cpp(auto layout() {
                                 button("max"_id, "maxW = 120（可被压缩）")),
         label("note"_id, "在主题页切换字号 18/24，em 宽度会跟着变，像素值不变。"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 setSizeOverrides(window["row1"_id]["fixed"_id], {.fixedW = 170.0f});)cpp";
 
@@ -329,9 +331,9 @@ inline constexpr std::string_view kLayoutGrid = R"cpp(auto layout() {
         overlay("ov"_id).children(label("ovBase"_id, ""), offset("ovOff"_id, button("ovBtn"_id, ""))),
         label("note"_id, "复杂布局 = 这些容器随意嵌套，用 window[键][子键] 逐层访问。"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["grid"_id].cols = 3;
 window["ov"_id]["ovOff"_id].dxEm = 9.0f;)cpp";
@@ -346,9 +348,9 @@ inline constexpr std::string_view kLayoutRuntime = R"cpp(auto layout() {
         label("note"_id,
               "项是 Label<Id(\"item\")> 的实例（同一类型、不同 idname），由 AnyWidget 统一持有。"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["bar"_id]["del"_id].onClick([this] { window["zone"_id]["list"_id].removeLast(); });)cpp";
 
@@ -361,9 +363,9 @@ inline constexpr std::string_view kLayoutDynamic = R"cpp(auto layout() {
         row("body"_id).children(scroll("gridZone"_id, runtimeGrid("grid"_id)), scroll("tabZone"_id, runtimeTabs("tabs"_id))),
         label("note"_id, "两个容器都是 wg2 的动态层（AnyWidget 类型擦除），静态树其余部分完全不受影响。"));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["gridZone"_id]["grid"_id].cols = 2;)cpp";
 
@@ -377,9 +379,9 @@ inline constexpr std::string_view kPopup = R"cpp(auto layout() {
         label("note"_id, "模态弹窗阻挡主窗口交互，普通弹窗可随处关闭。"), popup("pop"_id, label("popText"_id, "")),
         popupModal("modal"_id, label("modalText"_id, ""), button("modalClose"_id, "")));
 }
-using View = decltype(layout())::View;
 
-// 屏幕成员 View window 挂载完成后，在构造函数体中绑定。
+
+// 视图就位后在 init() 中绑定。
 using namespace Mk::ui;
 window["buttons"_id]["popBtn"_id].onClick([this] { window["pop"_id].open = true; });)cpp";
 } // namespace gallery::snips

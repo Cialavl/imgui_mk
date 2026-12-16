@@ -1,6 +1,6 @@
 # 第 03 课　静态控件树与成员视图
 
-[配套程序](../modules/lesson03.cppm) 的构建目标是 `tutorial03`。本课用一个设置窗口说明，如何让构造函数和其他成员函数访问同一批控件。
+[配套程序](../modules/lesson03.cppm) 的构建目标是 `tutorial03`。本课用一个设置窗口说明，如何让`init()`和其他成员函数访问同一批控件。
 
 ## 3.1 在布局中声明路径
 
@@ -19,7 +19,6 @@ namespace SettingsUI {
                 button("save"_id, "保存"),
                 button("cancel"_id, "取消")));
     }
-    using View = decltype(layout())::View;
 }
 ```
 
@@ -29,12 +28,14 @@ namespace SettingsUI {
 
 ```cpp
 struct Settings {
-    SettingsUI::View window;
+    static constexpr auto title = "Settings";
+    Mk::View<Settings> window;
+    auto layout() { return SettingsUI::layout(); }
 
-    explicit Settings(Mk::window& w) : window(w.mountLayout(SettingsUI::layout())) {
+    void init() {
         using namespace Mk::ui;
         window["toolbar"_id]["save"_id].onClick([this] { saved(); });
-        window["toolbar"_id]["cancel"_id].onClick([this] { window.requestClose(); });
+        window["toolbar"_id]["cancel"_id].onClick([this] { window.close(); });
     }
 
     void saved() {
@@ -52,13 +53,13 @@ struct Settings {
 ```cpp
 int main() {
     auto& engine = Mk::engine();
-    auto screen = engine.create<Settings>("设置", 800, 480);
+    Mk::Window<Settings> screen(Mk::Floating{}.size(800, 480));
     screen.show();
     return engine.run();
 }
 ```
 
-窗口在绘制时复用同一份树。需要替换整块内容时保留 `window.slot()`，并保存 `replaceLayout` 返回的新视图。动态增删列表项见[第 10 课](lesson-10-bridges.md)。
+窗口在绘制时复用同一份树。通过控件属性改变显示状态。动态增删列表项见[第 10 课](lesson-10-bridges.md)。
 
 ## 练习
 

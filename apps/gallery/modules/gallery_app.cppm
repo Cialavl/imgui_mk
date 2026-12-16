@@ -35,7 +35,7 @@ struct MenuBar {
 	Mk::EventSubscription themeSubscription;
 
 	template<class Visitor> void visitChildren(Visitor visit) { visit(root); visit(about); }
-	void configure(Mk::window& win) {
+	void configure(Mk::WindowCore& win) {
 		Mk::EventBus& bus = win.events();
 
 		auto& file = root["menuFile"_id];
@@ -48,7 +48,7 @@ struct MenuBar {
 		exit_.name = "Exit";
 		exit_.onClick = [window = &win] {
 			if (window)
-				window->requestClose();
+				window->close();
 		};
 
 		auto& theme = root["menuTheme"_id];
@@ -102,7 +102,7 @@ struct StatusBar {
 	decltype(Mk::ui::part(statusLayout())) root{statusLayout()};
 	ui::ChromeSlot chromeSlot{};
 
-	void configure(Mk::window& win) {
+	void configure(Mk::WindowCore& win) {
 		root.marginY = 4;
 		root.paddingX = ui::backend::Style().windowPadding.x + 12;
 		root.border = true;

@@ -16,7 +16,7 @@
 | `mkui:window_layout` | `modules/window_layout.cppm` | 直接内容项、位置、行列布局与叠放 |
 | `mkui:controls` | `modules/controls_*.cppm` | 控件全集（原子/输入/显示/容器/复合/停靠，6 个分区） |
 | `mkui:events` | `modules/events.cppm` | `EventBus` / `ThemeChanged` |
-| `mkui:engine` | `modules/engine.cppm` | `engine()`、`WindowHandle`、`Sender<M>` |
+| `mkui:engine` | `modules/engine.cppm` | `engine()`、`Mk::WindowRef<T>`、`Sender<M>` |
 | `mkui:window` | `modules/window.cppm` | `window`、`WindowId`、`UiPoster` |
 | `mkui:util` | `modules/util.cppm` | `mk::string<N>`、i18n、动效、平台集成 |
 
@@ -24,13 +24,13 @@
 
 | 操作 | 公开接口 | 课程 |
 |---|---|---|
-| 创建根窗口 | `Mk::engine().create<T>(title, width, height)`，由 `T(Mk::window&)` 配置界面 | 00 |
-| 管理生命周期 | `show()`、`hide()`、`requestClose()`、`onCloseRequest`、`onClosing` | 01 |
+| 创建根窗口 | `Mk::Window<T> app;`，`T` 声明标题和 `layout()` | 00 |
+| 管理生命周期 | `show()`、`hide()`、`close()`、`onCloseRequest`、`onClosing` | 01 |
 | 注册逐帧逻辑 | `win.onFrame(fn)`、`requestFrame()`、`setContinuousRendering(bool)` | 02 |
-| 挂载和替换 | `win.mountLayout(spec[, placement])` 返回 `View`。用 `view.slot()` 调用 `replaceLayout`、`removeLayout` 和 `setPlacement` | 03 |
+| 装配窗口 | `Mk::View<T> window;` 在 `init()` 之前关联根 | 03 |
 | 调整字体和主题 | `setTheme`、`rescale`、`setAutoScaleFont` | 08 |
-| 创建子窗口 | `parent.createChild<T>(title, placement)`，使用 `Mk::Embedded` 或 `Mk::Floating` | 09 |
-| 检查窗口身份 | `handle.id()`、`handle.get()`、`handle.getWindow()`、`engine().getWindow(id)` | 09 |
+| 创建子窗口 | `Mk::Window<T> child(parent, Mk::Embedded::right(320));` | 09 |
+| 检查窗口身份 | `app.id()`、`app.weak()`、`Mk::engine().find<T>(id)` | 09 |
 | 跨线程消息 | 在 UI 线程取得 `handle.endpoint<Message>()` 后由工作线程调用 `post` | 09 |
 | 持久化 | 窗口矩形用 `saveLayout` 和 `loadLayout`。整树用 `setLayoutKey`、`saveWorkspace` 和 `restoreWorkspace` | 09 |
 | 事件循环 | `Mk::engine().run()`，全局退出用 `Mk::engine().quit()` | 00 |
@@ -42,12 +42,12 @@
 | 操作 | 写法 |
 |---|---|
 | 组合布局 | `column("root"_id).children(label("title"_id, "标题"), button("ok"_id, "确定"))` |
-| 声明视图 | 在区域的 `layout()` 定义之后声明 `using View = decltype(layout())::View;` |
-| 挂载 | 在初始化列表中写 `window(w.mountLayout(FormUI::layout()))`，成员类型为 `FormUI::View` |
+| 声明视图 | 窗口使用 `Mk::View<Form> window;`，组件使用 `Mk::View<TaskPanel> ui;` |
+| 挂载 | 窗口在 `layout()` 返回 `FormUI::layout()`，用 `init()` 配置回调 |
 | 读写控件 | `window["title"_id].text = "完成";`，嵌套布局逐层写下标。单独挂载的根用 `window.root()` |
 | 跨回调引用 | `auto weak = window["title"_id].weak();`，使用前检查 `weak.get()` |
-| 借用资源 | 在描述中使用 `.borrow(model)`，在控件上使用 `resource()` 和 `rebind(other)` |
-| 更新布局 | `slot()` 标识位置。替换后使用返回的新视图，旧视图的 `valid()` 为假 |
+| 借用资源 | `.bind("status"_id, model.status)`、`resource()` 和 `rebind(other)` |
+| 更新布局 | 受控属性按变化自动通知，借用字段在写入后调用 `invalidate()` |
 
 ## 基础类型（`mkui:types`）
 
@@ -132,7 +132,7 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 | `dpiScale()` / `scaledForMonitor(t)` | 主显示器缩放 / 按 DPI 派生主题 | 08 |
 | `FontScope{f}` | 字体作用域（构造压栈、析构弹栈） | 06 |
 | `defaultFont()/monoFont()/setMonoFontProvider(f)` | 默认字体 / 等宽字体链 | 08 |
-| `setExtraGlyphs(std::span<const Glyph>)/fontGlyphRanges()` | 追加字形范围（参数是 span，旧数组语义已改） | 08 |
+| `setExtraGlyphs(std::span<const Glyph>)/fontGlyphRanges()` | 追加字形范围 | 08 |
 | `setIconFont(f)/iconFont()/iconGlyph(cp)` | 图标字体与码点转 UTF-8 | 06 |
 | `loadTextureRGBA(span,w,h)/deleteTexture(t)/defaultTexture()/textureOr(t)` | 纹理上传/释放/默认棋盘 | 06 |
 | `color(Vec4)/color(ColorSlot)/toVec4(Color32)/withAlpha/mix` | 颜色工具 | 08 |
@@ -150,7 +150,7 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 | `setStretch(w,n)` / `sizeOf(w)` / `setSizeOverrides(w, size)` | 伸缩权重、只读尺寸和整份尺寸覆盖 | 07 |
 | `styleOf(w)/setStyle(w,WidgetStyle)/clearStyle(w)` | 只读局部样式、替换及清除 | 08 |
 | `property.get()` / `property = value` | 只读访问和受控赋值，挂载后按影响请求刷新 | 04 |
-| `setResource(w, ptr)` | 换绑借用资源并通知控件 | 04 |
+| `w.rebind(value)` | 换绑借用资源并通知控件 | 04 |
 | `requestFocus(w)/hasFocus(w)` | 键盘焦点 | 05 |
 | `itemStateOf(w)/wasEdited/wasActivated/wasDeactivated` | 最近一次绘制后的 item 状态 | 12 |
 | `Canvas::window()` | 当前窗口绘制列表的框架画布（`rectFilled/rect/line/circle/text/path*/pushClip`） | 04/12 |
@@ -190,8 +190,8 @@ SliderFlags/DragDropFlags/MultiSelectFlags/HoveredFlags/ButtonFlags`
 ## 生命周期约定
 
 1. 窗口持有控件树，屏幕保存成员视图。模型、数组和其他借用对象的寿命必须覆盖使用它们的控件和回调。
-2. 窗口可在运行期间创建。布局在挂载时装配一次，正常绘制时复用。关闭或替换内容后，旧节点引用立即失效。
+2. 窗口可在运行期间创建。布局在挂载时装配一次，正常绘制时复用。关闭后，旧节点引用立即失效。
 3. 对单个节点的延迟访问使用 `weak()`，跨窗口和后台任务传递消息。后台线程不使用控件、窗口指针或 `View`。
-4. 回调通过 `requestClose()` 发出关闭请求。需要读取最后的窗口状态时登记 `onClosing`。
+4. 回调通过 `close()` 发出关闭请求。需要读取最后的窗口状态时登记 `onClosing`。
 5. 在首窗创建前设置应用默认主题。离线夹具使用固定显示尺寸与字号，实机 DPI 另行检查。
 6. 自定义控件公开框架类型。原生 API 的调用留在后端实现单元。

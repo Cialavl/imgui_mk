@@ -16,29 +16,20 @@ struct RestoreContext {
 	~RestoreContext() { backend::SetCurrentContext(context); }
 };
 
-struct OwnedWindow {
-	window native;
-	OwnedWindow(WindowId id, std::string_view title, window* parent, ChildPlacement placement)
-		: native(id, title, parent, placement) {}
-	virtual ~OwnedWindow() = default;
-	virtual void* address(const std::type_info&) = 0;
-	virtual void destroyScreen() noexcept = 0;
-};
-
-template<class Screen>
-struct ScreenWindow final : OwnedWindow {
-	using OwnedWindow::OwnedWindow;
-	std::optional<Screen> screen;
-
-	void* address(const std::type_info& type) override {
-		return screen && type == typeid(Screen) ? &*screen : nullptr;
-	}
-	void destroyScreen() noexcept override { screen.reset(); }
+// 登记表管理平台和队列的寿命。运行中的业务实例归 Window<T>。
+struct Registration {
+	WindowCore native;
+	const std::type_info& type;
+	void* business;
+	std::shared_ptr<void> retiring;
+	Registration(WindowId id, std::string_view title, WindowCore* parent, ChildPlacement placement,
+			const std::type_info& tag, void* object)
+		: native(id, title, parent, placement), type(tag), business(object) {}
 };
 
 } // namespace wg2::detail
 
-template<class Screen> class WindowHandle;
+template<class Screen> class WindowRef;
 class EngineCore;
 EngineCore& engine();
 
@@ -47,7 +38,7 @@ class MainWindow final {
 public:
 	MainWindow(const MainWindow&) = delete;
 	MainWindow& operator=(const MainWindow&) = delete;
-	window* getWindow() const;
+	WindowCore* getWindow() const;
 	const wg2::Theme& defaultTheme() const { return theme_; }
 	wg2::Theme theme() const;
 	wg2::Theme::Tokens palette() const { return palette_.value_or(theme_.tokens()); }
@@ -62,7 +53,7 @@ public:
 
 private:
 	friend class EngineCore;
-	friend class window;
+	friend class WindowCore;
 	MainWindow() = default;
 	WindowId id_{};
 	wg2::Theme theme_{};
@@ -78,19 +69,15 @@ public:
 	~EngineCore();
 	MainWindow& mainWindow() { checkThread(); return mainWindow_; }
 
-	template<class Screen>
-	[[nodiscard]] WindowHandle<Screen> create(std::string name, int width = 960, int height = 640) {
-		return make<Screen>(std::move(name), {}, Floating{}.size(width, height));
-	}
 	NodeView node() { return NodeView(this); }
 
 	template<class Screen>
 	Screen* find(WindowId id) const {
 		auto* entry = lookup(id);
-		return entry ? static_cast<Screen*>(entry->address(typeid(Screen))) : nullptr;
+		return entry && entry->type == typeid(Screen) ? static_cast<Screen*>(entry->business) : nullptr;
 	}
 
-	window* getWindow(WindowId id) const;
+	WindowCore* getWindow(WindowId id) const;
 	void quit();
 	int run();
 
@@ -99,10 +86,11 @@ private:
 	friend const std::vector<wg2::Glyph>& wg2::fontGlyphRanges();
 	friend class MainWindow;
 	friend class NodeView;
-	template<class> friend class WindowHandle;
-	template<class Screen>
-	WindowHandle<Screen> make(std::string name, WindowId parent, ChildPlacement placement) {
-		static_assert(std::constructible_from<Screen, window&>, "MKUI requires explicit T(Mk::window&)");
+	template<class> friend class Window;
+	void retire(WindowId, std::shared_ptr<void>) noexcept;
+
+	template<class Screen, class Mount>
+	WindowRef<Screen> enroll(Screen& screen, std::string_view name, WindowId parent, ChildPlacement placement, Mount mount) {
 		checkThread();
 		auto* host = getWindow(parent);
 		if (parent && !host) throw std::invalid_argument("MKUI: invalid parent window");
@@ -110,22 +98,20 @@ private:
 			throw std::invalid_argument("MKUI: invalid window placement");
 		wg2::detail::RestoreContext restore;
 		auto id = reserve();
-		std::unique_ptr<wg2::detail::ScreenWindow<Screen>> instance;
+		std::unique_ptr<wg2::detail::Registration> instance;
 		std::string_view phase = "native host";
 		try {
-			instance = std::make_unique<wg2::detail::ScreenWindow<Screen>>(id, name, host, placement);
+			instance = std::make_unique<wg2::detail::Registration>(id, name, host, placement, typeid(Screen), &screen);
 			auto& w = instance->native;
 			if (!w.valid()) throw std::runtime_error("window or renderer initialization failed");
 			w.setAutoScaleFont(true);
-			phase = "constructor";
+			phase = "layout";
 			struct DomainGuard {
 				const void* previous;
-				~DomainGuard() { window::Impl::setDomain(previous); }
-			} domain{window::Impl::setDomain(&w)};
+				~DomainGuard() { WindowCore::Impl::setDomain(previous); }
+			} domain{WindowCore::Impl::setDomain(&w)};
 			const auto initialAppearance = appearanceVersion_;
-			instance->screen.emplace(w);
-			phase = "mount";
-			w.m_Impl->commit();
+			mount(w);
 			if (w.shouldClose()) throw std::runtime_error("closed during initialization");
 			// 构造期直接修改 mainWindow() 时，本窗口还未加入注册表。
 			if (initialAppearance != appearanceVersion_) {
@@ -138,7 +124,7 @@ private:
 			publish(id, parent, instance.get());
 			slots_[id.slot].owner = std::move(instance);
 			slots_[id.slot].reserved = false;
-			return WindowHandle<Screen>(id, std::move(poster));
+			return WindowRef<Screen>(id, std::move(poster));
 		} catch (...) {
 			if (instance) discard(id, std::move(instance));
 			slots_[id.slot].reserved = false;
@@ -146,7 +132,7 @@ private:
 		}
 	}
 	EngineCore() = default;
-	using Owned = wg2::detail::OwnedWindow;
+	using Owned = wg2::detail::Registration;
 	struct Slot {
 		std::uint64_t generation = 0;
 		bool reserved{};
@@ -163,7 +149,7 @@ private:
 	MainWindow mainWindow_;
 	std::uint64_t appearanceVersion_{};
 	bool quitting_{};
-	wg2::detail::WindowLoop<window::Impl> loop_;
+	wg2::detail::WindowLoop<WindowCore::Impl> loop_;
 	std::vector<Slot> slots_;
 	const std::thread::id uiThread_ = std::this_thread::get_id();
 };
@@ -181,7 +167,7 @@ public:
 		} catch (...) { return false; }
 	}
 private:
-	template<class> friend class WindowHandle;
+	template<class> friend class WindowRef;
 	using Dispatch = void (*)(WindowId, Message&&);
 	Sender(WindowId id, UiPoster poster, Dispatch fn) : id_(id), poster_(std::move(poster)), dispatch_(fn) {}
 	WindowId id_{};
@@ -190,16 +176,16 @@ private:
 };
 
 template<class Screen>
-class WindowHandle {
+class WindowRef {
 public:
-	WindowHandle() = default;
+	WindowRef() = default;
 	WindowId id() const { return id_; }
 	Screen* get() const { return engine().find<Screen>(id_); }
 	explicit operator bool() const { return get() != nullptr; }
-	window* getWindow() const { return engine().getWindow(id_); }
+	WindowCore* getWindow() const { return engine().getWindow(id_); }
 	void show() const { if (auto* w = getWindow()) w->show(); }
 	void hide() const { if (auto* w = getWindow()) w->hide(); }
-	void requestClose() const { if (auto* w = getWindow()) w->requestClose(); }
+	void close() const { if (auto* w = getWindow()) w->close(); }
 	template<class Message>
 	requires requires(Screen& s, Message m) { s.onMessage(std::move(m)); }
 	Sender<Message> endpoint() const {
@@ -207,11 +193,6 @@ public:
 		return {id_, poster_, [](WindowId id, Message&& msg) {
 			if (auto* s = engine().find<Screen>(id)) s->onMessage(std::move(msg));
 		}};
-	}
-	template<class Child>
-	[[nodiscard]] WindowHandle<Child> createChild(std::string title, ChildPlacement placement) const {
-		if (!get()) throw std::invalid_argument("MKUI: invalid parent window");
-		return engine().make<Child>(std::move(title), id_, placement);
 	}
 	void floatOut(Floating options = {}) const {
 		if (auto* w = getWindow()) w->m_Impl->transition(options);
@@ -221,9 +202,63 @@ public:
 	}
 private:
 	friend class EngineCore;
-	WindowHandle(WindowId id, UiPoster poster) : id_(id), poster_(std::move(poster)) {}
+	WindowRef(WindowId id, UiPoster poster) : id_(id), poster_(std::move(poster)) {}
 	WindowId id_{};
 	UiPoster poster_;
+};
+
+// 唯一的窗口创建入口。组件与窗口共用 View，业务对象的生命周期由包装器控制。
+template<class Screen>
+class Window final {
+	std::shared_ptr<Screen> object_;
+	View<Screen> view_;
+	WindowRef<Screen> ref_;
+
+	void open(WindowId parent, ChildPlacement placement) {
+		auto& screen = *object_;
+		ref_ = engine().enroll(screen, screen.title, parent, placement, [&](WindowCore& core) {
+			core.assemble(screen.layout(), view_);
+			if constexpr (requires { screen.window; }) screen.window = view_;
+			core.m_Impl->commit();
+			if constexpr (requires { screen.init(); }) screen.init();
+		});
+	}
+public:
+	template<class... Args> requires std::constructible_from<Screen, Args...>
+	explicit Window(Args&&... args) : object_(std::make_shared<Screen>(std::forward<Args>(args)...)) {
+		open({}, Floating{});
+	}
+	template<class... Args> requires std::constructible_from<Screen, Args...>
+	explicit Window(Floating options, Args&&... args)
+		: object_(std::make_shared<Screen>(std::forward<Args>(args)...)) {
+		open({}, options);
+	}
+	template<class Parent, class... Args> requires std::constructible_from<Screen, Args...>
+	Window(const Window<Parent>& parent, ChildPlacement placement, Args&&... args)
+		: object_(std::make_shared<Screen>(std::forward<Args>(args)...)) {
+		open(parent.id(), placement);
+	}
+	Window(const Window&) = delete;
+	Window& operator=(const Window&) = delete;
+	~Window() { engine().retire(id(), std::move(object_)); }
+
+	WindowRef<Screen> weak() const { return ref_; }
+	Screen* operator->() const noexcept { return object_.get(); }
+	Screen& business() { return *object_; }
+	WindowId id() const { return ref_.id(); }
+	explicit operator bool() const { return static_cast<bool>(ref_); }
+	WindowCore& host() const { return view_.host(); }
+	void show() const { ref_.show(); }
+	void hide() const { ref_.hide(); }
+	void close() const { ref_.close(); }
+	bool visible() const { auto* w = ref_.getWindow(); return w && w->visible(); }
+	void setTitle(std::string title) { view_.setTitle(std::move(title)); }
+	void floatOut(Floating options = {}) { ref_.floatOut(options); }
+	void dock(Embedded placement) { ref_.dock(placement); }
+	template<class M> Sender<M> endpoint() const { return ref_.template endpoint<M>(); }
+	template<wg2::FixedString Key>
+	decltype(auto) operator[](wg2::IdTag<Key> key) const { return view_[key]; }
+	decltype(auto) root() const { return view_.root(); }
 };
 
 } // namespace Mk

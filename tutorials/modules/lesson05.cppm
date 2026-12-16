@@ -33,7 +33,6 @@ auto layout() {
 		dragF("advDrag"_id),
 		labelText("ltFrame"_id));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson05 {
@@ -43,10 +42,12 @@ struct Lesson05 {
 	const std::string longPath =
 		"C:\\Examples\\Documents\\projects\\very\\deep\\dir\\file.txt";
 	// 原 When<danger> / When<adv> 包装删除：子控件直接进树，显隐用 setVisibleFn
-	Lesson05UI::View window;
+	static constexpr auto title = "教程05：组合与装饰件";
+	Mk::View<Lesson05> window;
+	auto layout() { return Lesson05UI::layout(); }
 
-	explicit Lesson05(Mk::window& win) : window(win.mountLayout(Lesson05UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		window["sec1"_id].name = "disabled vs 显隐";
 		window["row1"_id]["mute"_id].name = "静音";
 		window["row1"_id]["mute"_id].checked = &mute;
@@ -98,7 +99,7 @@ struct Lesson05 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson05>("教程05：组合与装饰件", 1280, 800);
+	Mk::Window<Lesson05> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

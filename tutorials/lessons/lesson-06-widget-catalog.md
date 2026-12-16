@@ -10,7 +10,7 @@
 
 ## 布局
 
-下列配置片段放在屏幕构造函数内，使用 `CatalogUI::View window` 和 `using namespace Mk::ui;`。数值、布尔值、表头和行数据由屏幕成员保存。
+下列配置片段放在屏幕`init()`内，使用 `Mk::View<Catalog> window` 和 `using namespace Mk::ui;`。数值、布尔值、表头和行数据由屏幕成员保存。
 
 ```cpp
 namespace CatalogUI {
@@ -31,7 +31,6 @@ namespace CatalogUI {
             popupModal("modal"_id, label("ml"_id, "模态内容")),
             textTable("tt"_id), fnTable("ft"_id));
     }
-    using View = decltype(layout())::View;
 }
 ```
 
@@ -129,7 +128,7 @@ modal.windowOpen = &modalOpen;   // 非空：显示原生关闭钮并回写
 const char* const kHeaders[] = {"名称", "数值"};
 std::vector<std::vector<std::string>> rows = {{"alpha", "1"}, {"beta", "2"}};
 
-// 构造函数中绑定表格。
+// `init()` 中绑定表格。
 auto& tt = window["tt"_id];
 tt.headers = kHeaders;         // const char* const*
 tt.headerCount = 2;

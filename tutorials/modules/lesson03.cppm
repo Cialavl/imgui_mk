@@ -28,7 +28,6 @@ auto layout() {
 			checkBox("mute"_id)),
 		scroll("listwin"_id, runtimeList("list"_id)));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson03 {
@@ -37,10 +36,12 @@ struct Lesson03 {
 	float volume = 0.6f;
 	bool mute = false, showSettings = true;
 	// 原 When<settings> 包装删除：设置组直接进树，显隐由 setVisibleFn 谓词决定
-	Lesson03UI::View window;
+	static constexpr auto title = "教程03：wg2 对象树";
+	Mk::View<Lesson03> window;
+	auto layout() { return Lesson03UI::layout(); }
 
-	explicit Lesson03(Mk::window& win) : window(win.mountLayout(Lesson03UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		auto& list = window["listwin"_id]["list"_id];
 		auto& settingsGroup = window["settingsGroup"_id];
 
@@ -83,7 +84,7 @@ struct Lesson03 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson03>("教程03：wg2 对象树", 1280, 800);
+	Mk::Window<Lesson03> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

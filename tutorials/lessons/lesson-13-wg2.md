@@ -20,11 +20,10 @@ auto layout() {
 			checkBox("mute"_id)),
 		scroll("listwin"_id, runtimeList("list"_id)));
 }
-using View = decltype(layout())::View;
 }
 ```
 
-在屏幕中声明 `Lesson13UI::View window`，用 `window(win.mountLayout(Lesson13UI::layout()))` 初始化。构造函数体中可以按路径设置属性。
+声明 `Mk::View<Lesson13> window;` 并让 `layout()` 返回 `Lesson13UI::layout()`。在 `init()` 中可以按路径设置属性。
 
 ```cpp
 using namespace Mk::ui;
@@ -55,7 +54,7 @@ window["toolbar"_id]["del"_id].onClick = [&] {
 
 ```cpp
 auto& engine = Mk::engine();
-auto screen = engine.create<Lesson13>("教程13", 1280, 800);
+Mk::Window<Lesson13> screen(Mk::Floating{}.size(1280, 800));
 screen.show();
 return engine.run();
 ```

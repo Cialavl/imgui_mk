@@ -4,12 +4,12 @@
 
 ## 创建、显示和关闭
 
-屏幕在 `explicit Lesson01(Mk::window& win)` 内挂载布局并保存 `Lesson01UI::View window` 并显式登记回调。引擎在构造完成后绑定树，随后发布窗口句柄。窗口初始隐藏，由调用方调用 `show()`。显示与隐藏可重复发生，控件与回调只需要配置一次。
+业务结构体实现 `layout()`，框架关联 `Mk::View<Lesson01> window` 后执行 `init()`。窗口初始隐藏，由调用方调用 `show()`。显示与隐藏可重复发生，控件与回调只需要配置一次。
 
 ```cpp
-explicit Lesson01(Mk::window& win) : window(win.mountLayout(Lesson01UI::layout())) {
+void init() {
     using namespace Mk::ui;
-    window["requestClose"_id].onClick([this] { window.requestClose(); });
+    window["close"_id].onClick([this] { window.close(); });
     window.onCloseRequest([this] {
         return vetoMode ? Mk::CloseAction::Reject : Mk::CloseAction::Close;
     });
@@ -22,7 +22,7 @@ explicit Lesson01(Mk::window& win) : window(win.mountLayout(Lesson01UI::layout()
 | `Hide` | 暂停绘制，保留数据与消息队列，可再次显示 |
 | `Close` | 停止新投递，取消未开始的任务，按子先父后清理 |
 
-需要观察显示、隐藏和尺寸变化时，分别登记 `onShow`、`onHide`、`onResize`。`onClosing` 只在确定关闭后调用，此时可以读取窗口布局。已关闭的 `WindowHandle` 不会指向复用槽位的新实例。
+需要观察显示、隐藏和尺寸变化时，分别登记 `onShow`、`onHide`、`onResize`。`onClosing` 只在确定关闭后调用，此时可以读取窗口布局。已关闭的 `Mk::WindowRef<T>` 不会指向复用槽位的新实例。
 
 ## 练习
 

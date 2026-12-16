@@ -42,21 +42,22 @@ namespace Lesson12UI {
 auto layout() {
 	using namespace Mk::ui;
 	return column("root"_id).children(
-		component("badge1"_id, [] { return BadgeRow{}; }),
-		component("badge2"_id, [] { return BadgeRow{}; }),
+		customWidget("badge1"_id, [] { return BadgeRow{}; }),
+		customWidget("badge2"_id, [] { return BadgeRow{}; }),
 		row("row"_id).children(
 			button("click"_id, ""),
 			labelText("clicks"_id)),
 		label("note"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson12 {
 	int clicks = 0;
-	Lesson12UI::View window;
+	static constexpr auto title = "教程12：自定义控件";
+	Mk::View<Lesson12> window;
+	auto layout() { return Lesson12UI::layout(); }
 
-	explicit Lesson12(Mk::window& win) : window(win.mountLayout(Lesson12UI::layout())) {
+	void init() {
 		window["badge1"_id].badgeRef().text = "[核心]";
 		window["badge1"_id].textRef().text = "自定义控件就是普通 struct，无需继承";
 		window["badge2"_id].badgeRef().text = "[提示]";
@@ -74,7 +75,7 @@ struct Lesson12 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson12>("教程12：自定义控件", 1100, 760);
+	Mk::Window<Lesson12> screen(Mk::Floating{}.size(1100, 760));
 	screen.show();
 	return engine.run();
 }

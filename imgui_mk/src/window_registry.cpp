@@ -20,12 +20,12 @@ EngineCore& engine() {
 	return core;
 }
 
-// 旧的自由函数与主窗口共用同一份配置。
+// 全局主题和主窗口共用一份配置。
 const wg2::Theme& wg2::defaultTheme() { return engine().mainWindow().defaultTheme(); }
 void wg2::setDefaultTheme(const Theme& theme) { engine().mainWindow().setDefaultTheme(theme); }
 void wg2::setExtraGlyphs(std::span<const Glyph> ranges) { engine().mainWindow().setExtraGlyphs(ranges); }
 
-window* MainWindow::getWindow() const { return engine().getWindow(id_); }
+WindowCore* MainWindow::getWindow() const { return engine().getWindow(id_); }
 
 wg2::Theme MainWindow::theme() const {
 	return palette_ ? theme_.withPalette(*palette_) : theme_;
@@ -89,9 +89,9 @@ void EngineCore::appearanceChanged(Change change) {
 	}
 }
 
-bool window::isMain() const { return engine().mainWindow().id_ == id_; }
+bool WindowCore::isMain() const { return engine().mainWindow().id_ == id_; }
 
-wg2::Theme window::theme() const {
+wg2::Theme WindowCore::theme() const {
 	const auto& main = engine().mainWindow();
 	auto result = theme_.value_or(main.theme_);
 	result.fontSize = fontSize_.value_or(main.theme_.fontSize);
@@ -99,14 +99,14 @@ wg2::Theme window::theme() const {
 	return colors ? result.withPalette(*colors) : result;
 }
 
-wg2::Theme::Tokens window::palette() const { return theme().tokens(); }
+wg2::Theme::Tokens WindowCore::palette() const { return theme().tokens(); }
 
-std::span<const wg2::Glyph> window::extraGlyphs() const {
+std::span<const wg2::Glyph> WindowCore::extraGlyphs() const {
 	if (glyphs_) return *glyphs_;
 	return engine().mainWindow().extraGlyphs();
 }
 
-void window::setDefaultTheme(const wg2::Theme& theme) {
+void WindowCore::setDefaultTheme(const wg2::Theme& theme) {
 	if (isMain()) return engine().mainWindow().setDefaultTheme(theme);
 	theme_ = theme;
 	fontSize_ = theme.fontSize;
@@ -114,50 +114,50 @@ void window::setDefaultTheme(const wg2::Theme& theme) {
 	m_Impl->requestRescale(theme.fontSize);
 }
 
-void window::setTheme(const wg2::Theme& theme) {
+void WindowCore::setTheme(const wg2::Theme& theme) {
 	if (isMain()) return engine().mainWindow().setTheme(theme);
 	theme_ = theme;
 	m_Impl->refreshTheme();
 }
 
-void window::setPalette(const wg2::Theme::Tokens& palette) {
+void WindowCore::setPalette(const wg2::Theme::Tokens& palette) {
 	if (isMain()) return engine().mainWindow().setPalette(palette);
 	palette_ = palette;
 	m_Impl->refreshTheme();
 }
 
-void window::setExtraGlyphs(std::span<const wg2::Glyph> ranges) {
+void WindowCore::setExtraGlyphs(std::span<const wg2::Glyph> ranges) {
 	if (isMain()) return engine().mainWindow().setExtraGlyphs(ranges);
 	glyphs_ = copyGlyphPairs(ranges);
 	m_Impl->refreshGlyphs();
 }
 
-void window::rescale(float fontSize) {
+void WindowCore::rescale(float fontSize) {
 	if (fontSize <= 0) return;
 	if (isMain()) return engine().mainWindow().rescale(fontSize);
 	fontSize_ = fontSize;
 	m_Impl->requestRescale(fontSize);
 }
 
-void window::resetTheme() {
+void WindowCore::resetTheme() {
 	if (isMain()) return setTheme(wg2::Theme::dark());
 	theme_.reset();
 	m_Impl->refreshTheme();
 }
 
-void window::resetPalette() {
+void WindowCore::resetPalette() {
 	if (isMain()) return engine().mainWindow().resetPalette();
 	palette_.reset();
 	m_Impl->refreshTheme();
 }
 
-void window::resetExtraGlyphs() {
+void WindowCore::resetExtraGlyphs() {
 	if (isMain()) return setExtraGlyphs({});
 	glyphs_.reset();
 	m_Impl->refreshGlyphs();
 }
 
-void window::resetFontSize() {
+void WindowCore::resetFontSize() {
 	if (isMain()) return rescale(wg2::Theme::dark().fontSize);
 	fontSize_.reset();
 	m_Impl->requestRescale(engine().mainWindow().theme_.fontSize);
@@ -184,7 +184,7 @@ EngineCore::Owned* EngineCore::lookup(WindowId id) const {
 	return slot.owner.get();
 }
 
-window* EngineCore::getWindow(WindowId id) const {
+WindowCore* EngineCore::getWindow(WindowId id) const {
 	auto* instance = lookup(id);
 	return instance ? &instance->native : nullptr;
 }
@@ -203,12 +203,25 @@ void EngineCore::bindLifetime(WindowId id, Owned* instance) {
 	auto& impl = instance->native.m_Impl;
 	impl->hooks().unmount = [instance] {
 		instance->native.events().clear();
-		instance->destroyScreen();
+		instance->business = nullptr;
+		instance->retiring.reset();
 	};
 	impl->hooks().released = [this, id] {
 		if (mainWindow_.id_ == id) mainWindow_.id_ = {};
 		auto retired = std::move(slots_[id.slot].owner);
 	};
+}
+
+void EngineCore::retire(WindowId id, std::shared_ptr<void> object) noexcept {
+	if (!id || id.slot >= slots_.size()) return;
+	auto& slot = slots_[id.slot];
+	if (slot.generation != id.generation || !slot.owner || !slot.owner->business) return;
+	// 回调里释放外层对象时，将业务寿命延长至安全解绑点。
+	auto impl = slot.owner->native.m_Impl;
+	slot.owner->retiring = std::move(object);
+	slot.owner->business = nullptr;
+	impl->beginClose();
+	if (!wg2::detail::runningUiLoop) impl->finishClose();
 }
 
 void EngineCore::discard(WindowId id, std::unique_ptr<Owned> failed) {
@@ -249,7 +262,7 @@ void EngineCore::quit() {
 	if (quitting_) return;
 	quitting_ = true;
 	struct Reset { bool& flag; ~Reset() { flag = false; } } reset{quitting_};
-	std::vector<std::shared_ptr<window::Impl>> roots;
+	std::vector<std::shared_ptr<WindowCore::Impl>> roots;
 	for (const auto& slot : slots_) {
 		if (slot.owner && slot.owner->native.isRoot() && !slot.owner->native.shouldClose())
 			roots.push_back(slot.owner->native.m_Impl);

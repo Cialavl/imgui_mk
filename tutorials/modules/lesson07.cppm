@@ -33,13 +33,14 @@ auto layout() {
 			label("ovText"_id, ""),
 			offset("ovOff"_id, button("ovBtn"_id, ""))));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson07 {
-	Lesson07UI::View window;
+	static constexpr auto title = "教程07：布局";
+	Mk::View<Lesson07> window;
+	auto layout() { return Lesson07UI::layout(); }
 
-	explicit Lesson07(Mk::window& win) : window(win.mountLayout(Lesson07UI::layout())) {
+	void init() {
 		window["note1"_id].text = "HBox：固定宽 220 + 剩余空间给 stretch";
 		window["rowA"_id]["fixedBtn"_id].label = "固定 220";
 		setSizeOverrides(window["rowA"_id]["fixedBtn"_id], {.fixedW = 220.0f});   // 原 .state.size.fixedW
@@ -78,7 +79,7 @@ struct Lesson07 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson07>("教程07：布局", 1280, 800);
+	Mk::Window<Lesson07> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

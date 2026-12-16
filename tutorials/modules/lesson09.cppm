@@ -21,15 +21,16 @@ auto layout() {
 		sliderF("vol"_id),
 		button("show"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct Dashboard {
 	AppState state;
 	Mk::WindowId inspector;
-	DashboardUI::View window;
+	static constexpr auto title = "教程09：多窗口";
+	Mk::View<Dashboard> window;
+	auto layout() { return DashboardUI::layout(); }
 
-	explicit Dashboard(Mk::window& win) : window(win.mountLayout(DashboardUI::layout())) {
+	void init() {
 		window["intro"_id].text = "检查器关闭时隐藏，主窗口关闭时两者一起退出。";
 		window["stats"_id].name = "主窗口统计";
 		window["stats"_id].valueFn = [this] {
@@ -59,14 +60,16 @@ auto layout() {
 		labelText("stats"_id),
 		progressBar("bar"_id));
 }
-using View = decltype(layout())::View;
 }
 
 struct Inspector {
 	Mk::WindowId owner;
-	InspectorUI::View window;
+	static constexpr auto title = "检查器";
+	Mk::View<Inspector> window;
+	auto layout() { return InspectorUI::layout(); }
 
-	explicit Inspector(Mk::window& win) : window(win.mountLayout(InspectorUI::layout())) {
+	void init() {
+		auto& win = window.host();
 		win.onCloseRequest([this] { return onCloseRequest(); });
 		window["title"_id].text = "检查器读取主窗口的状态";
 		window["stats"_id].name = "状态";
@@ -86,10 +89,10 @@ struct Inspector {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto main = engine.create<Dashboard>("教程09：多窗口", 1100, 800);
-	auto inspector = main.createChild<Inspector>("检查器", Mk::Floating().size(460, 640).center());
-	main.get()->inspector = inspector.id();
-	inspector.get()->owner = main.id();
+	Mk::Window<Dashboard> main(Mk::Floating{}.size(1100, 800));
+	Mk::Window<Inspector> inspector(main, Mk::Floating().size(460, 640).center());
+	main->inspector = inspector.id();
+	inspector->owner = main.id();
 	main.show();
 	inspector.show();
 	return engine.run();

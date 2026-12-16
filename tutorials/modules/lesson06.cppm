@@ -51,7 +51,6 @@ auto layout() {
 			button("openPopup"_id, ""),
 			popup("popup"_id, label("popupText"_id, "")))));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson06 {
@@ -62,10 +61,12 @@ struct Lesson06 {
 	std::vector<float> plot = std::vector<float>(64, 0.5f);
 	const char* headers[2] = {"名称", "数值"};
 	std::vector<std::vector<std::string>> rows = {{"alpha", "1"}, {"beta", "2"}};
-	Lesson06UI::View window;
+	static constexpr auto title = "教程06：控件目录";
+	Mk::View<Lesson06> window;
+	auto layout() { return Lesson06UI::layout(); }
 
-	explicit Lesson06(Mk::window& win) : window(win.mountLayout(Lesson06UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		auto& list = window["catalog"_id]["list"_id];
 		auto& popup = list["popup"_id];
 
@@ -141,7 +142,7 @@ struct Lesson06 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson06>("教程06：控件目录", 1280, 900);
+	Mk::Window<Lesson06> screen(Mk::Floating{}.size(1280, 900));
 	screen.show();
 	return engine.run();
 }

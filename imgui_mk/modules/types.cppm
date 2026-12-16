@@ -8,7 +8,9 @@ import std;
 // 其它分区声明、由 src/ 下的实现单元完成调用。
 
 export namespace Mk {
-class window;
+class WindowCore;
+template<class T> class View;
+template<class T> class Window;
 class EngineCore;
 
 struct WindowId {
@@ -73,18 +75,18 @@ class NodeView {
 public:
 	NodeView() = default;
 	explicit NodeView(wg2::Chrome* node) : node_(node) {}
-	explicit NodeView(Mk::window* w) : window_(w) {}
+	explicit NodeView(Mk::WindowCore* w) : window_(w) {}
 	explicit NodeView(EngineCore* e) : engine_(e) {}
 	explicit operator bool() const;
 	NodeKind kind() const;
 	NodeView parent() const;
-	Mk::window* window() const;
-	Mk::window* rootWindow() const;
+	Mk::WindowCore* window() const;
+	Mk::WindowCore* rootWindow() const;
 	void visitChildren(const std::function<void(NodeView)>& visitor) const;
 	const void* address() const;
 private:
 	wg2::Chrome* node_{};
-	Mk::window* window_{};
+	Mk::WindowCore* window_{};
 	EngineCore* engine_{};
 };
 }
@@ -542,7 +544,7 @@ struct ChromeCold {
 
 struct Chrome {
 	// 仅借用已挂载对象。静态节点无需单独分配拓扑或样式数据。
-	Mk::window* owner{};
+	Mk::WindowCore* owner{};
 	Chrome* parent{};
 	Chrome* first{};
 	Chrome* next{};
@@ -602,6 +604,11 @@ struct Chrome {
 	bool hasCold() const { return cold != nullptr; }
 	void invalidateWeak() noexcept {
 		if (cold) cold->lifetime.token.reset();
+	}
+	WeakNode<void> weakAddress(void* root) {
+		auto& token = ensureCold().lifetime.token;
+		if (!token) token = std::make_shared<char>();
+		return {token, root};
 	}
 	template<class T> WeakNode<T> weak(T& node) {
 		auto& token = ensureCold().lifetime.token;
@@ -805,15 +812,23 @@ using EnabledFlag = ChromeFlag<&Chrome::enabled, Dirty::Paint>;
 using VisibleFlag = ChromeFlag<&Chrome::visible, Dirty::MeasureLayout>;
 
 // 控件只借用应用对象。
+template<class... R> struct MultiResources {};
+template<class T, class... R>
+using ResourcePack = std::conditional_t<sizeof...(R) == 0, T, MultiResources<T, R...>>;
+
 template<class R>
 struct WidgetResource {
 	using ResourceType = R;
 	static_assert(std::is_object_v<R> && !std::is_pointer_v<R>,
 		"MKUI resource must be an object type, not a pointer or reference");
 	R* resource() const noexcept { return borrowed_; }
+	void invalidate(this auto& self) {
+		self.chromeSlot.chrome.invalidate(Dirty::MeasureLayout);
+	}
 	template<class T> requires std::convertible_to<T*, R*>
 	void rebind(this auto& self, T& value) {
-		self.borrowed_ = &value;
+		if (self.borrowed_ == std::addressof(value)) return;
+		self.borrowed_ = std::addressof(value);
 		self.chromeSlot.chrome.invalidate(Dirty::MeasureLayout);
 	}
 	void detachResource() noexcept { borrowed_ = nullptr; }
@@ -821,6 +836,23 @@ private:
 	R* borrowed_ = nullptr;
 };
 
+template<class... R>
+struct WidgetResource<MultiResources<R...>> {
+	template<class T> requires ((std::size_t(std::same_as<T, R>) + ...) == 1)
+	T* resource() const noexcept { return std::get<T*>(sources_); }
+	template<std::size_t Index> auto resource() const noexcept { return std::get<Index>(sources_); }
+	template<class... V> requires (sizeof...(V) == sizeof...(R) && (std::convertible_to<V*, R*> && ...))
+	void rebind(this auto& self, V&... values) {
+		auto next = std::tuple<R*...>{std::addressof(values)...};
+		if (self.sources_ == next) return;
+		self.sources_ = next;
+		self.invalidate();
+	}
+	void invalidate(this auto& self) { self.chromeSlot.chrome.invalidate(Dirty::MeasureLayout); }
+	void detachResource() noexcept { sources_ = {}; }
+private:
+	std::tuple<R*...> sources_{};
+};
 template<>
 struct WidgetResource<void> {};
 
@@ -848,6 +880,14 @@ template<FixedString Key, class W>
 constexpr W& widgetRef(ComponentStorage<Key, W>& slot) { return *slot.value; }
 template<FixedString Key, class W>
 constexpr const W& widgetRef(const ComponentStorage<Key, W>& slot) { return *slot.value; }
+
+// 渲染使用承载节点，业务下标取得该位置的组件实例。
+template<class W>
+constexpr decltype(auto) accessNode(W& storage) {
+	auto& object = widgetRef(storage);
+	if constexpr (requires { object.panelObject(); }) return object.panelObject();
+	else return (object);
+}
 
 template<class W>
 concept HasChromeSlot = requires(W& w) {

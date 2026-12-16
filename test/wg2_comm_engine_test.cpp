@@ -13,8 +13,8 @@ using wg2test::LoopImpl;
 TEST(Wg2Comm, SingleEngineOwnsAllScreens) {
 	EXPECT_EQ(&Mk::engine(), &Mk::engine());
 	static_assert(!std::is_copy_constructible_v<Mk::EngineCore>);
-	static_assert(!std::is_constructible_v<Mk::window, const char*, int, int>);
-	static_assert(!std::is_copy_constructible_v<Mk::window>);
+	static_assert(!std::is_constructible_v<Mk::WindowCore, const char*, int, int>);
+	static_assert(!std::is_copy_constructible_v<Mk::WindowCore>);
 }
 
 TEST(Wg2Comm, RunExitsWhenAllWindowsClosed) {

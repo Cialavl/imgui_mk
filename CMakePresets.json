@@ -1,0 +1,29 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 4, "minor": 5, "patch": 0 },
+    "include": [ "cmake/MkuiPresets.json" ],
+    "configurePresets": [
+        {
+            "name": "default",
+            "displayName": "MKUI 源码 · Release x64 /MT · Ninja",
+            "description": "构建 SDL3 + Vulkan 静态库、Gallery、示例和测试程序。安装暂存到 out/install/release。",
+            "inherits": "mkui-release",
+            "installDir": "${sourceDir}/out/install/release",
+            "cacheVariables": {
+                "BUILD_TESTING": true,
+                "GTest_DIR": "C:/Cpp_Libs/mt/lib/Release/gtest/lib/cmake/GTest"
+            }
+        },
+        {
+            "name": "cli",
+            "displayName": "MKUI 源码 · 命令行 build/release",
+            "inherits": "default",
+            "binaryDir": "${sourceDir}/build/release",
+            "installDir": "${sourceDir}/build/sdk"
+        }
+    ],
+    "buildPresets": [
+        { "name": "default", "inherits": "mkui-build", "configurePreset": "default" },
+        { "name": "cli", "inherits": "mkui-build", "configurePreset": "cli" }
+    ]
+}

@@ -28,7 +28,7 @@ struct PageContainer {
 
 	int clicks = 0;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		root["overlay"_id]["overlayOffset"_id]["overlayLabel"_id].text = "Overlay 叠放（重叠渲染）";
 		// 叠放时错开：标签浮到按钮右侧，避免两段文字完全叠在一起看不清
@@ -73,7 +73,7 @@ struct PageTab {
 	// 左侧固定宽的「侧边导航」列 + 右侧页签列：页签条/内容都被限制在自己那一列里
 	decltype(Mk::ui::part(tabLayout())) root{tabLayout()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 		// 左侧导航列：固定宽（em 换算，随字号走），让右侧页签只占剩下的一列
 		auto& side = root["row"_id]["side"_id];
 		side.idname = "tabdemo_side";
@@ -114,7 +114,7 @@ struct PageMenu {
 
 	float volume = 0.6f; // 本页自己的数据
 
-	void configure(Mk::window& win) {
+	void configure(Mk::WindowCore& win) {
 
 		auto& w_panel = root["panel"_id];
 		w_panel.idname = "面板";
@@ -148,7 +148,7 @@ struct PageTable {
 	std::vector<std::vector<std::string>> rows{
 		{"A", "1", "data driven"}, {"B", "2", "external vector"}, {"C", "3", "session-local"}};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_data = root["data"_id];
 		w_data.idname = "tbl";
@@ -183,7 +183,7 @@ struct PagePopup {
 
 	decltype(Mk::ui::part(popupLayout())) root{popupLayout()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		// 开关归弹窗控件自己：按钮只投递“请求打开”
 		auto& w_pop = root["pop"_id];
@@ -226,7 +226,7 @@ struct PageColor {
 	std::array<float, 3> pick3{0.4f, 0.6f, 0.8f};
 	std::array<float, 4> pick4{0.8f, 0.6f, 0.4f, 1.0f};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 		auto& w_rgb = root["rgb"_id];
 		w_rgb.name = "RGB";
 		w_rgb.color = &col3;
@@ -272,7 +272,7 @@ struct PageDeco {
 	float drag = 0.5f;
 	bool mute = false;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		root["tip"_id]["tipTarget"_id].text = "悬停看我（tooltip 演示）";
 		root["tip"_id].text = "提示文本";

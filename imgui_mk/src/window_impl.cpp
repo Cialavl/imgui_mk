@@ -117,16 +117,16 @@ void center(Handle* handle, const SDL_Rect& work, const SDL_Rect& anchor) {
 } // namespace
 
 // ============================================================================
-// window::Impl::State —— 全部原生状态（原 window.h 的 class window::Impl 字段 + 实现）
+// WindowCore::Impl::State —— 全部原生状态（原 window.h 的 class WindowCore::Impl 字段 + 实现）
 // ============================================================================
 // 定义在实现单元里：window.cppm 只留 struct State; 前向声明 + unique_ptr<State>，
 // 因此公开模块文件集不需要 SDL/ImGui 头，使用方也看不到这些成员。
-struct window::Impl::State {
+struct WindowCore::Impl::State {
 	// —— 原生句柄 / 上下文 ——
 	platform::Handle* m_Handle = nullptr;
 	bool m_Acquired{};
 	std::unique_ptr<mkui_native::SdlEvents> m_Events = std::make_unique<mkui_native::SdlEvents>();
-	window* m_Logical{};
+	WindowCore* m_Logical{};
 	std::optional<Embedded> m_Dock;
 	std::optional<ChildPlacement> m_Pending;
 	std::unique_ptr<State> m_Retiring, m_Preparing;
@@ -217,9 +217,9 @@ struct window::Impl::State {
 	std::vector<AuxFont> m_AuxFonts;
 	// ImFontConfig 借用范围表直到字体清除。各宿主独立持有，并随图集一起移交。
 	std::vector<wg2::Glyph> m_GlyphRanges;
-	std::weak_ptr<window::Impl> m_Parent;
-	std::vector<std::shared_ptr<window::Impl>> m_FrameChildren;
-	std::vector<std::shared_ptr<window::Impl>> m_Children;   // 父窗口关闭时先释放子窗口
+	std::weak_ptr<WindowCore::Impl> m_Parent;
+	std::vector<std::shared_ptr<WindowCore::Impl>> m_FrameChildren;
+	std::vector<std::shared_ptr<WindowCore::Impl>> m_Children;   // 父窗口关闭时先释放子窗口
 
 	// —— 运行时字号自适应状态（见 rescale/processAdaptiveScaling）——
 	// ImGui 1.92 起字体图集是动态的：按「请求字号」即时栅格化，改 style.FontScaleMain 就能
@@ -624,7 +624,7 @@ struct window::Impl::State {
 
 	// ============ 建窗（window 构造调用）============
 	// 原生后端初始化失败时保持无效状态（m_Handle == nullptr），
-	// 由调用方用 window::valid() 判断并安全早退。
+	// 由调用方用 WindowCore::valid() 判断并安全早退。
 	void create(const State& logical, std::string_view title, int width, int height, bool prepareAsync = false) {
 		m_Title = std::string(title);
 		m_StatsOn = std::getenv("MKUI_FRAME_STATS") != nullptr;   // 帧统计：确认瓶颈在构建还是等 vsync
@@ -1395,15 +1395,15 @@ struct window::Impl::State {
 };
 
 // ============================================================================
-// window::Impl —— 构造/析构 + 建窗
+// WindowCore::Impl —— 构造/析构 + 建窗
 // ============================================================================
 
-window::Impl::Impl() : m_State(std::make_unique<State>()) {}
-window::Impl::~Impl() {
+WindowCore::Impl::Impl() : m_State(std::make_unique<State>()) {}
+WindowCore::Impl::~Impl() {
 	if (m_State) m_State->close();
 }
 
-void window::Impl::create(window& w, std::string_view title, const std::shared_ptr<Impl>& parent,
+void WindowCore::Impl::create(WindowCore& w, std::string_view title, const std::shared_ptr<Impl>& parent,
 		ChildPlacement placement) {
 	auto& s = *m_State;
 	s.m_Logical = &w;
@@ -1424,37 +1424,37 @@ void window::Impl::create(window& w, std::string_view title, const std::shared_p
 	}
 }
 
-const void* window::Impl::setDomain(const void* owner) {
+const void* WindowCore::Impl::setDomain(const void* owner) {
 	return std::exchange(mkui_native::textureDomain, owner);
 }
 
-void window::Impl::commit() { m_State->m_Layout.commit(); }
-WindowHooks& window::Impl::hooks() { return m_State->m_Hooks; }
-CloseAction window::Impl::decide() { return m_State->decide(); }
-void window::Impl::beginClose() { m_State->beginClose(); }
-bool window::Impl::embedded() const { return m_State->m_Dock.has_value(); }
-bool window::Impl::renderable() const { return !embedded() && visible() && !minimized(); }
-void window::Impl::setTitle(std::string title) {
+void WindowCore::Impl::commit() { m_State->m_Layout.commit(); }
+WindowHooks& WindowCore::Impl::hooks() { return m_State->m_Hooks; }
+CloseAction WindowCore::Impl::decide() { return m_State->decide(); }
+void WindowCore::Impl::beginClose() { m_State->beginClose(); }
+bool WindowCore::Impl::embedded() const { return m_State->m_Dock.has_value(); }
+bool WindowCore::Impl::renderable() const { return !embedded() && visible() && !minimized(); }
+void WindowCore::Impl::setTitle(std::string title) {
 	m_State->m_Title = std::move(title);
 	if (m_State->parent()) m_State->parent()->m_TabsDirty = true;
 	if (auto* h = m_State->m_Handle) SDL_SetWindowTitle(h, m_State->m_Title.c_str());
 	wake();
 }
-std::vector<WindowId> window::Impl::childrenIds() const {
+std::vector<WindowId> WindowCore::Impl::childrenIds() const {
 	std::vector<WindowId> ids;
 	for (auto& child : m_State->m_Children)
 		if (!child->shouldClose()) ids.push_back(child->m_State->m_Logical->id());
 	return ids;
 }
-void window::Impl::visit(const std::function<void(NodeView)>& fn) { m_State->m_Layout.visit(fn); }
+void WindowCore::Impl::visit(const std::function<void(NodeView)>& fn) { m_State->m_Layout.visit(fn); }
 
-void window::Impl::setLayoutKey(std::string key) {
+void WindowCore::Impl::setLayoutKey(std::string key) {
 	if (key.empty()) throw std::invalid_argument("MKUI: empty window key");
 	m_State->m_Key = std::move(key);
 	if (auto* p = m_State->parent()) p->m_TabsDirty = true;
 }
 
-std::string window::Impl::saveWorkspace() {
+std::string WindowCore::Impl::saveWorkspace() {
 	if (m_State->parent()) throw std::logic_error("MKUI: save the workspace at its root");
 	std::unordered_set<std::string> keys;
 	std::ostringstream out;
@@ -1479,7 +1479,7 @@ std::string window::Impl::saveWorkspace() {
 	return std::format("MKUI_WORKSPACE 2 {}\n", keys.size()) + out.str();
 }
 
-bool window::Impl::restoreWorkspace(const std::string& text, bool defer) {
+bool WindowCore::Impl::restoreWorkspace(const std::string& text, bool defer) {
 	auto reject = [](std::string_view reason) {
 		std::cerr << "[mkui] workspace rejected: " << reason << '\n';
 		return false;
@@ -1646,7 +1646,7 @@ bool window::Impl::restoreWorkspace(const std::string& text, bool defer) {
 	return true;
 }
 
-void window::Impl::transition(ChildPlacement placement) {
+void WindowCore::Impl::transition(ChildPlacement placement) {
 	auto& s = *m_State;
 	if (!s.parent() || shouldClose() || (s.m_Modal && s.m_Wanted)) return;
 	if (!std::visit([](auto p) { return p.valid(); }, placement))
@@ -1655,7 +1655,7 @@ void window::Impl::transition(ChildPlacement placement) {
 	s.parent()->wake();
 }
 
-void window::Impl::applyTransition() {
+void WindowCore::Impl::applyTransition() {
 	auto& s = *m_State;
 	if (shouldClose()) return;
 	if (s.m_Retiring) {
@@ -1726,10 +1726,10 @@ void window::Impl::applyTransition() {
 }
 
 // ============================================================================
-// window::Impl —— 引擎内部调度
+// WindowCore::Impl —— 引擎内部调度
 // ============================================================================
 
-UiPoster window::Impl::poster() const noexcept {
+UiPoster WindowCore::Impl::poster() const noexcept {
 	return m_State->m_Posts ? m_State->m_Posts->poster() : UiPoster{};
 }
 
@@ -1742,16 +1742,16 @@ void wg2::Chrome::releaseInput() noexcept {
 	item = {};
 }
 
-bool window::Impl::hasPostedTasks() const {
+bool WindowCore::Impl::hasPostedTasks() const {
 	return m_State->m_Posts && m_State->m_Posts->pending();
 }
 
-void window::Impl::preparePostedTasks() {
+void WindowCore::Impl::preparePostedTasks() {
 	if(shouldClose()) m_State->beginClose();
 	else if(m_State->m_Posts) m_State->m_Posts->prepareBatch();
 }
 
-bool window::Impl::dispatchPostedTasks() {
+bool WindowCore::Impl::dispatchPostedTasks() {
 	auto& posts = m_State->m_Posts;
 	if (!posts || shouldClose()) return false;
 	activateContext();
@@ -1761,21 +1761,21 @@ bool window::Impl::dispatchPostedTasks() {
 	return ran;
 }
 
-void window::Impl::render() {
+void WindowCore::Impl::render() {
 	// 在下一帧读取像素尺寸之前应用回调内的请求，避免用旧尺寸发布一帧。
 	if (auto layout = std::exchange(m_State->m_NextLayout, {})) restoreLayout(*layout);
 	if (m_State->m_LimitDirty) m_State->applyClientMinimum();
 	m_State->render();
 }
 
-bool window::Impl::shouldClose() const { return m_State->shouldClose(); }
+bool WindowCore::Impl::shouldClose() const { return m_State->shouldClose(); }
 
-void window::Impl::close() {
+void WindowCore::Impl::close() {
 	m_State->beginClose();
 	if (!wg2::detail::runningUiLoop && !m_State->m_InFrame) m_State->close();
 }
 
-void window::Impl::processWindowEvents() {
+void WindowCore::Impl::processWindowEvents() {
 	if (shouldClose()) return;
 	auto& s = *m_State;
 	mkui_native::DomainScope domain(s.m_Logical);
@@ -1788,19 +1788,19 @@ void window::Impl::processWindowEvents() {
 	s.notifyVisible();
 }
 
-void window::Impl::updateWindow() {
+void WindowCore::Impl::updateWindow() {
 	if (!shouldClose()) { mkui_native::DomainScope domain(m_State->m_Logical); activateContext(); m_State->updateWindow(); }
 }
 
-bool window::Impl::finishClose() { return m_State->close(); }
+bool WindowCore::Impl::finishClose() { return m_State->close(); }
 
-double window::Impl::retryDeadline() const { return m_State->m_RetryAt; }
+double WindowCore::Impl::retryDeadline() const { return m_State->m_RetryAt; }
 
-double window::Impl::idleDeadline() const {
+double WindowCore::Impl::idleDeadline() const {
 	return m_State->nextUpdate();
 }
 
-PresentMode window::Impl::presentMode() const {
+PresentMode WindowCore::Impl::presentMode() const {
 	if (!valid()) return PresentMode::Unknown;
 	const auto* host = m_State->host();
 	if (!host || !host->m_Renderer) return PresentMode::Unknown;
@@ -1812,32 +1812,32 @@ PresentMode window::Impl::presentMode() const {
 	}
 }
 
-bool window::Impl::visible() const { return m_State->visible(); }
-bool window::Impl::minimized() const { return m_State->minimized(); }
-bool window::Impl::needsFrame() const { return m_State->needsFrame(); }
-double window::Impl::frameLimitSeconds() const { return m_State->frameLimitSeconds(); }
+bool WindowCore::Impl::visible() const { return m_State->visible(); }
+bool WindowCore::Impl::minimized() const { return m_State->minimized(); }
+bool WindowCore::Impl::needsFrame() const { return m_State->needsFrame(); }
+double WindowCore::Impl::frameLimitSeconds() const { return m_State->frameLimitSeconds(); }
 
-float window::Impl::fontSize() const { return m_State->effectiveFontSize(); }
-const std::vector<wg2::Glyph>& window::Impl::glyphRanges() const { return m_State->m_GlyphRanges; }
+float WindowCore::Impl::fontSize() const { return m_State->effectiveFontSize(); }
+const std::vector<wg2::Glyph>& WindowCore::Impl::glyphRanges() const { return m_State->m_GlyphRanges; }
 
-void window::Impl::requestRescale(float fontSize) { m_State->requestRescale(fontSize); }
+void WindowCore::Impl::requestRescale(float fontSize) { m_State->requestRescale(fontSize); }
 
-void window::Impl::activateContext() {
+void WindowCore::Impl::activateContext() {
 	// 引擎在 PollEvents 前后兜底切上下文；无上下文时无操作
 	if (auto* ctx = m_State->host()->m_ImGuiContext) ImGui::SetCurrentContext(ctx);
 }
 
-Mk::wg2::NativeContextHandle window::Impl::context() const {
+Mk::wg2::NativeContextHandle WindowCore::Impl::context() const {
 	return m_State->host()->m_ImGuiContext;
 }
 
 // ============================================================================
-// window::Impl —— window 成员函数使用的窄操作
+// WindowCore::Impl —— window 成员函数使用的窄操作
 // ============================================================================
 
-bool window::Impl::valid() const { return !m_State->m_Released && (m_State->m_Handle || embedded()); }
+bool WindowCore::Impl::valid() const { return !m_State->m_Released && (m_State->m_Handle || embedded()); }
 
-std::uintptr_t window::Impl::nativeWindowHandle() const {
+std::uintptr_t WindowCore::Impl::nativeWindowHandle() const {
 	// 原生窗口句柄（HWND）只作诊断/打印；关闭后为 0
 	if (embedded() && m_State->parent()) return m_State->m_Parent.lock()->nativeWindowHandle();
 	if (!m_State->m_Handle) return 0;
@@ -1849,100 +1849,82 @@ std::uintptr_t window::Impl::nativeWindowHandle() const {
 #endif
 }
 
-unsigned long long window::Impl::frameIndex() const { return m_State->m_FrameIndex; }
+unsigned long long WindowCore::Impl::frameIndex() const { return m_State->m_FrameIndex; }
 
-// ============ 窗口级内容布局：直接子项管理（Mk::wg2::detail::WindowLayoutEngine） ============
-
-MountHandle window::Impl::mount(const wg2::BorrowedWidget& widget, std::optional<wg2::Placement> placement, std::shared_ptr<wg2::detail::LayoutContent> content) {
-	if (shouldClose()) return {};
-	auto h = m_State->m_Layout.mount(widget, placement, std::move(content));
-	wake();
-	return h;
-}
-bool window::Impl::replace(MountHandle h, const wg2::BorrowedWidget& widget, std::shared_ptr<wg2::detail::LayoutContent> content) {
-	if (shouldClose() || !m_State->m_Layout.replace(h, widget, std::move(content))) return false;
-	wake();
-	return true;
-}
-bool window::Impl::setPlacement(MountHandle h, const wg2::Placement& placement) {
-	if (shouldClose() || !m_State->m_Layout.setPlacement(h, placement)) return false;
-	wake();
-	return true;
-}
-bool window::Impl::remove(MountHandle h) {
-	if (shouldClose() || !m_State->m_Layout.remove(h)) return false;
-	wake();
-	return true;
+// 每个逻辑窗口只接受自身 layout() 的根。
+bool WindowCore::Impl::attachRoot(const wg2::BorrowedWidget& widget, std::shared_ptr<wg2::detail::LayoutContent> content) {
+	if (shouldClose() || !m_State->m_Layout.empty()) return false;
+	return bool(m_State->m_Layout.mount(widget, {}, std::move(content)));
 }
 
-void window::Impl::setColumnLayout(float spacing) {
+void WindowCore::Impl::setColumnLayout(float spacing) {
 	m_State->m_Layout.setColumnLayout(spacing);
 	wake();
 }
-void window::Impl::setRowLayout(float spacing) {
+void WindowCore::Impl::setRowLayout(float spacing) {
 	m_State->m_Layout.setRowLayout(spacing);
 	wake();
 }
-void window::Impl::setOverlayLayout() {
+void WindowCore::Impl::setOverlayLayout() {
 	m_State->m_Layout.setOverlayLayout();
 	wake();
 }
-void window::Impl::setAnchorLayout() {
+void WindowCore::Impl::setAnchorLayout() {
 	m_State->m_Layout.setAnchorLayout();
 	wake();
 }
-void window::Impl::setLayoutPadding(const wg2::Insets& insets) {
+void WindowCore::Impl::setLayoutPadding(const wg2::Insets& insets) {
 	m_State->m_Layout.setPadding(insets);
 	wake();
 }
 
 // 当前帧内容区（窗口局部坐标；内边距已扣除，由本次布局决定；须在帧内调用）
-wg2::Rect window::Impl::contentRect() const {
+wg2::Rect WindowCore::Impl::contentRect() const {
 	return m_State->m_Layout.contentRect();
 }
 
 // 绘制回调也可修改配置。只标记所属宿主，在下一帧开始时再切换样式或重装字体。
-void window::Impl::refreshTheme() {
+void WindowCore::Impl::refreshTheme() {
 	auto* native = m_State->host();
 	native->m_ThemeDirty = true;
 	native->wake();
 }
 
-void window::Impl::refreshGlyphs() {
+void WindowCore::Impl::refreshGlyphs() {
 	auto* native = m_State->host();
 	native->m_GlyphsDirty = true;
 	native->wake();
 }
 
 // 注册式快捷键：引擎每帧轮询（修饰键精确匹配，触发即回调；须在 run() 前注册）
-void window::Impl::addShortcut(wg2::Key key, std::function<void()> fn,
+void WindowCore::Impl::addShortcut(wg2::Key key, std::function<void()> fn,
 	bool ctrl, bool shift, bool alt) {
 	m_State->m_Shortcuts.push_back({key, ctrl, shift, alt, std::move(fn)});
 }
 
 // 追加辅助字体（声明式传参）：默认中文链（或自定义装载器）之后按 scale×基准字号装载，
 // 装载时把句柄写回 out（可为空）；注册即重装字体集（同 setFontLoader 语义）
-void window::Impl::addAuxFont(float scale, wg2::FontHandle* out) {
+void WindowCore::Impl::addAuxFont(float scale, wg2::FontHandle* out) {
 	m_State->m_AuxFonts.push_back({scale, out});
 	m_State->m_FontCacheDirty = true;   // 辅助字体集合变化：下一帧重装字体集
 	m_State->wake();
 }
 
 // 查询已装载的辅助字体（index 按 addAuxFont 注册顺序；未装载返回空句柄）
-wg2::FontHandle window::Impl::auxFont(std::size_t index) const {
+wg2::FontHandle WindowCore::Impl::auxFont(std::size_t index) const {
 	if(index >= m_State->m_AuxFonts.size()) return wg2::FontHandle{};
 	return m_State->m_AuxFonts[index].baked;
 }
 
 // 自定义字体装入链（字号 → 装入字体，返回是否成功）。
 // 设置后立即重装一次字体集（替换初始默认链）；loader 须在调用方保持有效。
-void window::Impl::setFontLoader(std::function<bool(float)> loader) {
+void WindowCore::Impl::setFontLoader(std::function<bool(float)> loader) {
 	m_State->m_FontLoader = std::move(loader);
 	m_State->m_FontCacheDirty = true;   // 装入链变化：下一帧重装字体集
 	m_State->wake();
 }
 
-void window::Impl::setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSource> sources) {
+void WindowCore::Impl::setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSource> sources) {
 	auto& fallbacks = role == wg2::FontRole::Ui ? m_State->m_UiFallbacks : m_State->m_MonoFallbacks;
 	fallbacks = std::move(sources);
 	m_State->m_FontCacheDirty = true;
@@ -1950,12 +1932,12 @@ void window::Impl::setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSou
 }
 
 // 自适应总开关（默认关，测试保持确定性）
-void window::Impl::subscribeLayout(const wg2::LayoutToken& token) {
+void WindowCore::Impl::subscribeLayout(const wg2::LayoutToken& token) {
 	m_State->m_LayoutObservers.push_back(token);
 	m_State->wake();
 }
 
-void window::Impl::setAutoScaleFont(bool on) {
+void WindowCore::Impl::setAutoScaleFont(bool on) {
 	auto& s = *m_State;
 	if (s.m_ScalePolicy) {
 		if (on) s.requestRescale(s.m_TargetFontSize);
@@ -1965,7 +1947,7 @@ void window::Impl::setAutoScaleFont(bool on) {
 	s.wake();
 }
 
-void window::Impl::setScalePolicy(ScalePolicy policy) {
+void WindowCore::Impl::setScalePolicy(ScalePolicy policy) {
 	if (!(policy.designFontSize > 0 && policy.userScale > 0)
 		|| !std::isfinite(policy.designFontSize * policy.userScale))
 		throw std::invalid_argument("MKUI: invalid scale policy");
@@ -1974,9 +1956,9 @@ void window::Impl::setScalePolicy(ScalePolicy policy) {
 	m_State->wake();
 }
 
-std::optional<ScalePolicy> window::Impl::scalePolicy() const { return m_State->m_ScalePolicy; }
+std::optional<ScalePolicy> WindowCore::Impl::scalePolicy() const { return m_State->m_ScalePolicy; }
 
-void window::Impl::setMinimumClientSize(ClientPixels value) {
+void WindowCore::Impl::setMinimumClientSize(ClientPixels value) {
 	if (value.width < 0 || value.height < 0)
 		throw std::invalid_argument("MKUI: negative client minimum");
 	auto& s = *m_State;
@@ -1987,29 +1969,29 @@ void window::Impl::setMinimumClientSize(ClientPixels value) {
 	s.wake();
 }
 
-ClientSizeLimits window::Impl::clientSizeLimits() const { return m_State->m_Limits; }
+ClientSizeLimits WindowCore::Impl::clientSizeLimits() const { return m_State->m_Limits; }
 
 // 每帧逻辑：引擎在 user UI 之前分发（布局之前执行 → 本帧几何用得到新状态）
-void window::Impl::addFrameFn(std::function<void()> fn) {
+void WindowCore::Impl::addFrameFn(std::function<void()> fn) {
 	m_State->m_FrameFns.push_back(std::move(fn));
 }
 
-std::uint32_t window::Impl::dialogHost() const {
+std::uint32_t WindowCore::Impl::dialogHost() const {
 	auto* handle = m_State->host()->m_Handle;
 	return handle ? SDL_GetWindowID(handle) : 0;
 }
 
-void window::Impl::addFileWatcher(std::weak_ptr<std::function<void()>> watcher) {
+void WindowCore::Impl::addFileWatcher(std::weak_ptr<std::function<void()>> watcher) {
 	m_State->m_FileWatchers.push_back(std::move(watcher));
 }
 
 // 系统文件拖入：注册回调（路径列表）；回调在 UI 线程（SDL 事件分发）里调用
-void window::Impl::setDropFn(std::function<void(std::vector<std::string>)> fn) {
+void WindowCore::Impl::setDropFn(std::function<void(std::vector<std::string>)> fn) {
 	m_State->m_DropFn = fn ? std::make_shared<State::DropFn>(std::move(fn)) : nullptr;
 }
 
 // 子窗口挂载到父窗口：父窗口关闭 → 子窗口跟随关闭；子窗口点 X = 隐藏（生命周期随父）。// 父窗口持有子窗口的共享引用——应用侧的窗口对象可以是局部变量
-void window::Impl::addChild(std::shared_ptr<window::Impl> child) {
+void WindowCore::Impl::addChild(std::shared_ptr<WindowCore::Impl> child) {
 	if (!child || child.get() == this || shouldClose() || child->shouldClose()) return;
 	for (auto parent = m_State->m_Parent.lock(); parent; parent = parent->m_State->m_Parent.lock())
 		if (parent == child) throw std::invalid_argument("MKUI: cyclic window parent");
@@ -2025,39 +2007,39 @@ void window::Impl::addChild(std::shared_ptr<window::Impl> child) {
 
 // ---- 显示 / 隐藏 / 关闭请求 ----
 
-void window::Impl::show() {
+void WindowCore::Impl::show() {
 	if (!m_State->m_Hooks.released) throw std::logic_error("MKUI: show requires a published, live window");
 	m_State->setVisible(true);
 }
-void window::Impl::hide() { m_State->setVisible(false); }
+void WindowCore::Impl::hide() { m_State->setVisible(false); }
 
-void window::Impl::requestClose() {
+void WindowCore::Impl::requestClose() {
 	m_State->requestClose();
 }
 
 // ---- 帧率 / 垂直同步 / 连续渲染 ----
 
-void window::Impl::setVsync(bool on) {
+void WindowCore::Impl::setVsync(bool on) {
 	m_State->m_Vsync = on;
 	wake();
 }
 
-void window::Impl::setFrameLimit(float fps) {
+void WindowCore::Impl::setFrameLimit(float fps) {
 	m_State->m_FrameLimitFps = fps > 0.0f ? fps : 0.0f;
 }
-float window::Impl::frameLimit() const { return m_State->m_FrameLimitFps; }
+float WindowCore::Impl::frameLimit() const { return m_State->m_FrameLimitFps; }
 
-bool window::Impl::continuousRendering() const { return m_State->m_ContinuousRendering; }
-void window::Impl::setContinuousRendering(bool on) { m_State->m_ContinuousRendering = on; wake(); }
+bool WindowCore::Impl::continuousRendering() const { return m_State->m_ContinuousRendering; }
+void WindowCore::Impl::setContinuousRendering(bool on) { m_State->m_ContinuousRendering = on; wake(); }
 
 // 请求下一帧（事件驱动渲染）：应用层在异步任务完成、定时器到期等「非输入引起的变化」后调用
-void window::Impl::wake() { m_State->wake(); }
+void WindowCore::Impl::wake() { m_State->wake(); }
 
 // ============================================================================
-// window::Impl —— 窗口位置/尺寸持久化（原 window 成员函数，逻辑逐行迁移）
+// WindowCore::Impl —— 窗口位置/尺寸持久化（原 window 成员函数，逻辑逐行迁移）
 // ============================================================================
 
-WindowLayout window::Impl::layoutState() const {
+WindowLayout WindowCore::Impl::layoutState() const {
 	WindowLayout l;
 	if(!m_State->m_Handle) return l;
 	platform::size(m_State->m_Handle, &l.width, &l.height);
@@ -2069,7 +2051,7 @@ WindowLayout window::Impl::layoutState() const {
 // 布局合法性：尺寸必须为正，且「标题栏」要落在某个显示器的工作区内、窗口主体至少露出一点。
 // 坏数据（例如全 0 的 layout.txt）或换了分辨率/拔掉显示器后的越界位置都判为不可达，
 // 避免窗口被恢复到屏幕外、标题栏点不到导致无法拖动。
-bool window::Impl::layoutReachable(const WindowLayout& l) const {
+bool WindowCore::Impl::layoutReachable(const WindowLayout& l) const {
 	if (!m_State->m_Handle || !l.valid()) return false;
 	int count{};
 	std::unique_ptr<SDL_DisplayID, decltype(&SDL_free)> monitors(SDL_GetDisplays(&count), SDL_free);
@@ -2081,14 +2063,14 @@ bool window::Impl::layoutReachable(const WindowLayout& l) const {
 	return false;
 }
 
-void window::Impl::centerOnPrimaryMonitor() {
+void WindowCore::Impl::centerOnPrimaryMonitor() {
 	if (!m_State->m_Handle) return;
 	const auto [x, y, w, h] = mkui_native::primaryArea();
 	const SDL_Rect work{x, y, w, h};
 	platform::center(m_State->m_Handle, work, work);
 }
 
-void window::Impl::restoreLayout(const WindowLayout& l, std::string_view display) {
+void WindowCore::Impl::restoreLayout(const WindowLayout& l, std::string_view display) {
 	auto* handle = m_State->m_Handle;
 	if (!handle || !l.valid()) return;
 	if (m_State->m_InFrame) {
@@ -2115,10 +2097,10 @@ void window::Impl::restoreLayout(const WindowLayout& l, std::string_view display
 }
 
 // ============================================================================
-// Mk::window —— 构造函数（原 window.h 的 window(...) 主体）
+// Mk::WindowCore —— 构造函数（原 window.h 的 window(...) 主体）
 // ============================================================================
 // 仅挂载成功的窗口才由 EngineCore 加入调度。
-window::window(WindowId id, std::string_view title, window* parent, ChildPlacement placement)
+WindowCore::WindowCore(WindowId id, std::string_view title, WindowCore* parent, ChildPlacement placement)
 	: id_(id), parent_(parent ? parent->id() : WindowId{}), root_(parent ? parent->rootId() : id),
 	  m_Impl(std::make_shared<Impl>()) {
 	m_Impl->create(*this, title, parent ? parent->m_Impl : nullptr, placement);

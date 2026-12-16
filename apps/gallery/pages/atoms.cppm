@@ -24,7 +24,7 @@ struct PageText {
 
 	decltype(Mk::ui::part(textLayout())) root{textLayout()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_colored = root["colored"_id];
 		w_colored.text = "彩色文本（TextColored）";
@@ -61,7 +61,7 @@ struct PageButton {
 	int clicks = 0;
 	int imgBtnClicks = 0;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_plain = root["plain"_id];
 		w_plain.onClick = [this] { ++clicks; };
@@ -93,7 +93,7 @@ struct PageInput {
 
 	decltype(Mk::ui::part(inputLayout())) root{inputLayout()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_big = root["big"_id];
 		w_big.name = "文本（128 字符）";
@@ -126,7 +126,7 @@ struct PageNumber {
 	std::array<int, 2> iv{10, 20};
 	std::array<float, 2> fv{1.5f, 2.5f};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		root["i"_id].name = "整数";
 		root["i"_id].value = &iVal;
@@ -162,7 +162,7 @@ struct PageDrag {
 	float angle = 0.785f;
 	float volume = 0.6f;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_dragF = root["dragF"_id];
 		w_dragF.name = "拖拽f";
@@ -206,7 +206,7 @@ struct PageSelect {
 	bool rowSel = false;
 	int bitFlags = 0b101;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_check = root["check"_id];
 		w_check.name = "勾选";
@@ -265,7 +265,7 @@ struct PageFeedback {
 
 	std::vector<float> samples = std::vector<float>(240);
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_bar1 = root["bar1"_id];
 		w_bar1.fraction = &volume;

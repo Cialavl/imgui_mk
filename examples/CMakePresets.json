@@ -1,0 +1,25 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 4, "minor": 5, "patch": 0 },
+    "include": [ "../cmake/MkuiPresets.json" ],
+    "configurePresets": [
+        {
+            "name": "default",
+            "displayName": "MKUI 示例 · 正式 SDK · Release x64 /MT · Ninja",
+            "inherits": "mkui-release",
+            "cacheVariables": {
+                "mkui_DIR": "C:/Cpp_Libs/mt/lib/Release/mkui/lib/cmake/mkui"
+            }
+        },
+        {
+            "name": "cli",
+            "displayName": "MKUI 示例 · 命令行 build/examples",
+            "inherits": "default",
+            "binaryDir": "${sourceDir}/../build/examples"
+        }
+    ],
+    "buildPresets": [
+        { "name": "default", "inherits": "mkui-build", "configurePreset": "default" },
+        { "name": "cli", "inherits": "mkui-build", "configurePreset": "cli" }
+    ]
+}

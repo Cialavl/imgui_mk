@@ -11,8 +11,6 @@ export namespace Mk::ui {
 // 1. 让字符串字面量参与类型推导。
 using namespace Mk::wg2;
 
-template<class W>
-using ViewFor = detail::LayoutView<W>;
 
 template<FixedString Id>
 consteval auto operator""_id() {
@@ -21,12 +19,29 @@ consteval auto operator""_id() {
 
 // 2. 只有完整描述能进入布局。未指定子节点的容器仍处于构建阶段。
 template<class S>
-concept Spec = requires { typename S::View; typename detail::Storage<S>; };
+concept Spec = requires { typename detail::Storage<S>; };
 
-// 已有组件可以直接加入树，沿用组件自身的默认配置。
+// 常规叶控件直接携带借用字段，未绑定的控件维持原有存储大小。
+template<class W, class First, class... R>
+struct WidgetBinding {
+	std::tuple<First*, R*...> sources;
+private:
+	friend struct detail::LayoutAccess;
+	struct Storage : W, WidgetResource<ResourcePack<First, R...>> {};
+	void apply(Storage& target) && {
+		std::apply([&](auto*... args) { target.rebind(*args...); }, sources);
+	}
+};
+
 template<class W>
 struct WidgetSpec {
-	using View = ViewFor<W>;
+	template<FixedString Key, class First, class... R>
+	requires (!std::is_pointer_v<First> && (!std::is_pointer_v<R> && ...))
+	auto bind(IdTag<Key>, First& first, R&... more) && {
+		static_assert(fixed_equal<Key, W::id>(), "MKUI: unknown resource target");
+		return WidgetBinding<W, First, R...>{{std::addressof(first), std::addressof(more)...}};
+	}
+
 private:
 	friend struct detail::LayoutAccess;
 	using Storage = W;
@@ -50,7 +65,7 @@ template<FixedString Id> auto colorPicker4(IdTag<Id>) { return widget<ColorPicke
 template<FixedString Id> auto combo(IdTag<Id>) { return widget<Combo<Id>>(); }
 template<FixedString Id> auto dragF(IdTag<Id>) { return widget<DragF<Id>>(); }
 template<FixedString Id> auto dragI(IdTag<Id>) { return widget<DragI<Id>>(); }
-template<class R = void, FixedString Id> auto ellipsisLabel(IdTag<Id>) { return widget<EllipsisLabel<Id, R>>(); }
+template<FixedString Id> auto ellipsisLabel(IdTag<Id>) { return widget<EllipsisLabel<Id>>(); }
 template<FixedString Id> auto fnTable(IdTag<Id>) { return widget<FnTable<Id>>(); }
 template<FixedString Id> auto image(IdTag<Id>) { return widget<Image<Id>>(); }
 template<FixedString Id> auto imageButton(IdTag<Id>) { return widget<ImageButton<Id>>(); }
@@ -60,7 +75,7 @@ template<FixedString Id> auto inputFloat2(IdTag<Id>) { return widget<InputFloat2
 template<FixedString Id> auto inputInt(IdTag<Id>) { return widget<InputInt<Id>>(); }
 template<FixedString Id> auto inputInt2(IdTag<Id>) { return widget<InputInt2<Id>>(); }
 template<FixedString Id> auto inputTextString(IdTag<Id>) { return widget<InputTextString<Id>>(); }
-template<class R = void, FixedString Id> auto labelText(IdTag<Id>) { return widget<LabelText<Id, R>>(); }
+template<FixedString Id> auto labelText(IdTag<Id>) { return widget<LabelText<Id>>(); }
 template<FixedString Id> auto listBox(IdTag<Id>) { return widget<ListBox<Id>>(); }
 template<FixedString Id> auto menuItem(IdTag<Id>) { return widget<MenuItem<Id>>(); }
 template<FixedString Id> auto plotLines(IdTag<Id>) { return widget<PlotLines<Id>>(); }
@@ -87,63 +102,65 @@ template<std::size_t Capacity, FixedString Id>
 auto inputText(IdTag<Id>) { return widget<InputText<Id, Capacity>>(); }
 
 // 3. 文案由描述持有，装配时移交给实际控件。
-template<class W, class R>
-struct BorrowSpec {
-	using View = ViewFor<W>;
-	R* object;
+template<class W, class... R>
+struct BoundSpec {
+	std::tuple<R*...> sources;
 	std::string text;
 private:
 	friend struct detail::LayoutAccess;
 	using Storage = W;
 	void apply(W& target) && {
-		target.rebind(*object);
+		std::apply([&](auto*... args) { target.rebind(*args...); }, sources);
 		if constexpr (requires { target.text = std::move(text); }) target.text = std::move(text);
 		else if constexpr (requires { target.label = std::move(text); }) target.label = std::move(text);
 	}
 };
 
+template<class W, class... R> struct Source;
+template<FixedString Id, class... R>
+struct Source<Label<Id>, R...> {
+	static_assert(sizeof...(R) == 1 && (std::convertible_to<R&, std::string_view> && ...),
+		"MKUI: a label reads a single string resource");
+	using Type = Label<Id, R...>;
+};
+template<FixedString Id, class First, class... R>
+struct Source<Button<Id>, First, R...> {
+	using Type = Button<Id, std::function<void()>, wg2::ResourcePack<First, R...>>;
+};
+template<FixedString Id, class... R>
+struct Source<ProgressBar<Id>, R...> {
+	static_assert(sizeof...(R) == 1 && (std::convertible_to<R&, float> && ...),
+		"MKUI: a progress bar reads a single number");
+	using Type = ProgressBar<Id, R...>;
+};
+
 template<class W>
 struct CaptionSpec {
-	using View = ViewFor<W>;
 	std::string text;
-
+	template<FixedString Key, class... R>
+	requires (sizeof...(R) > 0 && (!std::is_pointer_v<R> && ...))
+	auto bind(IdTag<Key>, R&... args) && {
+		static_assert(fixed_equal<Key, W::id>(), "MKUI: unknown resource target");
+		return BoundSpec<typename Source<W, R...>::Type, R...>{{std::addressof(args)...}, std::move(text)};
+	}
 private:
 	friend struct detail::LayoutAccess;
 	using Storage = W;
 	void apply(W& target) && {
 		if constexpr (requires { &W::text; }) target.text = std::move(text);
-		else target.label = std::move(text);
-	}
-public:
-	template<class R> requires (!std::is_pointer_v<R>)
-	auto borrow(R& obj) && {
-		if constexpr (requires { &W::text; })
-			return BorrowSpec<Label<W::id, R>, R>{&obj, std::move(text)};
-		else
-			return BorrowSpec<Button<W::id, std::function<void()>, R>, R>{&obj, std::move(text)};
+		else if constexpr (requires { &W::label; }) target.label = std::move(text);
 	}
 };
 
-template<class R = void, FixedString Id>
-auto label(IdTag<Id>, std::string text) {
-	using W = Label<Id, R>;
-	return CaptionSpec<W>{std::move(text)};
+template<FixedString Id> auto label(IdTag<Id>, std::string text) {
+	return CaptionSpec<Label<Id>>{std::move(text)};
 }
-
-template<class R = void, FixedString Id>
-auto button(IdTag<Id>, std::string text) {
-	using W = Button<Id, std::function<void()>, R>;
-	return CaptionSpec<W>{std::move(text)};
+template<FixedString Id> auto button(IdTag<Id>, std::string text) {
+	return CaptionSpec<Button<Id>>{std::move(text)};
 }
-
-template<FixedString Key>
-struct ProgressSpec : WidgetSpec<ProgressBar<Key>> {
-	template<class R> requires (!std::is_pointer_v<R>)
-	auto borrow(R& obj) && { return BorrowSpec<ProgressBar<Key, R>, R>{&obj, {}}; }
-};
-
-template<FixedString Key>
-auto progressBar(IdTag<Key>) { return ProgressSpec<Key>{}; }
+template<FixedString Key> auto progressBar(IdTag<Key>) {
+	return CaptionSpec<ProgressBar<Key>>{};
+}
 
 template<class W, class... Others>
 consteval bool distinctId() {
@@ -162,77 +179,80 @@ consteval bool uniqueChildren() {
 	}(static_cast<std::tuple<Widgets...>*>(nullptr));
 }
 
-// 4. 用同一组下标将子描述和真实子控件配对。
-template<class W, class R, Spec... S>
-struct BoxSpec {
-	using View = ViewFor<W>;
-	float gap;
-	float inset;
-	std::tuple<S...> nodes;
-	R* resource{};
+// 片段只拼接描述，在检查同级 ID 前展开。
+template<class... Specs>
+struct Fragment { std::tuple<Specs...> items; };
 
+template<Spec S> auto sequence(S&& value) { return std::tuple<S>{std::move(value)}; }
+template<class... S> auto sequence(Fragment<S...>&& value) { return std::move(value.items); }
+template<class... S>
+auto fragment(S... values) {
+	return Fragment{std::tuple_cat(sequence(std::move(values))...)};
+}
+
+template<FixedString Id, class S, class... R>
+auto bindOne(S&& node, R&... args) {
+	if constexpr (wg2::detail::matchesIn<Id, detail::Storage<S>>() > 0)
+		return std::move(node).bind(IdTag<Id>{}, args...);
+	else return std::move(node);
+}
+
+template<template<FixedString, class...> class Box, FixedString Id, Spec... S>
+struct BoxSpec {
+	float gap, inset;
+	std::tuple<S...> nodes;
+	template<FixedString Key, class... R> requires (sizeof...(R) > 0 && (!std::is_pointer_v<R> && ...))
+	auto bind(IdTag<Key>, R&... args) && {
+		static_assert((wg2::detail::matchesIn<Key, detail::Storage<S>>() + ... + 0) == 1,
+			"MKUI: bind needs a unique descendant id");
+		return std::apply([&](auto&... node) {
+			return BoxSpec<Box, Id, decltype(bindOne<Key>(std::move(node), args...))...>{
+				gap, inset, {bindOne<Key>(std::move(node), args...)...}};
+		}, nodes);
+	}
 private:
 	friend struct detail::LayoutAccess;
-	using Storage = W;
-	void apply(W& target) && {
-		if constexpr (!std::is_void_v<R>) if (resource) target.rebind(*resource);
+	using Storage = Box<Id, void, detail::Storage<S>...>;
+	void apply(Storage& target) && {
 		target.marginX = target.marginY = inset;
-		if constexpr (requires { target.spacing; }) {
-			target.spacing = gap;
-		}
-
+		if constexpr (requires { target.spacing; }) target.spacing = gap;
 		detail::LayoutAccess::fill(nodes, target.children);
 	}
 };
 
-template<template<FixedString, class...> class Box, FixedString Id, class R>
+template<template<FixedString, class...> class Box, FixedString Id>
 struct BoxBuilder {
-	template<class T> requires (!std::is_pointer_v<T>)
-	auto borrow(T& obj) const { return BoxBuilder<Box, Id, T>{gap, inset, &obj}; }
 	float gap = -1.0f;
 	float inset = -1.0f;
-	R* resource{};
-
-	[[nodiscard]] constexpr BoxBuilder margin(float value) const {
-		return {gap, value, resource};
-	}
-
-	// VBox 和 HBox 支持 spacing，Overlay 没有此属性。
+	[[nodiscard]] constexpr BoxBuilder margin(float value) const { return {gap, value}; }
 	[[nodiscard]] constexpr BoxBuilder spacing(float value) const
-		requires requires(Box<Id, R>& box) { box.spacing; }
-	{
-		return {value, inset, resource};
-	}
+		requires requires(Box<Id, void>& box) { box.spacing; }
+	{ return {value, inset}; }
 
-	template<Spec... S>
+	template<class... S>
 	[[nodiscard]] auto children(S... specs) const {
-		static_assert(uniqueChildren<detail::Storage<S>...>(), "MKUI: duplicate sibling id");
-		using W = Box<Id, R, detail::Storage<S>...>;
-		return BoxSpec<W, R, S...>{
-			gap, inset, std::tuple<S...>{std::move(specs)...}, resource
-		};
+		auto pack = fragment(std::move(specs)...);
+		return std::apply([&]<class... V>(V&... nodes) {
+			static_assert(uniqueChildren<detail::Storage<V>...>(), "MKUI: duplicate sibling id");
+			return BoxSpec<Box, Id, V...>{gap, inset, {std::move(nodes)...}};
+		}, pack.items);
 	}
 };
 
-template<class R = void, FixedString Id>
-constexpr auto column(IdTag<Id>) {
-	return BoxBuilder<BasicVBox, Id, R>{};
-}
-
-template<class R = void, FixedString Id>
-constexpr auto row(IdTag<Id>) {
-	return BoxBuilder<BasicHBox, Id, R>{};
-}
-
-template<class R = void, FixedString Id>
-constexpr auto overlay(IdTag<Id>) {
-	return BoxBuilder<BasicOverlay, Id, R>{};
-}
+template<FixedString Id> constexpr auto column(IdTag<Id>) { return BoxBuilder<BasicVBox, Id>{}; }
+template<FixedString Id> constexpr auto row(IdTag<Id>) { return BoxBuilder<BasicHBox, Id>{}; }
+template<FixedString Id> constexpr auto overlay(IdTag<Id>) { return BoxBuilder<BasicOverlay, Id>{}; }
 
 // 5. Card 只有一个 child，类型签名直接约束子项数。
 template<class W, Spec S>
 struct CardSpec {
-	using View = ViewFor<W>;
+	template<FixedString Key, class... R>
+	auto bind(IdTag<Key> key, R&... values) && {
+		auto bound = std::move(content).bind(key, values...);
+		using Target = Card<W::id, detail::Storage<decltype(bound)>>;
+		return CardSpec<Target, decltype(bound)>{inset, pad, std::move(bound)};
+	}
+
 	float inset;
 	float pad;
 	S content;
@@ -247,7 +267,7 @@ private:
 	}
 };
 
-template<FixedString Id, class R>
+template<FixedString Id>
 struct CardBuilder {
 	float inset = -1.0f;
 	float pad = -1.0f;
@@ -262,14 +282,14 @@ struct CardBuilder {
 
 	template<Spec S>
 	[[nodiscard]] auto child(S content) const {
-		using W = Card<Id, detail::Storage<S>, R>;
+		using W = Card<Id, detail::Storage<S>>;
 		return CardSpec<W, S>{inset, pad, std::move(content)};
 	}
 };
 
-template<class R = void, FixedString Id>
+template<FixedString Id>
 constexpr auto card(IdTag<Id>) {
-	return CardBuilder<Id, R>{};
+	return CardBuilder<Id>{};
 }
 
 // 复合组件的内嵌子树在成员地址上一次构造，随上层根统一挂载。
@@ -281,101 +301,159 @@ template<Spec S>
 auto part(S spec) { return Part<S>(std::move(spec)); }
 
 // 扩展容器分别持有一个子节点或一组静态子节点。
-template<class W, Spec S>
+template<template<FixedString, class...> class Wrapper, FixedString Id, Spec S>
 struct ChildSpec {
-	using View = ViewFor<W>;
 	S content;
+	template<FixedString Key, class... R>
+	auto bind(IdTag<Key> key, R&... args) && {
+		auto bound = std::move(content).bind(key, args...);
+		return ChildSpec<Wrapper, Id, decltype(bound)>{std::move(bound)};
+	}
 private:
 	friend struct detail::LayoutAccess;
-	using Storage = W;
-	void apply(W& target) && { detail::LayoutAccess::construct(std::move(content), target.child); }
+	using Storage = Wrapper<Id, detail::Storage<S>>;
+	void apply(Storage& target) && { detail::LayoutAccess::construct(std::move(content), target.child); }
 };
 
-template<class W, Spec... S>
+template<template<FixedString, class...> class Container, FixedString Id, Spec... S>
 struct ChildrenSpec {
-	using View = ViewFor<W>;
 	static_assert(uniqueChildren<detail::Storage<S>...>(), "MKUI: duplicate sibling id");
 	std::tuple<S...> nodes;
+	template<FixedString Key, class... R>
+	auto bind(IdTag<Key>, R&... args) && {
+		static_assert((wg2::detail::matchesIn<Key, detail::Storage<S>>() + ... + 0) == 1,
+			"MKUI: bind needs a unique descendant id");
+		return std::apply([&](auto&... node) {
+			return ChildrenSpec<Container, Id, decltype(bindOne<Key>(std::move(node), args...))...>{
+				{bindOne<Key>(std::move(node), args...)...}};
+		}, nodes);
+	}
 private:
 	friend struct detail::LayoutAccess;
-	using Storage = W;
-	void apply(W& target) && {
+	using Storage = Container<Id, detail::Storage<S>...>;
+	void apply(Storage& target) && {
 		detail::LayoutAccess::fill(nodes, target.children);
 	}
 };
 
 template<FixedString Key, Spec S>
 auto collapsing(IdTag<Key>, S spec) {
-	return ChildSpec<Collapsing<Key, detail::Storage<S>>, S>{std::move(spec)};
+	return ChildSpec<Collapsing, Key, S>{std::move(spec)};
 }
 template<FixedString Key, Spec S>
 auto colored(IdTag<Key>, S spec) {
-	return ChildSpec<Colored<Key, detail::Storage<S>>, S>{std::move(spec)};
+	return ChildSpec<Colored, Key, S>{std::move(spec)};
 }
 template<FixedString Key, Spec S>
 auto indent(IdTag<Key>, S spec) {
-	return ChildSpec<Indent<Key, detail::Storage<S>>, S>{std::move(spec)};
+	return ChildSpec<Indent, Key, S>{std::move(spec)};
 }
 template<FixedString Key, Spec S>
 auto itemWidth(IdTag<Key>, S spec) {
-	return ChildSpec<ItemWidth<Key, detail::Storage<S>>, S>{std::move(spec)};
+	return ChildSpec<ItemWidth, Key, S>{std::move(spec)};
 }
 template<FixedString Key, Spec S>
 auto offset(IdTag<Key>, S spec) {
-	return ChildSpec<Offset<Key, detail::Storage<S>>, S>{std::move(spec)};
+	return ChildSpec<Offset, Key, S>{std::move(spec)};
 }
 template<FixedString Key, Spec S>
 auto tooltip(IdTag<Key>, S spec) {
-	return ChildSpec<Tooltip<Key, detail::Storage<S>>, S>{std::move(spec)};
+	return ChildSpec<Tooltip, Key, S>{std::move(spec)};
 }
 
 template<FixedString Key, Spec... S>
 auto grid(IdTag<Key>, S... specs) {
-	return ChildrenSpec<Grid<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<Grid, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto menuBar(IdTag<Key>, S... specs) {
-	return ChildrenSpec<MenuBar<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<MenuBar, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto menu(IdTag<Key>, S... specs) {
-	return ChildrenSpec<Menu<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<Menu, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto popup(IdTag<Key>, S... specs) {
-	return ChildrenSpec<Popup<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<Popup, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto popupModal(IdTag<Key>, S... specs) {
-	return ChildrenSpec<PopupModal<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<PopupModal, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto scroll(IdTag<Key>, S... specs) {
-	return ChildrenSpec<SubWindow<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<SubWindow, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto tab(IdTag<Key>, S... specs) {
-	return ChildrenSpec<Tab<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<Tab, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto tabBar(IdTag<Key>, S... specs) {
-	return ChildrenSpec<TabBar<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<TabBar, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto tree(IdTag<Key>, S... specs) {
-	return ChildrenSpec<Tree<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<Tree, Key, S...>{{std::move(specs)...}};
 }
 template<FixedString Key, Spec... S>
 auto wrap(IdTag<Key>, S... specs) {
-	return ChildrenSpec<Wrap<Key, detail::Storage<S>...>, S...>{{std::move(specs)...}};
+	return ChildrenSpec<Wrap, Key, S...>{{std::move(specs)...}};
+}
+
+// 组件与其局部根共用一个稳定存储单元。挂接完成后只执行一次连接。
+template<FixedString Key, class C, class... R>
+struct PanelNode {
+	static constexpr auto id = Key;
+	std::optional<C> panel;
+	detail::Storage<decltype(std::declval<C&>().layout())> root;
+	std::tuple<R*...> connections{};
+	ChromeSlot chromeSlot{};
+	C& panelObject() { return *panel; }
+	const C& panelObject() const { return *panel; }
+	void activatePanel(WindowCore* owner) {
+		if (!owner) throw std::logic_error("MKUI: component requires a window");
+		if constexpr (requires { panel->ui.attach(*owner, root); }) panel->ui.attach(*owner, root);
+		if constexpr (requires { panel->init(); }) panel->init();
+		if constexpr (sizeof...(R) != 0) {
+			std::apply([&](auto*... values) { panel->connect(*values...); }, connections);
+			connections = {};
+		}
+	}
+};
+
+template<FixedString Key, class C, class... R>
+struct ComponentSpec {
+	C instance;
+	std::tuple<R*...> connections;
+	template<class... Args>
+	requires (sizeof...(R) == 0 && sizeof...(Args) > 0 && (!std::is_pointer_v<Args> && ...) &&
+		requires(C& c, Args&... a) { c.connect(a...); })
+	auto connect(Args&... args) && {
+		return ComponentSpec<Key, C, Args...>{std::move(instance), {std::addressof(args)...}};
+	}
+private:
+	friend struct detail::LayoutAccess;
+	using Storage = PanelNode<Key, C, R...>;
+	void apply(Storage& target) && {
+		target.panel.emplace(std::move(instance));
+		target.connections = connections;
+		detail::LayoutAccess::construct(target.panel->layout(), target.root);
+	}
+};
+
+template<FixedString Key, class C> requires requires(C& c) { c.layout(); }
+auto component(IdTag<Key>, C value) {
+	return ComponentSpec<Key, C>{std::move(value), {}};
 }
 
 // 自定义控件在最终位置构造。工厂只在装配时调用一次。
 template<FixedString Key, class Factory>
-struct ComponentSpec {
+struct CustomSpec {
 	using Value = std::invoke_result_t<Factory&>;
 	static_assert(std::is_object_v<Value> && StaticWidget<Value>, "MKUI: factory must return a widget by value");
-	using View = ViewFor<Value>;
+
 	Factory factory;
 
 	// 延迟到 emplace 内部才调用工厂，避免临时组件的移动、赋值及地址变化。
@@ -390,13 +468,13 @@ private:
 };
 
 template<FixedString Key, class Factory>
-auto component(IdTag<Key>, Factory factory) {
-	return ComponentSpec<Key, Factory>{std::move(factory)};
+auto customWidget(IdTag<Key>, Factory factory) {
+	return CustomSpec<Key, Factory>{std::move(factory)};
 }
 
 template<FixedString Key, class F>
 auto drawWith(IdTag<Key> key, F fn) {
-	return component(key, [draw = std::move(fn)]() mutable { return FnWidget<Key, F>(std::move(draw)); });
+	return customWidget(key, [draw = std::move(fn)]() mutable { return FnWidget<Key, F>(std::move(draw)); });
 }
 
 template<FixedString Key, Spec S>
@@ -450,7 +528,7 @@ auto pageGroup(IdTag<Key>, std::string title) { return GroupBuilder<Key>{std::mo
 
 template<FixedString Key, class... P>
 struct PageBookSpec {
-	using View = ViewFor<PageBook<Key, EmptyFooter, void, std::tuple<typename P::Entry...>>>;
+
 	std::tuple<P...> entries;
 private:
 	friend struct detail::LayoutAccess;

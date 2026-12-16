@@ -24,7 +24,7 @@ struct PageBase {
 	decltype(Mk::ui::part(baseLayout())) root{baseLayout()};
 	int clicks = 0;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 		root["btn"_id].onClick([this] { ++clicks; });
 		auto& w_clicks = root["clicks"_id];
 		w_clicks.name = "点击次数";
@@ -51,7 +51,7 @@ struct PageLifecycle {
 
 	bool mute = false;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_add = root["buttons"_id]["add"_id];
 		w_add.onClick = [this] {
@@ -99,7 +99,7 @@ struct PageLayout {
 	float volume = 0.6f;
 	bool mute = false;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_volume = root["row"_id]["col"_id]["volume"_id];
 		w_volume.name = "音量";
@@ -130,7 +130,7 @@ struct PageSplit {
 
 	decltype(Mk::ui::part(splitLayout())) root{splitLayout()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_sfA = root["splitH"_id]["sfA"_id];
 		w_sfA.text = "fixed 160";
@@ -182,13 +182,13 @@ struct PageWg2 {
         row("row"_id).children(button("add"_id, "添加 wg2 动态项"), labelText("count"_id)),
         scroll("listwin"_id, runtimeList("list"_id)));
 }
-using View = decltype(layout())::View;)cpp";
+)cpp";
 
 	decltype(Mk::ui::part(wg2Layout())) root{wg2Layout()};
 
 	int clicks = 0;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		root["row"_id]["count"_id].name = "clicks";
 		root["row"_id]["count"_id].valueFn = [this] { return std::to_string(clicks); };
@@ -238,7 +238,7 @@ struct PageWg2Catalog {
         tooltip("tip"_id, button("tip_btn"_id, "")),
         scroll("tabwin"_id, tabBar("tabs"_id, tab("tab_a"_id, label("tab_a_text"_id, "")), tab("tab_b"_id, label("tab_b_text"_id, "")))));
 }
-using View = decltype(layout())::View;)cpp";
+)cpp";
 
 	decltype(Mk::ui::part(wg2CatalogLayout())) root{wg2CatalogLayout()};
 
@@ -247,7 +247,7 @@ using View = decltype(layout())::View;)cpp";
 	float volume = 0.6f;
 	bool checked = false;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		root["input_head"_id].name = "输入";
 		auto& w_check = root["input_row"_id]["check"_id];

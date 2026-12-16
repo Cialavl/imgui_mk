@@ -85,11 +85,11 @@ TEST(Wg2Properties, CallbackIdentityResourceAndPointerRebinding) {
 	BorrowedWidget::of(progress).bindFn(&progress, nullptr, binding);
 	auto& node = widgetChrome(progress);
 	float first{}, second{};
-	setResource(progress, &first);
+	progress.rebind(first);
 	const auto before = node.version;
-	setResource(progress, &first);
+	progress.rebind(first);
 	EXPECT_EQ(before, node.version);
-	setResource(progress, &second);
+	progress.rebind(second);
 	EXPECT_EQ(before + 1, node.version);
 	progress.fraction = &first;
 	auto provider = +[] { return .5f; };

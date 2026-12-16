@@ -8,9 +8,6 @@ set(manual "${CMAKE_INSTALL_PREFIX}/docs")
 file(GLOB lessons RELATIVE "${repo}" "${repo}/tutorials/lessons/*.md")
 set(pages
     README.md docs/mkui-design.md docs/mkui-acceptance.md
-    docs/archive/mkui-legacy.md
-    docs/archive/mkui-acceptance-2026-12-13.md
-    docs/archive/mkui-code-review-2026-12-13.md
     tutorials/README.md ${lessons} test/README.md)
 if (EXISTS "${repo}/apps/gallery/README.md")
     list(APPEND pages apps/gallery/README.md)

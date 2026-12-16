@@ -24,7 +24,6 @@ auto layout() {
 			labelText("clicksText"_id)),
 		label("note"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson04 {
@@ -32,10 +31,12 @@ struct Lesson04 {
 	int clicks = 0;
 	float volume = 0.6f;   // 被两个滑块绑定 → 拖任意一个，另一个同帧跟随
 	float wave = 0.5f;
-	Lesson04UI::View window;
+	static constexpr auto title = "教程04：原子控件";
+	Mk::View<Lesson04> window;
+	auto layout() { return Lesson04UI::layout(); }
 
-	explicit Lesson04(Mk::window& win) : window(win.mountLayout(Lesson04UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		window["frameText"_id].name = "帧";
 		window["frameText"_id].valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
 
@@ -67,7 +68,7 @@ struct Lesson04 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson04>("教程04：原子控件", 1280, 800);
+	Mk::Window<Lesson04> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

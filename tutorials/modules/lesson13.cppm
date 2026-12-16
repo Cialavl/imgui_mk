@@ -30,7 +30,6 @@ auto layout() {
 			checkBox("mute"_id)),
 		scroll("listwin"_id, runtimeList("list"_id)));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson13 {
@@ -38,10 +37,12 @@ struct Lesson13 {
 	int added = 0;
 	float volume = 0.6f;
 	bool mute = false, showSettings = true;
-	Lesson13UI::View window;
+	static constexpr auto title = "教程13：wg2 静态树 + 动态列表";
+	Mk::View<Lesson13> window;
+	auto layout() { return Lesson13UI::layout(); }
 
-	explicit Lesson13(Mk::window& win) : window(win.mountLayout(Lesson13UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		// 静态路径配置：不再使用 child<数字下标>
 		window["status"_id].name = "状态";
 		window["status"_id].valueFn = [&] {
@@ -83,7 +84,7 @@ struct Lesson13 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson13>("教程13：wg2 静态树 + 动态列表", 1280, 800);
+	Mk::Window<Lesson13> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

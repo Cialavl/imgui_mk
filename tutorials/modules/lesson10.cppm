@@ -22,15 +22,16 @@ auto layout() {
 		labelText("summary"_id),
 		scroll("listwin"_id, runtimeList("list"_id)));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson10 {
 	int added = 0;
 	float volume = 0.4f, progress = 0.0f;
-	Lesson10UI::View window;
+	static constexpr auto title = "教程10：动态列表";
+	Mk::View<Lesson10> window;
+	auto layout() { return Lesson10UI::layout(); }
 
-	explicit Lesson10(Mk::window& win) : window(win.mountLayout(Lesson10UI::layout())) {
+	void init() {
 		auto& list = window["listwin"_id]["list"_id];
 
 		window["toolbar"_id]["addText"_id].label = "加文本项";
@@ -74,7 +75,7 @@ struct Lesson10 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson10>("教程10：动态列表", 1280, 800);
+	Mk::Window<Lesson10> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

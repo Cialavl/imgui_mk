@@ -2,30 +2,17 @@ export module counter.window;
 import std;
 import mkui;
 import counter.model;
-import counter.controller;
-import counter.ui;
+import counter.panel;
 
-export class CounterWindow {
-public:
-    explicit CounterWindow(Mk::window& w)
-        : controller(model),
-          window(w.mountLayout(CounterUI::layout())) {
-        CounterUI::bind(window, controller);
-        controller.refresh();
-    }
-
-    void setActionsEnabled(bool enabled) {
-        using namespace Mk::ui;
-        window["buttons"_id].enabled = enabled;
-    }
-
-    CounterWindow(const CounterWindow&) = delete;
-    CounterWindow& operator=(const CounterWindow&) = delete;
-    CounterWindow(CounterWindow&&) = delete;
-    CounterWindow& operator=(CounterWindow&&) = delete;
-
-private:
+export struct Counter {
+    static constexpr auto title = "计数器";
     CounterModel model;
-    CounterController controller;
-    CounterUI::View window;
+    Mk::View<Counter> window;
+
+    auto layout() {
+        using namespace Mk::ui;
+        return component("counter"_id, CounterPanel{}).connect(model);
+    }
 };
+
+export using CounterWindow = Mk::Window<Counter>;

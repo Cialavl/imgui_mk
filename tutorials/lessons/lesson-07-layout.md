@@ -20,11 +20,10 @@ namespace WorkUI {
                 label("base"_id, "背景"),
                 offset("off"_id, button("b"_id, "按钮"))));
     }
-    using View = decltype(layout())::View;
 }
 ```
 
-后文在构造函数中配置已挂载的 `WorkUI::View window`，使用 `using namespace Mk::ui;`。
+后文在 `init()` 中配置已挂载的 `Mk::View<Work> window`，使用 `using namespace Mk::ui;`。
 
 布局分两遍：
 

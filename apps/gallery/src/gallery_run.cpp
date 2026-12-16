@@ -55,21 +55,21 @@ int run(bool smoke) try {
 	const auto [w, h] = Mk::workAreaSize(0.75f, 0.8f, int(1440 * dpi), int(880 * dpi));
 	const auto [iw, ih] = Mk::workAreaSize(0.3f, 0.7f, int(420 * dpi), int(640 * dpi));
 
-	auto main = engine.create<GalleryScreen>("mkui Widget Gallery", w, h);
+	Mk::Window<GalleryScreen> main(Mk::Floating{}.size(w, h));
 #ifdef _WIN32
 	CrashDiagnostics diagnostics;
-	main.getWindow()->onFrame([main] {
+	main.host().onFrame([main = main.weak()] {
 		if (auto* w = main.getWindow())
 			lastFrame.store(w->frameIndex(), std::memory_order_relaxed);
 	});
 #endif
-	auto inspector = main.createChild<InspectorScreen>("Inspector", Mk::Floating().size(iw, ih).center());
-	bindGallery(main, inspector);
+	Mk::Window<InspectorScreen> inspector(main, Mk::Floating().size(iw, ih).center());
+	bindGallery(main.weak(), inspector.weak());
 	main.show();
 	inspector.show();
 
 	if (smoke)
-		return runSmoke(main, inspector);
+		return runSmoke(main.weak(), inspector.weak());
 	return engine.run();
 } catch (const std::exception& e) {
 	std::cerr << "[gallery] " << e.what() << '\n';

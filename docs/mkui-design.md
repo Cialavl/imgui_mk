@@ -1,10 +1,12 @@
 # MKUI 引擎与 UI 框架设计
 
-**2026-12-14 · C++23 · SDL3 · Vulkan 异步渲染**
+**2026-12-15 · C++23 · SDL3 · Vulkan 异步渲染**
 
-本设计说明窗口、控件和渲染资源的所有权，以及跨模块组装布局、跨窗口通信和交付 SDK 的方式。第 15 节列出验收标准，[验收范围](mkui-acceptance.md)区分已有结果和仍需实机检查的场景。
+一个业务 `struct` 描述一扇窗口。`Mk::Window<T>` 持有稳定地址的业务对象，构造时完成注册和挂载。`Mk::View<T>` 让业务成员函数按静态路径访问本实例的控件。复用交互时写 `component(id, 实例).connect(业务对象)`，给控件提供绘制数据时写 `.bind(id, 资源)`。
 
-> 逻辑窗口 `Mk::window` 创建并拥有控件树。业务类保存强类型视图，例如 `CounterUI::View window;`。构造函数、按钮回调、消息处理函数和其他成员函数都能通过 `window["value"_id]` 访问同一控件。引擎负责装配、调度、绘制和清理。切换内嵌与浮动时保留原实例、控件树和视图。
+> [工作台源码](../examples/workbench/main.cpp)提供纯 UI 和带业务两个构建目标。[验收范围](mkui-acceptance.md)记录对应构建的实测结果，[第 15 节](#acceptance)定义本设计的验收条件。
+
+**直接看示例**　[单文件计数器](#counter) · [多文件计数器](#modular-counter) · [任务工作台的纯 UI 版](#task-pure) · [接入三种业务](#task-connected) · [逐项对比](#task-comparison) · [控件资源绑定](#resources)
 
 ## 阅读方式
 
@@ -14,77 +16,62 @@
 | **【约定】** | 业务代码和框架共同遵守的命名、时序与所有权规则 |
 | **【边界】** | 空间不足、内容失效、模式切换和资源回收等情况的处理规则 |
 
-**历史资料**　[设计取舍](archive/mkui-legacy.md#retained) · [废弃机制](archive/mkui-legacy.md#retired) · [原始资料索引](archive/mkui-legacy.md#archive)
-
 **目录**
 
 | 应用开发 | 引擎实现 | 工程与验收 |
 |---|---|---|
-| [1. 设计边界](#scope) | [6. UI 树与数据结构](#tree) | [13. SDL3 与 Vulkan](#render) |
+| [1. 窗口与组件](#scope) | [6. UI 树与数据结构](#tree) | [13. SDL3 与 Vulkan](#render) |
 | [2. 单窗口完整示例](#counter) | [7. 布局与输入](#layout) | [14. 工程与 SDK 约定](#engineering) |
 | [3. 工作台与子窗口](#workspace) | [8. 停靠、浮动与持久化](#docking) | [15. 验收与性能度量](#acceptance) |
-| [4. Builder 与视图](#builder) · [分模块 UI](#modular-ui) | [9. 生命周期与资源](#lifetime) | [16. 维护与变更检查](#review) |
+| [4. Builder 与视图](#builder) · [多文件 UI](#modular-ui) · [任务工作台](#task-example) | [9. 生命周期与资源](#lifetime) | [16. 维护与变更检查](#review) |
 | [5. API 与使用约定](#api) | [10. 通信](#messages) · [11. 增量布局](#dirty) · [12. 线程与调度](#scheduler) | [验收范围](mkui-acceptance.md) |
-
-**开发约定速查**
-
-| 写业务时遇到的问题 | 统一做法 |
-|---|---|
-| 怎样声明视图类型 | 布局模块在 `layout()` 定义后写 `using View = decltype(layout())::View;`。见[强类型视图](#typed-view) |
-| 谁负责初始化 | 业务类声明 `CounterUI::View window;`，在成员初始化列表写 `window(w.mountLayout(CounterUI::layout()))`，再显式连接业务 |
-| 其他成员函数如何访问控件 | 在函数内写 `using namespace Mk::ui;`，再用 `window["buttons"_id]["add"_id]`。编译期检查每一级路径和最终控件类型 |
-| 能否把控件直接放在窗口上 | 可以。单个标签或按钮也可以作为根，使用对应视图的 `root()` 操作它 |
-| 一扇窗口能否挂多个布局 | 可以。每个直接内容项有自己的视图，按业务语义命名。见[挂载示例](#mount-layout) |
-| 一个窗口的 UI 怎样拆到多个文件 | 按功能区域拆分 `layout()` 和 `bind()`，由上层组合布局、传入子树，窗口统一挂载。见[拆分约定](#modular-ui)和[完整多文件示例](#modular-counter) |
-| 怎样设置父窗口 | 通过父句柄的 `createChild` 创建，明确指定内嵌位置或浮动参数 |
-| 控件怎样取得所属窗口 | 从已挂载节点查询 `node.window()`。业务窗口在构造时直接接收 `Mk::window&` |
-| 谁负责删除资源 | 逻辑窗口释放控件树，业务实例释放自有资源。借用关系先解除，GPU 资源等待安全回收 |
-| 后台如何更新 UI | 后台向 `Sender<M>` 投递值消息，UI 线程在 `onMessage` 中修改受控属性 |
-| 是否每帧扫描整棵树 | 不需要。按原生宿主和可见区域生成帧，复用有效测量与布局，保留必要的交互提交 |
-| 改动后要检查哪些行为 | 按[第 16 节](#review)定位相关模块、场景和用例 |
 
 <a id="scope"></a>
 
-## 1. 设计边界
+## 1. 窗口与组件
 
-### 1.1 一套引擎、一棵树、两种窗口承载方式
+### 1.1 同一套业务写法
 
-**【设计】** 应用通过 `Mk::engine()` 获取全局唯一引擎。引擎拥有所有窗口实例，UI 树记录它们和控件的层级关系。程序入口创建顶层窗口，已有窗口创建自己的子窗口。创建子窗口时必须写明 `Embedded` 或 `Floating`。
+**【设计】** UI 可以先独立显示。业务窗口只需声明标题和返回 Builder 描述的 `layout()`。需要操作控件时声明视图成员，需要接收业务对象时在组件上提供 `connect`。应用结构体无需继承框架基类、使用宏或编写窗口操作转发函数。
 
-| 概念 | 职责 | 身份及寿命 |
+| 职责 | 窗口 | 可复用组件 |
 |---|---|---|
-| 业务窗口 `T` | 持有模型、控制器、业务资源和强类型视图，建立业务绑定 | 在稳定地址构造一次，关闭时在控件树清理完成后析构 |
-| 逻辑窗口 `Mk::window` | 独占本窗的各棵控件树，提供布局、事件、显示和调度服务 | 引擎将本窗引用 `w` 传给业务构造函数，每个根从创建到销毁保持地址稳定 |
-| 强类型视图 `CounterUI::View` | 将 `window[]` 转发给特定根，将 `window.setTitle(...)` 等操作转发给所属逻辑窗口 | 业务类按值保存，借用目标，复制和销毁视图都不改变控件或窗口的寿命 |
-| 原生宿主 | 管理 SDL 窗口、输入上下文、帧调度与 Vulkan 呈现目标 | 每个顶层窗口和浮动窗口各有一份。内嵌窗口使用最近的原生宿主 |
-| 窗口句柄 `WindowHandle<T>` | 在 UI 线程定位和操作具体实例 | 复制不延长实例寿命 |
-| 消息发送端 `Sender<M>` | 按值发送特定类型的消息 | 绑定目标实例及代次，可交给后台线程 |
+| 业务定义 | `struct Workbench` | `struct TaskPanel` |
+| 创建 | `using WorkbenchWindow = Mk::Window<Workbench>;` 后直接声明 `WorkbenchWindow app;` | 在父布局的 `children(...)` 中写 `component("training"_id, TaskPanel{"模型训练"})` |
+| 视图成员 | `Mk::View<Workbench> window;` | `Mk::View<TaskPanel> ui;` |
+| 结构 | `layout()` 组合区域、控件和组件 | `layout()` 描述自身，可继续嵌套组件 |
+| 业务动作 | 可选 `init()` 处理本窗自己的交互 | 可选 `init()` 处理与业务无关的交互，`.connect(job)` 显式指定每个实例的业务对象 |
+| 外部访问 | `app.show()`、`app["training"_id]`、`app->training` | `app["training"_id].ui["status"_id]`，也可调用组件的业务方法 |
+| 身份与调度 | 独立窗口 ID、消息队列、焦点范围和更新节拍 | 所属窗口内的节点身份、局部根和状态，使用该窗口的宿主与调度器 |
 
-同一类型允许多开。标题只用于显示。同名重开、地址复用和注册槽复用都不能使旧句柄重新生效。窗口间依赖通过入口连接，框架核心不导入业务模块。
+**【约定】** 布局函数可以直接访问当前业务对象的成员。纯布局模块只返回描述，不导入具体作业。模型保存状态和业务规则，组件决定界面行为，父窗口决定组合关系。业务层只声明 `Mk::View<T>`，最终控件类型随 `layout()` 的返回类型推导。
+
+### 1.2 入口和所有权
+
+进程通过 `Mk::engine()` 取得唯一引擎。入口按 C++ 对象寿命持有窗口，调用 `show()`，最后进入一次 `Mk::engine().run()`。引擎记录非拥有的窗口身份与树链接，调度输入、消息和渲染。逻辑窗口层级、原生宿主关系和 C++ 对象所有权分别按[第 6 节](#tree)、[第 7 节](#layout)和[第 9 节](#lifetime)处理。
 
 ~~~text
-                         Mk::engine()
-                              │
-        ┌─────────────────────┼──────────────────────┐
-        │                     │                      │
-  实例注册与统一 UI 树      输入与消息派发          渲染资源管理
-        │                     │                      │
-   逻辑窗口与控件  ◀────── UI 主线程 ────不可变帧────▶ 渲染线程
-                              ▲                      │
-                     业务服务投递消息          Vulkan 提交与呈现
+应用作用域或业务容器
+└── Mk::Window<Workbench> app         ← 引擎按 ID 和代次登记
+    ├── Workbench                     ← app-> 访问业务成员
+    │   ├── training / inference / download
+    │   └── Mk::View<Workbench> window
+    ├── 登记关联 → 引擎中的逻辑窗口状态、事件和队列
+    └── UI 根                         ← app[] 与 window[] 从这里访问
+        ├── training  → TaskPanel → 独立局部根与按钮
+        ├── inference → TaskPanel → 独立局部根与按钮
+        └── download  → TaskPanel → 独立局部根与按钮
 ~~~
 
-### 1.2 唯一入口
+每个顶层或浮动窗口有自己的 SDL 原生宿主和呈现目标。内嵌子窗口使用最近的原生宿主。UI 主线程生成不可变帧，Vulkan 渲染线程只消费帧和资源指令。后台服务通过 `Mk::Sender<M>` 投递值消息。
 
-**【约定】** 应用入口创建窗口、连接动作、显示窗口并进入主循环。引擎通过 `explicit T(Mk::window& w)` 构造业务对象。构造参数 `w` 负责接收布局描述，`w.mountLayout(...)` 按值返回与描述匹配的 `View`。业务类把它直接存为成员 `window`，在构造函数体中绑定事件。单个控件、布局和页簿共用这一入口。独立业务子窗口通过父句柄的 `createChild<T>(...)` 创建。
+同一个窗口类型可直接构造多次。标题只用于显示，同名实例各有独立的业务对象、视图、控件树和连接。窗口从登记起保持地址稳定，禁止复制和移动。动态数量用 `std::vector<std::unique_ptr<WorkbenchWindow>>` 等稳定存储，容器移动指针不会移动窗口。`close()` 结束逻辑窗口，外层 C++ 对象由拥有者析构。
 
 <a id="counter"></a>
 
 ## 2. 单窗口完整示例
 
-**【设计】** 下面一个源文件包含模型、布局、事件、窗口和程序入口。`CounterUI` 定义布局及其 `View` 类型。`Counter` 在成员初始化列表中取得视图。构造函数返回后，`refresh()` 仍能直接写入 `window["value"_id].text`。
-
-同一个计数器拆成多个 C++23 模块的写法见[第 4.5 节](#modular-counter)。两个版本各自独立，使用同一套构造、挂载和绑定规则。
+把下面的代码保存为 `main.cpp`。按钮只服务于当前窗口，可以直接在 `init()` 中安装回调。需要多处复用一组操作时，见[多文件计数器](#modular-counter)和[任务面板](#task-example)。
 
 ~~~cpp
 import std;
@@ -109,8 +96,6 @@ namespace CounterUI {
                     )
             );
     }
-
-    using View = decltype(layout())::View;
 }
 
 struct CounterModel {
@@ -125,38 +110,23 @@ struct CounterModel {
     void reset() { value = 0; }
 };
 
-class Counter {
-public:
-    explicit Counter(Mk::window& w)
-        : window(w.mountLayout(CounterUI::layout())) {
-        init();
-        refresh();
-    }
+struct Counter {
+    static constexpr auto title = "计数器";
 
-    void setTitle(std::string text) {
-        using namespace Mk::ui;
-        window.setTitle(text);
-        window["title"_id].text = std::move(text);
-    }
-
-private:
     CounterModel model;
-    CounterUI::View window;
+    Mk::View<Counter> window;
+
+    auto layout() {
+        return CounterUI::layout();
+    }
 
     void init() {
         using namespace Mk::ui;
-        window["buttons"_id]["add"_id].onClick([this] {
-            model.add();
-            refresh();
-        });
-        window["buttons"_id]["sub"_id].onClick([this] {
-            model.sub();
-            refresh();
-        });
-        window["buttons"_id]["reset"_id].onClick([this] {
-            model.reset();
-            refresh();
-        });
+        auto& buttons = window["buttons"_id];
+        buttons["add"_id].onClick([this] { model.add(); refresh(); });
+        buttons["sub"_id].onClick([this] { model.sub(); refresh(); });
+        buttons["reset"_id].onClick([this] { model.reset(); refresh(); });
+        refresh();
     }
 
     void refresh() {
@@ -165,65 +135,55 @@ private:
     }
 };
 
+using CounterWindow = Mk::Window<Counter>;
+
 int main() {
-    auto& en = Mk::engine();
-    auto counter = en.create<Counter>("计数器");
+    CounterWindow counter;
     counter.show();
-    return en.run();
+    return Mk::engine().run();
 }
 ~~~
 
-模型只依赖标准库，增减在有符号整数边界停止。`setTitle` 演示了同一个成员的两种用途。`window.setTitle(text)` 修改窗口标题，`window["title"_id].text` 修改客户区里的标签。三个按钮只捕获本窗业务对象，点击时由 `refresh()` 通过成员视图更新数值。
+**【约定】** `CounterWindow counter;` 先构造业务成员，再由包装器消费一次布局描述、关联视图并调用可选的 `init()`。模型在有符号整数边界停止增减。`refresh()` 是业务方法，显式写入受控属性。显示、重绘和调整大小都沿用已有的按钮回调。
 
-| 时刻 | 谁执行 | 已经完成的工作 |
-|---|---|---|
-| 编译期 | 编译器 | `decltype(layout())::View` 确定视图类型，检查静态 ID、控件类型和属性访问。此处不执行 `layout()` |
-| 成员初始化 | C++ | 按声明顺序先构造 `model`，再求值 `CounterUI::layout()` 生成一份描述 |
-| `w.mountLayout(...)` | 逻辑窗口 | 构造根及子项，写入初值，登记待提交的位置，返回视图以初始化成员 `window` |
-| 构造函数体 | 业务 | `init()` 绑定按钮，`refresh()` 显示初值。两者都能使用已就位的视图 |
-| 业务构造成功后 | 引擎 | 提交挂载、建立父关系、装配页面，发布可查找的实例 |
-| 点击后 | 业务与属性系统 | 修改模型和数值文本，按影响范围更新布局与绘制，沿用同一棵树 |
+第二个计数器只需再声明 `CounterWindow other;` 并显示。入口可用 `other.setTitle("第二个计数器")` 改窗口标题，用 `other["title"_id].text` 修改客户区标签，用 `other->refresh()` 调用业务方法。含 `_id` 的代码需要引入 `Mk::ui` 的字面量运算符。
 
 <a id="workspace"></a>
 
 ## 3. 工作台与子窗口
 
-### 3.1 一次声明窗口层级
+### 3.1 通过构造建立窗口层级
 
-**【设计】** 下列入口使用应用模块中的窗口类型。所有类型遵守第 2 节的构造协议。工作台以固定高度的工具栏为自己的布局根，保存 `ToolbarUI::View window;`。编辑器占用其下方的剩余区域。工具栏的挂载和消息更新见[第 10 节](#messages)。
+**【设计】** 下面是多窗口音频工作台的入口片段。各窗口类型均为 `Mk::Window<业务类型>` 的别名。工作台自己的根是工具栏，编辑器占中央剩余区域。独立监视器有自己的顶层身份。窗口的消息和按钮见[第 10 节](#messages)。[任务面板示例](#task-example)则演示同窗复用组件，两者是独立应用。
 
 ~~~cpp
 int main() {
-    auto& en = Mk::engine();
-    auto app = en.create<App>("示例工作台");
+    AppWindow app;
+    NavigationWindow nav(app, Mk::Embedded::left(240));
+    EditorWindow editor(app, Mk::Embedded::fill());
+    InspectorWindow inspector(app, Mk::Embedded::right(320));
+    LogWindow log(app, Mk::Embedded::bottom(200));
 
-    auto nav = app.createChild<Navigation>("导航", Mk::Embedded::left(240));
-    auto editor = app.createChild<Editor>("编辑器", Mk::Embedded::fill());
-    auto inspector = app.createChild<Inspector>("属性", Mk::Embedded::right(320));
-    auto log = app.createChild<Log>("日志", Mk::Embedded::bottom(200));
+    TrainingWindow training(app, Mk::Floating().size(800, 600).center());
+    SettingsWindow settings(training, Mk::Floating().size(480, 360).center().modal());
+    MonitorWindow monitor;
 
-    auto training = app.createChild<Training>(
-        "模型训练", Mk::Floating().size(800, 600).center());
-    auto settings = training.createChild<Settings>(
-        "训练参数", Mk::Floating().size(480, 360).center().modal());
-    auto monitor = en.create<Monitor>("独立监视器");
+    app->openTraining = training.endpoint<Open>();
+    training->openSettings = settings.endpoint<Open>();
+    training->status = app.endpoint<SetStatus>();
+    training->log = log.endpoint<AppendLog>();
 
-    app.get()->openTraining = [training] { training.show(); };
-    training.get()->openSettings = [settings] { settings.show(); };
-    training.get()->status = app.endpoint<SetStatus>();
-    training.get()->log = log.endpoint<AppendLog>();
-
+    app.show();
     nav.show();
     editor.show();
     inspector.show();
     log.show();
-    app.show();
     monitor.show();
-    return en.run();
+    return Mk::engine().run();
 }
 ~~~
 
-这里 `openTraining` 与 `openSettings` 是应用声明的动作。`SetStatus` 和 `AppendLog` 的定义见[第 10 节](#messages)。训练窗和参数窗等到相应按钮被点击时才显示。两者按[第 9 节](#lifetime)登记关闭时隐藏的策略，以便重复打开同一实例。独立监视器没有业务父窗口。
+父窗口先构造，子窗口随后通过父实例与放置参数完成登记。作用域结束时子对象先析构。训练窗和参数窗已完成初始化，初始隐藏。用户点击相应按钮后，目标在 UI 线程收到 `Open`，自行显示。重复打开采用[关闭时隐藏](#close)策略。窗口间只保存消息发送端。
 
 ~~~text
 Engine
@@ -247,7 +207,7 @@ Engine
 
 | 问题 | 例子 | 决定因素 |
 |---|---|---|
-| 关闭工作台时哪些实例结束 | 导航、编辑器、属性、日志、训练和参数窗全部结束，监视器继续运行 | UI 树祖先关系 |
+| 关闭工作台时哪些实例结束 | 导航、编辑器、属性、日志、训练和参数窗都停止调度并解绑，监视器继续运行 | UI 树祖先关系 |
 | 谁给属性窗口分配矩形 | 工作台预留右侧 320 个逻辑单位 | 内嵌位置和尺寸约束 |
 | 谁生成属性面板的 GPU 帧 | 停靠时由工作台合成，浮动后由新宿主独立提交 | 当前承载方式 |
 | 训练完成通知谁 | 工作台和日志各自收到一条消息 | 入口交给训练窗口的发送端 |
@@ -255,54 +215,50 @@ Engine
 
 点击工具栏的按钮打开训练窗口不会把训练窗口挂到按钮下。训练窗口向日志发送消息也不改变两者的父子关系。
 
+
 <a id="builder"></a>
 
-## 4. Builder、强类型视图、页面与分模块 UI
+## 4. Builder、强类型视图、组件与分模块 UI
 
 <a id="typed-view"></a>
 
-### 4.1 从布局描述推导强类型视图
+### 4.1 最终布局决定控件类型
 
-**【设计】** `Mk::ui` 提供链式布局函数和 `_id` 字面量后缀。每种可挂载的描述都提供嵌套类型 `View`。无参主布局在所属模块中声明一次 `using View = decltype(layout())::View;`。例如 `CounterUI::View` 表示从计数器布局根开始访问的视图，内部具体控件类型和模板参数由框架推导。
+**【设计】** `layout()` 是普通无参成员函数，可以直接使用 `model`、`config` 等成员。`Mk::Window<T>` 在 `T` 已完整定义后推导 `decltype(std::declval<T&>().layout())`。组件存储同样从组件的 `layout()` 推导局部根。推导不执行布局。`Mk::View<T>` 在声明时只需知道所属类型，访问静态路径时才实例化依赖最终根类型的操作。
 
-| 业务代码 | 含义 |
+| 写法 | 含义 |
 |---|---|
-| `Mk::window& w` | 引擎传入的逻辑窗口。负责创建并持有本窗的控件树 |
-| `CounterUI::View window;` | 业务成员。类型由布局决定，运行时绑定本次挂载创建的根和所属逻辑窗口 |
-| `window(w.mountLayout(CounterUI::layout()))` | 在成员初始化列表中创建一次布局并取得视图，无需额外查找 |
-| `window["buttons"_id]["add"_id]` | 从根开始依次取直接子项，返回真实按钮的引用。布局根自己的 ID 不写入路径 |
-| `window.root()` | 返回当前根本身的引用。可用于单个按钮、标签或根的资源 |
-| `window.setTitle(text)`、`window.show()`、`window.hide()`、`window.requestClose()` | 由视图转发给所属逻辑窗口，作用于整个窗口 |
+| `Mk::View<Workbench> window;` | 业务窗口的非拥有视图，框架关联本窗的根 |
+| `Mk::View<TaskPanel> ui;` | 组件的非拥有视图，框架关联这一份组件的局部根 |
+| `window["training"_id]` | 取得该位置稳定存储中的 `TaskPanel&` |
+| `window["training"_id].ui["buttons"_id]["start"_id]` | 从窗口进入组件，再从组件局部根逐级访问按钮 |
+| `window.root()`、`ui.root()` | 取得自身的根，路径中无需重复写根 ID |
+| `window.setTitle(text)`、`window.show()`、`window.hide()` | 转发给所属窗口。组件的局部状态与窗口的显隐分开管理 |
 
-**【约定】** 编译器依据布局结构确定每一级的子项类型，展开为静态下标访问。写成 `window["add"_id]` 会因根下缺少该直接子项而编译失败。对第 2 节的数值标签调用 `onClick` 也会因类型不匹配而编译失败。根身份和代次在运行时校验，静态路径无需字符串搜索或哈希查找。
+**【约定】** `[]` 每次只走一级。编译器用父布局的子项类型和 ID 生成静态下标，保留真实引用及只读性。兄弟 ID 必须唯一，不同分支可同名。缺失 ID、越级路径、把按钮方法用在标签上，都在编译期诊断。动态列表项使用业务键。运行时只校验访问目标的有效性和代次，静态路径不查字符串表。
 
-`layout()` 的完整定义应放在别名之前。`decltype` 只参与类型推导。真正调用 `layout()` 时生成一次性描述，逻辑窗口消费描述，在稳定存储中构造根及子项。后续帧直接使用现有控件。生成模板、底层存储及初值写入过程由框架封装。
-
-| 声明 | 真实结构及行为 |
+| 描述 | 结构和行为 |
 |---|---|
-| `column("id"_id).children(...)` | 纵向布局，按声明顺序持有子控件元组 |
-| `row("id"_id).children(...)` | 横向布局，和纵向布局复用主轴求解规则 |
-| `overlay("id"_id).children(...)` | 叠放布局，按声明顺序从底到顶提交 |
-| `card("id"_id).child(child)` | 单子项容器，区分外边距和内边距 |
-| `label("id"_id, text)`、`button("id"_id, text)` | 设置静态初值。按钮动作在窗口构造时绑定 |
-| `component("wave"_id, [] { return Waveform{}; })` | 由工厂在挂载时原位构造一个独立组件，按返回值推导类型。允许组件没有默认构造函数、禁止复制和移动，位置 ID 由布局提供 |
-| `pageBook("book"_id).pages(...)` | 根据页面、分组和顺序生成页簿，自动装配导航 |
-| `label("status"_id, "等待").borrow(state)` | 从左值推导借用对象的类型及只读性，见[第 9.4 节](#resources) |
+| `column("body"_id).children(...)`、`row("buttons"_id).children(...)` | 按声明顺序保存子项，沿纵轴或横轴排列 |
+| `overlay("layers"_id).children(...)` | 由底到顶提交，命中顺序相反 |
+| `card("card"_id).child(content)` | 单子项容器，外边距和内边距分开生效 |
+| `label("status"_id, "等待")`、`button("start"_id, "开始")` | 提供纯 UI 的初值，未绑定按钮仍处理悬停、按下和释放 |
+| `component("training"_id, TaskPanel{"模型训练"})` | 在该位置创建独立组件，有自己的视图、子树和交互状态 |
+| `.connect(training)` | 在该组件的视图可用后调用它的 `connect(training)` 一次，见[完整示例](#task-connected) |
+| `.bind("progress"_id, model.progress)` | 在挂载前为目标控件确定资源类型和来源，见[资源绑定](#resources) |
+| `pageBook("book"_id).pages(...)` | 从目录生成导航和页面实例 |
 
-**【约定】**
-
-- `"name"_id` 逐层匹配直接子项。静态兄弟 ID 唯一，跨分支可重名。重复、缺失或非法路径给出编译期诊断。动态行按业务键定位。
-- `margin`、`spacing`、`padding` 返回新的描述值，重复赋值取最后一次。`-1.f` 取主题值，`0.f` 显式清零。`children` 或 `child` 完成本节点描述。相同类型的子项按下标配对。
-- 每个直接内容项只在创建时消费一次描述。临时描述可直接传入，具名描述可用 `std::move` 移交。显示、调整大小、更新状态和切换宿主时保留原树、成员视图、输入缓冲与订阅。
-- 业务可以把构造中的绑定逻辑拆成普通函数。控件路径由视图持有，模型不导入 MKUI。控制器负责把视图动作连接到业务命令。需要校验、撤销的输入先写编辑缓冲，再由业务明确提交。
-- 进入布局的节点应当产生内容或改变子项的测量、裁剪、布局或绘制。计时、轮询和模型更新通过调度器执行，避免空节点额外占用一段行距。测量函数只读相同输入并产生稳定结果。
+`margin`、`spacing`、`padding` 每次返回描述，重复赋值以最后一次为准。`-1.f` 使用主题值，`0.f` 明确清零。`children` 和 `child` 交付子描述。根描述只消费一次，具名描述按需用 `std::move` 移交。每次实际挂载都有独立的最终存储。测量、绘制、窗口显隐和宿主切换不重建描述。
 
 ### 4.2 页面自动装配
 
-页簿描述用 `page` 声明页面 ID、标题和内容，用 `pageGroup` 组合分组。每个逻辑窗口各自拥有页面实例和选中状态。共用外框可提取成返回布局描述的函数，自绘页可将实现 `draw(const Rect&)` 的组件作为页面内容。
+页簿使用 `page` 声明页面 ID、标题和内容，`pageGroup` 组织分组。每个窗口各自持有页面实例、活动页和导航状态。可复用页面也能使用 `component(...).connect(...)`。
 
 ~~~cpp
-namespace GalleryUI {
+struct Gallery {
+    static constexpr auto title = "控件画廊";
+    Mk::View<Gallery> window;
+
     auto layout() {
         using namespace Mk::ui;
         return pageBook("book"_id).pages(
@@ -312,466 +268,315 @@ namespace GalleryUI {
             )
         );
     }
-
-    using View = decltype(layout())::View;
-}
-
-struct Gallery {
-    GalleryUI::View window;
-
-    explicit Gallery(Mk::window& w)
-        : window(w.mountLayout(GalleryUI::layout())) {}
 };
+
+using GalleryWindow = Mk::Window<Gallery>;
 ~~~
 
-**【设计】** 页面装配是框架组件的明确职责。应用不需要编写页面注册函数。挂载完成时按目录顺序展开叶子，生成导航、选择映射和绘制回调，外框在内容就位后完成绑定。当前选择越界时调整至有效范围，空目录显示空页。动态页面增删经同一挂载事务更新映射。显示页只绘制当前内容，其余页保留自身状态。隐藏再显示不重复注册。卸载时先断开页面回调和订阅，再解除借用。
+**【设计】** 框架按目录顺序展开叶子，建立选择映射、导航和绘制入口。内容就位后完成外框装配。当前选择越界时调整至有效范围，空目录显示空页。仅向当前页提交绘制，其他页保留状态。动态增删在同一挂载事务内更新映射，重新显示不重复注册。卸载时先断开回调和订阅，再解除借用。
 
 <a id="mount-layout"></a>
 
-### 4.3 用 mountLayout 创建内容并保存视图
-
-**【设计】** 每次 `w.mountLayout(description)` 创建一个直接内容项并返回该项的强类型视图。一个视图只以一个根为起点。要让 `window[]` 访问多个区域，可以把它们组合到同一棵树里。需要独立排列或替换的根分别挂载、分别保存视图，各视图共享逻辑窗口。
+### 4.3 一个根可以是控件、布局或组件
 
 <a id="mount-widget"></a>
 
-#### 直接挂载普通控件
+#### 单控件窗口
 
-窗口自身具备布局能力。下面三个控件按成员声明顺序直接纵向排列。单个控件已经是根，用 `root()` 取得它，后续成员函数仍能更新它。
-
-~~~cpp
-namespace TrainingUI {
-    using namespace Mk::ui;
-
-    auto title() { return label("title"_id, "模型训练"); }
-    auto start() { return button("start"_id, "开始"); }
-    auto stop()  { return button("stop"_id, "停止"); }
-
-    using TitleView = decltype(title())::View;
-    using StartView = decltype(start())::View;
-    using StopView  = decltype(stop())::View;
-}
-
-struct TrainingPanel {
-    TrainingUI::TitleView title;
-    TrainingUI::StartView start;
-    TrainingUI::StopView stop;
-
-    explicit TrainingPanel(Mk::window& w)
-        : title(w.mountLayout(TrainingUI::title())),
-          start(w.mountLayout(TrainingUI::start())),
-          stop(w.mountLayout(TrainingUI::stop())) {
-        start.root().onClick([this] { setRunning(true); });
-        stop.root().onClick([this] { setRunning(false); });
-        setRunning(false);
-    }
-
-    void setRunning(bool running) {
-        title.root().text = running ? "正在训练" : "模型训练";
-        start.root().enabled = !running;
-        stop.root().enabled = running;
-    }
-};
-~~~
-
-#### 同一窗口混排布局和控件
-
-工具栏、内容区和状态标签有各自的视图。工具栏是本例的主布局，成员命名为 `window`。`window.setLayout(...)` 和 `window.setPadding(...)` 作用于整个逻辑窗口。`window["save"_id]` 只在工具栏内定位按钮。
+`layout()` 可以直接返回一个按钮。视图用 `root()` 访问按钮本身。
 
 ~~~cpp
-namespace EditorUI {
-    using namespace Mk::ui;
+struct Notice {
+    static constexpr auto title = "提示";
+    Mk::View<Notice> window;
 
     auto layout() {
-        return row("toolbar"_id).children(button("save"_id, "保存"));
-    }
-
-    auto content() {
-        return column("content"_id).children(label("name"_id, "项目一"));
-    }
-
-    auto status() { return label("status"_id, "就绪"); }
-
-    using View = decltype(layout())::View;
-    using ContentView = decltype(content())::View;
-    using StatusView = decltype(status())::View;
-}
-
-struct EditorPanel {
-    EditorUI::View window;
-    EditorUI::ContentView content;
-    EditorUI::StatusView status;
-
-    explicit EditorPanel(Mk::window& w)
-        : window(w.mountLayout(EditorUI::layout())),
-          content(w.mountLayout(EditorUI::content())),
-          status(w.mountLayout(EditorUI::status())) {
         using namespace Mk::ui;
-        window.setLayout(ColumnLayout{.spacing = 8.0f});
-        window.setPadding(Insets{16, 12, 16, 12});
-        window["save"_id].onClick([this] {
-            status.root().text = "已请求保存";
+        return button("dismiss"_id, "知道了");
+    }
+
+    void init() {
+        window.root().onClick([this] { window.close(); });
+    }
+};
+
+using NoticeWindow = Mk::Window<Notice>;
+~~~
+
+#### 混排工具栏、内容和状态栏
+
+把多个布局和普通控件放入同一根。工具栏和正文可以分别移到自己的模块，整个窗口始终通过一个 `window` 访问。
+
+~~~cpp
+struct Editor {
+    static constexpr auto title = "编辑器";
+    Mk::View<Editor> window;
+
+    auto layout() {
+        using namespace Mk::ui;
+        return column("root"_id).margin(12).spacing(8).children(
+            row("toolbar"_id).children(button("save"_id, "保存")),
+            column("content"_id).children(label("name"_id, "项目一")),
+            label("status"_id, "就绪")
+        );
+    }
+
+    void init() {
+        using namespace Mk::ui;
+        window["toolbar"_id]["save"_id].onClick([this] {
+            window["status"_id].text = "已请求保存";
         });
     }
 
     void rename(std::string name) {
         using namespace Mk::ui;
-        content["name"_id].text = std::move(name);
+        window["content"_id]["name"_id].text = std::move(name);
     }
 };
+
+using EditorWindow = Mk::Window<Editor>;
 ~~~
 
-#### 更换内容时如何更新视图
+#### 复用预览区域
 
-**【约定】** `slot()` 标识位置，`View` 标识这一位置上的特定内容。原位替换返回新视图。新旧类型相同时可直接赋给原成员，类型发生变化时用新描述对应的视图接收。旧视图及其副本随旧内容失效。完整规则见[第 9.2 节](#layout-changes)。
+内容变化时更新现有控件。通过容器显隐保留交互状态。确实需要增删对象时，在动态容器内管理位置和代次，见[第 9.2 节](#layout-changes)。
 
 ~~~cpp
-namespace PreviewUI {
-    auto layout(std::string name = "预览") {
+struct Preview {
+    Mk::View<Preview> ui;
+
+    auto layout() {
         using namespace Mk::ui;
         return row("preview"_id).children(
-            label("name"_id, std::move(name)),
-            button("close"_id, "关闭")
+            label("name"_id, "预览"),
+            button("dismiss"_id, "收起")
         );
     }
 
-    using View = decltype(layout())::View;
-}
-
-struct PreviewPanel {
-    PreviewUI::View window;
-
-    explicit PreviewPanel(Mk::window& w)
-        : window(w.mountLayout(PreviewUI::layout())) {
-        bind();
-    }
-
-    void replacePreview(std::string name) {
-        if (!window.valid()) return;
-        auto slot = window.slot();
-        window = window.replaceLayout(slot, PreviewUI::layout(std::move(name)));
-        bind();
-    }
-
-    void bind() {
+    void init() {
         using namespace Mk::ui;
-        window["close"_id].onClick([this] {
-            window.removeLayout(window.slot());
-        });
+        ui["dismiss"_id].onClick([this] { ui.root().visible = false; });
+    }
+
+    void display(std::string name) {
+        using namespace Mk::ui;
+        ui["name"_id].text = std::move(name);
+        ui.root().visible = true;
     }
 };
 ~~~
 
-上例替换整个内容项。如果只修改名称，直接写 `window["name"_id].text` 即可，原按钮和事件绑定都会保留。点击「关闭」仅移除预览项。若希望关闭整个窗口，可在该按钮回调中直接调用 `window.requestClose()`。
-
-| 目的 | 写法 |
-|---|---|
-| 初始化主视图成员 | `window(w.mountLayout(CounterUI::layout()))` |
-| 访问一个直接子项 | `window["title"_id]` |
-| 操作单独挂载的按钮 | `start.root().onClick(fn)` |
-| 保存位置 | `auto slot = content.slot()` |
-| 用相同类型的布局替换 | `content = window.replaceLayout(slot, nextLayout())` |
-| 移除并由逻辑窗口回收 | `window.removeLayout(slot)` |
-| 创建有自己业务实例的内嵌子窗口 | `app.createChild<Inspector>("属性", Mk::Embedded::right(320))` |
+在父布局写 `component("preview"_id, Preview{})`，在父窗口成员函数中写 `window["preview"_id].display("新项目")`。这里仅收起组件。独立关闭、停靠或浮动的界面使用[子窗口](#workspace)。
 
 <a id="modular-ui"></a>
 
 ### 4.4 一个窗口分模块编写 UI
 
-**【设计】** 按用户能辨认的功能区域拆文件。例如，计数器分成「标题与数值」和「操作按钮」两个区域。每个区域描述自己的布局，绑定自己的控件。上层决定区域放在哪里。业务只把组合后的描述交给逻辑窗口一次，将视图保存为成员，再向各区域分发子树引用。
+**【约定】** 从用户能辨认的区域拆分文件。父布局只负责排列，区域模块负责自身内容。文件边界不会增加控件、边距或一层 ID。导出的 `auto layout()` 和泛型 `connect` 必须带有供导入方推导和实例化的定义。
 
-**拆文件本身不增加 UI 节点。** 例如把第 2 节的 `row("buttons"_id)` 整段提取成函数，父级用该函数的返回值替换原表达式，`buttons/add` 路径和间距都保持原样。要让一组控件独立控制排列、边距或显隐时，再为它们引入布局容器。
-
-| 要解决的问题 | 选择 | 谁管理实例 |
+| 要复用什么 | 选择 | 例子 |
 |---|---|---|
-| 一排工具按钮需要单独维护 | 提取区域模块，向父布局返回 `layout()` | 真实按钮随父布局一起构造 |
-| 多个页面复用带编辑状态和绘制逻辑的波形控件 | 布局中写 `component("wave"_id, [] { return Waveform{}; })` | 每个出现位置各有一个组件实例 |
-| 检查器需要独立关闭、浮动或重新停靠 | 通过父窗口句柄调用 `createChild<Inspector>(...)` | 引擎管理独立业务窗口，见[第 3 节](#workspace) |
+| 一段静态结构 | 命名空间中的 `layout()`，父布局直接消费其结果 | 标题、按钮行 |
+| 同一行中一组连续兄弟控件 | `fragment(...)` 放入 `children(...)`，在编译期展开 | 文件操作与编辑操作分文件，最终共用一个工具栏 |
+| 布局、事件和独立状态 | 普通组件 `C`，外层写 `component(id, C{...}).connect(job)` | 一个工作台复用三份任务面板 |
+| 同一界面的多份实例 | 分别构造同类型的 `Mk::Window<T>` | 两扇编辑器，各自持有项目数据 |
+| 独立焦点、停靠、浮动和关闭 | 明确指定父窗口和承载方式 | [属性检查器](#workspace) |
 
-#### 模块职责与调用顺序
+**拆分一组兄弟控件。** 下面两个命名空间可放进不同模块。片段没有 ID、布局参数、独立视图或运行时节点。按声明顺序展开嵌套片段后再检查同级 ID。单根返回值和 `child(...)` 需要一个实际节点。
 
-**【约定】** 区域使用独立命名空间，例如 `CounterHeader` 和 `CounterButtons`。下列函数由业务代码显式调用，框架不按名称查找或自动调用它们。
+~~~cpp
+namespace FileButtons {
+    auto layout() {
+        using namespace Mk::ui;
+        return fragment(button("open"_id, "打开"), button("save"_id, "保存"));
+    }
+}
 
-| 位置 | 接口 | 责任 |
-|---|---|---|
-| 区域模块 | `layout()` | 按值返回 Builder 描述，只设置控件、ID、初值和局部几何 |
-| 区域模块 | `bind(auto& area, Controller& controller)` | 接收实际子树，连接输入或更新显示。纯静态区域可省略 |
-| 组合模块 | `layout()`、`using View = decltype(layout())::View;` | 组合全部区域，公开整棵布局对应的视图类型 |
-| 组合模块 | `bind(View& window, Controller& controller)` | 用 `window[]` 取得各区域的直接根，分别传给区域模块 |
-| 业务窗口 | `CounterUI::View window;` | 声明视图成员，在初始化列表中写 `window(w.mountLayout(CounterUI::layout()))`。整棵树只挂载一次 |
-| 业务窗口构造函数体 | `CounterUI::bind(window, controller)` | 连接各区域，全部绑定后用模型当前值刷新一次 |
-| 控制器与模型 | 业务动作、`refresh()` | 模型持有状态和业务规则。控制器执行命令并通知视图。控件路径与文本格式化留在区域内 |
+namespace EditButtons {
+    auto layout() {
+        using namespace Mk::ui;
+        return fragment(button("undo"_id, "撤销"), button("redo"_id, "重做"));
+    }
+}
 
-#### 文件边界与所有权
+struct Toolbar {
+    Mk::View<Toolbar> ui;
 
-1. **整窗视图与区域引用分开。** 组合模块导出 `layout()`、`View` 和 `bind(View& window, ...)`。嵌套区域导出 `layout()` 和按需提供的 `bind(auto& area, ...)`，可以继续访问自己的子项。模块接口须提供推导返回类型和泛型绑定所需的定义。
-2. **每层只认识自己的直接子项。** 组合模块知道 `header`、`buttons`。按钮模块只知道 `add`、`sub`、`reset`。移动按钮区域时，修改负责移动它的父布局和对应的 `bind` 路径即可。各区域不导入兄弟区域、上层组合模块或窗口类。
-3. **每个按钮只绑定一次。** 多个按钮可以调用同一条业务命令。控制器以业务值通知显示区域，按钮无需知道数值标签在哪个文件。显示、隐藏、调整大小和重绘均沿用已有绑定。刷新只修改变化的属性。
-4. **状态按窗口实例持有。** 同一窗口内，回调可以借用地址稳定且在回调期间存活的成员。禁止捕获临时 Builder、短命局部变量，或把借用引用交给后台任务。跨窗口和跨线程按[第 10 节](#messages)投递值消息。
-5. **按实际寿命管理资源。** 区域随所属根释放。回调的持有者可能活得更久时，通过 `weak()` 访问目标，外部订阅用 RAII 令牌管理。窗口关闭顺序见[第 9 节](#lifetime)。
+    auto layout() {
+        using namespace Mk::ui;
+        return row("bar"_id).spacing(8).children(
+            FileButtons::layout(), EditButtons::layout()
+        );
+    }
+
+    void connect(auto& actions) {
+        using namespace Mk::ui;
+        ui["open"_id].onClick([&actions] { actions.open(); });
+        ui["save"_id].onClick([&actions] { actions.save(); });
+        ui["undo"_id].onClick([&actions] { actions.undo(); });
+        ui["redo"_id].onClick([&actions] { actions.redo(); });
+    }
+};
+~~~
+
+`ui["save"_id]` 仍为直接子项。深层静态树也可用 `window.find("save"_id)` 查找当前根下唯一的静态后代。编译期展开路径，缺失或多处匹配时报错。查找限于当前视图的静态布局，遇到组件先取组件再进入其 `ui`，动态列表用业务键。优先使用简短、明确的 `[]` 路径。
 
 <a id="modular-counter"></a>
 
-### 4.5 分模块计数器完整示例
+#### 分模块计数器
 
-[仓库示例](../examples/modular_counter/counter_ui.cppm)使用相同的六个模块和一个入口。源码工程的目标名为 `mkui_modular_counter`，独立使用 SDK 构建 `examples` 时目标名为 `modular_counter`。两个目标共用[源文件清单](../examples/targets.cmake)。
+下面是[单文件计数器](#counter)的多文件写法。标题区和按钮区由各自模块返回布局。`CounterPanel` 负责点击和格式化，窗口只连接模型。各代码块的标题是模块文件名，组成独立的计数器目标。
 
-下面是一份独立消费工程的全部文件。它沿用[第 2 节](#counter)的业务规则，把标题和数值放入可独立设置间距的 `header` 列，操作行命名为 `buttons`。整个窗口只有一个直接挂载项 `root`。
-
-~~~text
-counter/                         窗口中的控件树
-├── CMakeLists.txt               root · column
-├── main.cpp                     ├── header · column
-├── counter_window.cppm          │   ├── title · label
-├── counter_ui.cppm              │   └── value · label
-├── counter_model.cppm           └── buttons · row
-├── counter_controller.cppm          ├── add · button
-└── ui/                              ├── sub · button
-    ├── header.cppm                  └── reset · button
-    └── buttons.cppm
-~~~
-
-#### 1. `counter_model.cppm` · 保存状态与业务规则
+**`counter_model.cppm`**
 
 ~~~cpp
 export module counter.model;
 import std;
 
-export class CounterModel {
-public:
-    [[nodiscard]] std::int64_t value() const { return count; }
+export struct CounterModel {
+    std::int64_t value{};
 
     void add() {
-        if (count < std::numeric_limits<std::int64_t>::max()) ++count;
+        if (value < std::numeric_limits<std::int64_t>::max()) ++value;
     }
 
     void sub() {
-        if (count > std::numeric_limits<std::int64_t>::min()) --count;
+        if (value > std::numeric_limits<std::int64_t>::min()) --value;
     }
 
-    void reset() { count = 0; }
-
-private:
-    std::int64_t count{};
+    void reset() { value = 0; }
 };
 ~~~
 
-#### 2. `counter_controller.cppm` · 执行动作并通知显示区域
-
-控制器借用本窗模型。这个例子只有一个数值显示区域，`setOnValue` 设置一个回调，重复设置会替换前一个。需要多个独立订阅者时，按[第 10 节](#messages)使用本窗事件总线。
-
-~~~cpp
-export module counter.controller;
-import std;
-import counter.model;
-
-export class CounterController {
-public:
-    explicit CounterController(CounterModel& source) : model(source) {}
-
-    void setOnValue(std::function<void(std::int64_t)> callback) {
-        onValue = std::move(callback);
-    }
-
-    void refresh() const {
-        if (onValue) onValue(model.value());
-    }
-
-    void add() {
-        model.add();
-        refresh();
-    }
-
-    void sub() {
-        model.sub();
-        refresh();
-    }
-
-    void reset() {
-        model.reset();
-        refresh();
-    }
-
-private:
-    CounterModel& model;
-    std::function<void(std::int64_t)> onValue;
-};
-~~~
-
-#### 3. `ui/header.cppm` · 标题与数值
-
-这个模块决定数值显示在哪里、怎样格式化。`bind` 得到的 `area` 就是 `header`，访问数值只需走一层。
+**`ui/header.cppm`**
 
 ~~~cpp
 export module counter.header;
 import std;
 import mkui;
-import counter.controller;
 
 export namespace CounterHeader {
     auto layout() {
         using namespace Mk::ui;
-        return column("header"_id)
-            .margin(0)
-            .spacing(8)
-            .children(
-                label("title"_id, "计数器"),
-                label("value"_id, "0")
-            );
-    }
-
-    void bind(auto& area, CounterController& controller) {
-        using namespace Mk::ui;
-        controller.setOnValue([target = area["value"_id].weak()](std::int64_t value) {
-            if (auto* display = target.get()) {
-                display->text = std::to_string(value);
-            }
-        });
+        return column("header"_id).margin(0).spacing(8).children(
+            label("title"_id, "计数器"),
+            label("value"_id, "0")
+        );
     }
 }
 ~~~
 
-#### 4. `ui/buttons.cppm` · 操作按钮
-
-三个按钮分别连接到控制器的三个动作。它们只需要本行的局部 ID。
+**`ui/buttons.cppm`**
 
 ~~~cpp
 export module counter.buttons;
 import std;
 import mkui;
-import counter.controller;
 
 export namespace CounterButtons {
     auto layout() {
         using namespace Mk::ui;
-        return row("buttons"_id)
-            .margin(0)
-            .spacing(8)
-            .children(
-                button("add"_id,   "增加"),
-                button("sub"_id,   "减少"),
-                button("reset"_id, "重置")
-            );
-    }
-
-    void bind(auto& area, CounterController& controller) {
-        using namespace Mk::ui;
-        area["add"_id].onClick([&controller] { controller.add(); });
-        area["sub"_id].onClick([&controller] { controller.sub(); });
-        area["reset"_id].onClick([&controller] { controller.reset(); });
+        return row("buttons"_id).margin(0).spacing(8).children(
+            button("add"_id, "增加"),
+            button("sub"_id, "减少"),
+            button("reset"_id, "重置")
+        );
     }
 }
 ~~~
 
-#### 5. `counter_ui.cppm` · 组合布局并分发子树引用
-
-`layout()` 自下而上拼出描述。`View` 表示从整个计数器根开始访问的类型。`bind()` 通过视图拿到两个区域的引用，各自只需处理本区域内的路径。
+**`counter_panel.cppm`**
 
 ~~~cpp
-export module counter.ui;
+export module counter.panel;
 import std;
 import mkui;
-import counter.controller;
 import counter.header;
 import counter.buttons;
 
-export namespace CounterUI {
+export struct CounterPanel {
+    Mk::View<CounterPanel> ui;
+
     auto layout() {
         using namespace Mk::ui;
-        return column("root"_id)
-            .margin(20)
-            .spacing(12)
-            .children(
-                CounterHeader::layout(),
-                CounterButtons::layout()
-            );
+        return column("root"_id).margin(20).spacing(12).children(
+            CounterHeader::layout(), CounterButtons::layout()
+        );
     }
 
-    using View = decltype(layout())::View;
+    void connect(auto& model);
+    void refresh(const auto& model);
+};
 
-    void bind(View& window, CounterController& controller) {
-        using namespace Mk::ui;
-        CounterHeader::bind(window["header"_id], controller);
-        CounterButtons::bind(window["buttons"_id], controller);
-    }
+void CounterPanel::connect(auto& model) {
+    using namespace Mk::ui;
+    auto& buttons = ui["buttons"_id];
+    buttons["add"_id].onClick([this, &model] { model.add(); refresh(model); });
+    buttons["sub"_id].onClick([this, &model] { model.sub(); refresh(model); });
+    buttons["reset"_id].onClick([this, &model] { model.reset(); refresh(model); });
+    refresh(model);
+}
+
+void CounterPanel::refresh(const auto& model) {
+    using namespace Mk::ui;
+    ui["header"_id]["value"_id].text = std::to_string(model.value);
 }
 ~~~
 
-#### 6. `counter_window.cppm` · 保存视图并连接业务
-
-成员按 `model`、`controller`、`window` 的声明顺序初始化。`window` 就位后，构造函数体执行绑定和首次刷新。后续成员函数仍可使用它。`setActionsEnabled` 只访问组合层公开的按钮区域，具体按钮由区域内部管理。
+**`counter_window.cppm`**
 
 ~~~cpp
 export module counter.window;
 import std;
 import mkui;
 import counter.model;
-import counter.controller;
-import counter.ui;
+import counter.panel;
 
-export class CounterWindow {
-public:
-    explicit CounterWindow(Mk::window& w)
-        : controller(model),
-          window(w.mountLayout(CounterUI::layout())) {
-        CounterUI::bind(window, controller);
-        controller.refresh();
-    }
-
-    void setActionsEnabled(bool enabled) {
-        using namespace Mk::ui;
-        window["buttons"_id].enabled = enabled;
-    }
-
-    CounterWindow(const CounterWindow&) = delete;
-    CounterWindow& operator=(const CounterWindow&) = delete;
-    CounterWindow(CounterWindow&&) = delete;
-    CounterWindow& operator=(CounterWindow&&) = delete;
-
-private:
+export struct Counter {
+    static constexpr auto title = "计数器";
     CounterModel model;
-    CounterController controller;
-    CounterUI::View window;
+    Mk::View<Counter> window;
+
+    auto layout() {
+        using namespace Mk::ui;
+        return component("counter"_id, CounterPanel{}).connect(model);
+    }
 };
+
+export using CounterWindow = Mk::Window<Counter>;
 ~~~
 
-#### 7. `main.cpp` · 创建窗口并进入主循环
+**`main.cpp`**
 
 ~~~cpp
-import std;
 import mkui;
 import counter.window;
 
 int main() {
-    auto& en = Mk::engine();
-    auto counter = en.create<CounterWindow>("计数器");
+    CounterWindow counter;
     counter.show();
-    return en.run();
+    return Mk::engine().run();
 }
 ~~~
 
-#### 8. `CMakeLists.txt` · 把六个模块和一个入口编入同一目标
-
-沿用[第 14 节](#engineering)的 Windows x64、MSVC 和静态运行库约定，使用 Ninja 和支持 `import std;` 的工具链。构建环境提供已安装的 mkui 包及其依赖。
+**`CMakeLists.txt`**
 
 ~~~cmake
 cmake_minimum_required(VERSION 4.5)
 project(counter LANGUAGES CXX)
-
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-
 find_package(mkui CONFIG REQUIRED)
 
 add_executable(counter main.cpp)
 target_sources(counter PRIVATE
     FILE_SET modules TYPE CXX_MODULES FILES
         counter_model.cppm
-        counter_controller.cppm
         ui/header.cppm
         ui/buttons.cppm
-        counter_ui.cppm
+        counter_panel.cppm
         counter_window.cppm
 )
 set_target_properties(counter PROPERTIES CXX_SCAN_FOR_MODULES ON)
@@ -779,158 +584,541 @@ target_compile_options(counter PRIVATE /utf-8 /Zc:preprocessor /DNOMINMAX /EHsc 
 target_link_libraries(counter PRIVATE Mk::mkui)
 ~~~
 
-#### 从点击到显示
+此例窗口的根就是组件。窗口可用 `window.root().ui["header"_id]["value"_id]` 访问标签。点击「增加」只更新这一实例的模型和显示，显示隐藏期间不重新连接。
 
-第一次 `refresh()` 读取模型当前值，因此即使将来改为从文件恢复计数，首次显示也以模型为准。点击「增加」后，调用关系如下。
+<a id="task-example"></a>
+
+### 4.5 完整示例，同一个任务面板先写纯 UI，再连接三个业务对象
+
+目标是把同一个 `TaskPanel` 放到三个位置，分别显示训练、推理和下载。两个版本的界面结构、标题、控件 ID 和启动方式完全相同。纯 UI 版只看布局。业务版点击某个面板的「开始」时，只有它连接的作业运行。
+
+| 组件 ID | 标题 | 业务版连接 | 点击开始后的模拟结果 |
+|---|---|---|---|
+| `training` | 模型训练 | `.connect(training)` | 第 40 轮，共 100 轮，40% |
+| `inference` | 模型推理 | `.connect(inference)` | 已处理 2 项，共 10 项，20% |
+| `download` | 模型下载 | `.connect(download)` | 800 MB / 1000 MB，80% |
+
+**文件清单**　下面给出两个目标的全部文件。共用文件只列一次，`pure/` 和 `connected/` 中的同名文件是各自完整的模块，分别编入不同目标。业务版也可以单独使用，不依赖纯 UI 版的模块。
 
 ~~~text
-buttons/add 的点击回调
-    → CounterController::add()
-        → CounterModel::add()           修改本窗数值
-        → CounterController::refresh()  读出最新值
-            → CounterHeader 注册的回调
-                → header/value.text     写入格式化文本
+workbench/
+├── CMakeLists.txt
+├── main.cpp
+├── ui/
+│   ├── task_buttons.cppm
+│   └── task_layout.cppm
+├── pure/
+│   ├── task_panel.cppm
+│   └── workbench.cppm
+├── connected/
+│   ├── task_panel.cppm
+│   └── workbench.cppm
+└── jobs/
+    ├── task_state.cppm
+    ├── training_job.cppm
+    ├── inference_job.cppm
+    └── download_job.cppm
 ~~~
 
-按钮的回调借用本窗控制器。控制器保存的显示回调只持有数值标签的弱引用，调用时才取得当前节点。两条连接都不会延长对方寿命。构造期的首次刷新可以访问本窗刚创建的节点。关闭时引擎停止派发，逻辑窗口使视图和弱引用失效、解绑并释放整棵树，随后业务实例依次析构 `window`、`controller` 和 `model`。视图析构只释放自身的借用记录。这个例子无需额外的销毁函数。
+#### 共用入口和布局
+
+**`main.cpp`**
+
+~~~cpp
+import mkui;
+import workbench;
+
+int main() {
+    WorkbenchWindow app;
+    app.show();
+    return Mk::engine().run();
+}
+~~~
+
+**`ui/task_buttons.cppm`**
+
+~~~cpp
+export module task.buttons;
+import std;
+import mkui;
+
+export namespace TaskButtons {
+    auto layout() {
+        using namespace Mk::ui;
+        return row("buttons"_id).margin(0).spacing(8).children(
+            button("start"_id, "开始"),
+            button("pause"_id, "暂停"),
+            button("reset"_id, "重置")
+        );
+    }
+}
+~~~
+
+**`ui/task_layout.cppm`**
+
+~~~cpp
+export module task.layout;
+import std;
+import mkui;
+import task.buttons;
+
+export namespace TaskUI {
+    auto layout(const std::string& title) {
+        using namespace Mk::ui;
+        return column("root"_id).margin(12).spacing(8).children(
+            label("title"_id, title),
+            label("status"_id, "等待开始"),
+            progressBar("progress"_id),
+            TaskButtons::layout()
+        );
+    }
+}
+~~~
+
+<a id="task-pure"></a>
+
+#### A. 纯 UI 版
+
+**`pure/task_panel.cppm`**
+
+~~~cpp
+export module task.panel;
+import std;
+import mkui;
+import task.layout;
+
+export struct TaskPanel {
+    std::string title;
+    Mk::View<TaskPanel> ui{};
+
+    auto layout() {
+        return TaskUI::layout(title);
+    }
+};
+~~~
+
+**`pure/workbench.cppm`**
+
+~~~cpp
+export module workbench;
+import std;
+import mkui;
+import task.panel;
+
+export struct Workbench {
+    static constexpr auto title = "任务管理";
+    Mk::View<Workbench> window;
+
+    auto layout() {
+        using namespace Mk::ui;
+        return column("root"_id).margin(20).spacing(16).children(
+            component("training"_id, TaskPanel{"模型训练"}),
+            component("inference"_id, TaskPanel{"模型推理"}),
+            component("download"_id, TaskPanel{"模型下载"})
+        );
+    }
+};
+
+export using WorkbenchWindow = Mk::Window<Workbench>;
+~~~
+
+此目标不导入任何作业模块。初始显示三个不同标题、三条「等待开始」、三个零值进度条及三组按钮。按钮具备自身的交互反馈，点击不会改业务状态。组件不需要提供空的 `init()` 或 `connect()`。
+
+<a id="task-connected"></a>
+
+#### B. 带数据和业务的版本
+
+作业各自拥有状态。三个 `start()` 分别输出不同的业务参数，并产生一条固定的模拟进度。暂停保留进度，重置清除相应计数。示例不访问模型文件、启动计算服务或发起网络请求。生产环境把耗时操作交给后台，按[第 10 节](#messages)在 UI 线程更新相应作业及面板。
+
+**`jobs/task_state.cppm`**
+
+~~~cpp
+export module task.state;
+import std;
+
+export struct TaskState {
+    std::string status = "等待开始";
+    float progress = 0.0f;
+    bool running = false;
+
+    void reset() {
+        status = "等待开始";
+        progress = 0.0f;
+        running = false;
+    }
+};
+~~~
+
+**`jobs/training_job.cppm`**
+
+~~~cpp
+export module training.job;
+import std;
+export import task.state;
+
+export struct TrainingJob {
+    TaskState state;
+    static constexpr int epochs = 100;
+    int currentEpoch = 0;
+    float learningRate = 0.001f;
+
+    void start() {
+        state.running = true;
+        std::println("启动模型训练，轮数={}，学习率={}", epochs, learningRate);
+        update(40);
+    }
+
+    void update(int epoch) {
+        currentEpoch = std::clamp(epoch, 0, epochs);
+        state.progress = static_cast<float>(currentEpoch) / epochs;
+        state.status = std::format("正在训练 · 第 {} 轮，共 {} 轮", currentEpoch, epochs);
+    }
+
+    void pause() {
+        state.running = false;
+        state.status = "训练已暂停";
+    }
+
+    void reset() {
+        currentEpoch = 0;
+        state.reset();
+    }
+};
+~~~
+
+**`jobs/inference_job.cppm`**
+
+~~~cpp
+export module inference.job;
+import std;
+export import task.state;
+
+export struct InferenceJob {
+    TaskState state;
+    std::string modelPath = "model.onnx";
+    std::string inputFile = "input.wav";
+    static constexpr int total = 10;
+    int completed = 0;
+
+    void start() {
+        state.running = true;
+        std::println("启动模型推理，模型={}，输入={}", modelPath, inputFile);
+        update(2);
+    }
+
+    void update(int count) {
+        completed = std::clamp(count, 0, total);
+        state.progress = static_cast<float>(completed) / total;
+        state.status = std::format("正在推理 · {}/{}", completed, total);
+    }
+
+    void pause() {
+        state.running = false;
+        state.status = "推理已暂停";
+    }
+
+    void reset() {
+        completed = 0;
+        state.reset();
+    }
+};
+~~~
+
+**`jobs/download_job.cppm`**
+
+~~~cpp
+export module download.job;
+import std;
+export import task.state;
+
+export struct DownloadJob {
+    TaskState state;
+    std::string filename = "model.bin";
+    static constexpr int totalMB = 1000;
+    int downloadedMB = 0;
+
+    void start() {
+        state.running = true;
+        std::println("启动文件下载，文件={}", filename);
+        update(800);
+    }
+
+    void update(int sizeMB) {
+        downloadedMB = std::clamp(sizeMB, 0, totalMB);
+        state.progress = static_cast<float>(downloadedMB) / totalMB;
+        state.status = std::format("正在下载 · {} MB / {} MB", downloadedMB, totalMB);
+    }
+
+    void pause() {
+        state.running = false;
+        state.status = "下载已暂停";
+    }
+
+    void reset() {
+        downloadedMB = 0;
+        state.reset();
+    }
+};
+~~~
+
+**`connected/task_panel.cppm`**
+
+保留纯 UI 版的成员和 `layout()`，只增加 `connect` 与 `refresh`。编译器依据每个实参的类型检查 `state`、`start()`、`pause()`、`reset()` 和状态字段。面板无须导入任何作业模块。
+
+~~~cpp
+export module task.panel;
+import std;
+import mkui;
+import task.layout;
+
+export struct TaskPanel {
+    std::string title;
+    Mk::View<TaskPanel> ui{};
+
+    auto layout() {
+        return TaskUI::layout(title);
+    }
+
+    void connect(auto& job) {
+        using namespace Mk::ui;
+        auto& buttons = ui["buttons"_id];
+
+        buttons["start"_id].onClick([this, &job] {
+            job.start();
+            refresh(job.state);
+        });
+
+        buttons["pause"_id].onClick([this, &job] {
+            job.pause();
+            refresh(job.state);
+        });
+
+        buttons["reset"_id].onClick([this, &job] {
+            job.reset();
+            refresh(job.state);
+        });
+
+        refresh(job.state);
+    }
+
+    void refresh(const auto& state) {
+        using namespace Mk::ui;
+        ui["status"_id].text = state.status;
+        ui["progress"_id].value = state.progress;
+
+        auto& buttons = ui["buttons"_id];
+        buttons["start"_id].enabled = !state.running;
+        buttons["pause"_id].enabled = state.running;
+        buttons["reset"_id].enabled = state.running || state.progress > 0.0f;
+    }
+};
+~~~
+
+**`connected/workbench.cppm`**
+
+~~~cpp
+export module workbench;
+import std;
+import mkui;
+import task.panel;
+import training.job;
+import inference.job;
+import download.job;
+
+export struct Workbench {
+    static constexpr auto title = "任务管理";
+
+    TrainingJob training;
+    InferenceJob inference;
+    DownloadJob download;
+
+    Mk::View<Workbench> window;
+
+    auto layout() {
+        using namespace Mk::ui;
+        return column("root"_id).margin(20).spacing(16).children(
+            component("training"_id, TaskPanel{"模型训练"})
+                .connect(training),
+
+            component("inference"_id, TaskPanel{"模型推理"})
+                .connect(inference),
+
+            component("download"_id, TaskPanel{"模型下载"})
+                .connect(download)
+        );
+    }
+};
+
+export using WorkbenchWindow = Mk::Window<Workbench>;
+~~~
+
+两个版本都使用[本节开头](#task-example)的 `main.cpp`。`Workbench` 无需 `init()`。组件持有自己的按钮和回调，窗口持有三份作业，回调捕获的 `this` 是当前面板的最终地址，`&job` 指向该面板连接的业务成员。
+
+**`CMakeLists.txt`**
+
+两个程序共享入口。把 `ui/` 中的两个布局模块放入同一个静态库，再为两个版本各建一份模块库。业务版单独链接作业模块。每个入口只能看到一份 `task.panel` 和一份 `workbench`。以下是独立复制 `workbench/` 后需要的构建内容，仓库中的 [CMakeLists.txt](../examples/workbench/CMakeLists.txt) 还负责上层工程的目标前缀和智能提示。
+
+~~~cmake
+cmake_minimum_required(VERSION 4.5)
+project(workbench LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_compile_options(/utf-8 /Zc:preprocessor /DNOMINMAX /EHsc /bigobj)
+find_package(mkui CONFIG REQUIRED)
+
+add_library(workbench_ui STATIC)
+target_sources(workbench_ui PUBLIC FILE_SET CXX_MODULES FILES
+    ui/task_buttons.cppm ui/task_layout.cppm)
+target_link_libraries(workbench_ui PUBLIC Mk::mkui)
+
+function(add_workbench variant)
+    set(target "workbench_${variant}")
+    add_library(${target}_modules STATIC)
+    target_sources(${target}_modules PUBLIC FILE_SET CXX_MODULES FILES
+        ${variant}/task_panel.cppm ${variant}/workbench.cppm ${ARGN})
+    target_link_libraries(${target}_modules PUBLIC workbench_ui)
+    add_executable(${target} main.cpp)
+    target_link_libraries(${target} PRIVATE ${target}_modules)
+endfunction()
+
+add_workbench(pure)
+add_workbench(connected
+    jobs/task_state.cppm
+    jobs/training_job.cppm
+    jobs/inference_job.cppm
+    jobs/download_job.cppm)
+~~~
+
+<a id="task-comparison"></a>
+
+#### 两个目标的行为对照
+
+| 观察点 | `workbench_pure` | `workbench_connected` |
+|---|---|---|
+| 共用文件 | `main.cpp` 和 `ui/` 中两个布局模块 | 完全相同 |
+| 组件定义 | 标题、局部视图和布局 | 原有定义加 `connect`、`refresh`，保留同一个组件类型 |
+| 窗口装配 | 三个 `component` | 同位置多三个作业成员和三处 `.connect(...)` |
+| 初始化 | 构造三份 UI，各自显示默认值 | 逐实例执行连接和初次刷新，开始可用，暂停和重置禁用 |
+| 点击「开始」 | 按钮正常反馈，无作业调用 | 只执行本实例的 `job.start()`，开始禁用，暂停与重置可用 |
+| 暂停、再开始 | 显示不变 | 暂停保留进度并允许再次开始。模拟作业再次开始时返回同一条固定进度 |
+| 重置 | 默认值不变 | 只清除选定作业的计数和显示，恢复初始按钮状态 |
+| 隐藏再显示 | 保留三个实例 | 同一组连接继续生效，每次点击只调用一次 |
+
+~~~text
+training  → buttons/start → TrainingJob::start()  → 第一个面板 refresh(training.state)
+inference → buttons/start → InferenceJob::start() → 第二个面板 refresh(inference.state)
+download  → buttons/start → DownloadJob::start()  → 第三个面板 refresh(download.state)
+~~~
+
+**【边界】** 外部进度到达时，在 UI 线程先更新业务对象，再刷新匹配的组件。例如工作台成员函数中执行 `training.update(65)`，接着调用 `window["training"_id].refresh(training.state)`。连接只安装一次，数据更新不重复连接。接入第四种作业时，增加作业模块、一个成员和一处 `component(...).connect(...)`，公用面板与入口保持不变。
 
 <a id="modular-workbench"></a>
 
 ### 4.6 大型工作台怎样继续拆分
 
-**【约定】** 先按业务窗口分目录，再按窗口内的功能区域分模块。以下示意中，侧栏、工作区和属性栏固定在主窗口内，训练和设置各有独立的业务窗口。
+当窗口同时包含标题栏、工具栏、侧栏、时间线等区域时，先按独立窗口划分目录，再按区域拆分组件。下例展示固定在主窗口内的编辑区，独立浮动的面板使用[第 3 节](#workspace)的构造方式。
 
 ~~~text
 gui/
-├── main.cpp                         创建窗口、连接动作和消息端点
+├── main.cpp
 ├── app/
-│   ├── app_window.cppm              持有模型、控制器和主视图，连接业务
-│   ├── app_model.cppm               工作台状态与业务规则
-│   ├── app_controller.cppm          打开项目、保存、开始训练等动作
-│   ├── app_ui.cppm                  组合整窗布局，分发子树引用
+│   ├── studio.cppm                组合布局，声明每个实例连接的业务对象
+│   ├── project.cppm               项目状态与操作
 │   ├── ui/
-│   │   ├── titlebar.cppm
-│   │   ├── menubar.cppm
-│   │   ├── toolbar.cppm
-│   │   ├── sidebar.cppm
-│   │   ├── workspace.cppm
-│   │   ├── inspector.cppm
-│   │   └── statusbar.cppm
-│   └── components/                  工作台内复用的有状态组件
-│       ├── audio_player.cppm
-│       ├── waveform.cppm
-│       └── task_list.cppm
-├── training/                        训练窗口及其区域
-├── settings/                        设置窗口及其区域
+│   │   ├── titlebar.cppm          标题布局
+│   │   └── statusbar.cppm         状态布局
+│   └── components/
+│       ├── toolbar.cppm           工具栏和快捷操作
+│       ├── sidebar.cppm           文件树和选中状态
+│       ├── workspace.cppm         波形与时间线
+│       └── inspector.cppm         属性编辑
+├── training/
+├── settings/
 └── messages/
-    └── messages.cppm                跨窗共享的值消息类型
 ~~~
 
-下面节选 `app_ui.cppm` 的组合部分。各区域沿用[计数器](#modular-counter)的接口，区域根 ID 与文件名对应。外层列控制纵向顺序，中间的 `body` 行负责横向排列三个区域。
+下面是 `studio.cppm` 中的窗口定义片段。`Project` 提供各组件所需的动作和编辑数据。组件只导入自己的直接依赖。
 
 ~~~cpp
-export namespace AppUI {
+struct Studio {
+    static constexpr auto title = "声音工作台";
+    Project project;
+    Mk::View<Studio> window;
+
     auto layout() {
         using namespace Mk::ui;
-        return column("root"_id)
-            .margin(0)
-            .spacing(0)
-            .children(
-                TitleBar::layout(),
-                MenuBar::layout(),
-                ToolBar::layout(),
-                row("body"_id)
-                    .margin(0)
-                    .spacing(8)
-                    .children(
-                        SideBar::layout(),
-                        Workspace::layout(),
-                        Inspector::layout()
-                    ),
-                StatusBar::layout()
-            );
+        return column("root"_id).margin(0).spacing(0).children(
+            TitleBar::layout(),
+            component("toolbar"_id, Toolbar{}).connect(project),
+            row("body"_id).margin(0).spacing(8).children(
+                component("sidebar"_id, SideBar{}).connect(project),
+                component("workspace"_id, Workspace{}).connect(project, project.audio),
+                component("inspector"_id, Inspector{}).connect(project.selection)
+            ),
+            StatusBar::layout()
+        );
     }
 
-    using View = decltype(layout())::View;
-
-    void bind(View& window, AppController& controller) {
+    void showSidebar(bool visible) {
         using namespace Mk::ui;
-        TitleBar::bind(window["titlebar"_id], controller);
-        MenuBar::bind(window["menubar"_id], controller);
-        ToolBar::bind(window["toolbar"_id], controller);
-
-        auto& body = window["body"_id];
-        SideBar::bind(body["sidebar"_id], controller);
-        Workspace::bind(body["workspace"_id], controller);
-        Inspector::bind(body["inspector"_id], controller);
-
-        StatusBar::bind(window["statusbar"_id], controller);
+        window["body"_id]["sidebar"_id].ui.root().visible = visible;
     }
-}
+};
+
+using StudioWindow = Mk::Window<Studio>;
 ~~~
 
-七个区域共用一次挂载。下面是 `App` 的成员节选，业务收到命令时可以直接切换整个侧栏的显隐。
-
-~~~cpp
-AppModel model;
-AppController controller;
-AppUI::View window;
-
-explicit App(Mk::window& w)
-    : controller(model),
-      window(w.mountLayout(AppUI::layout())) {
-    AppUI::bind(window, controller);
-    controller.refresh();
-}
-
-void showSidebar(bool visible) {
-    using namespace Mk::ui;
-    window["body"_id]["sidebar"_id].visible = visible;
-}
-~~~
-
-| 后续变化 | 修改位置 |
-|---|---|
-| 工具栏和菜单都需要「保存」 | 两个区域分别把动作接到同一个 `controller.save()`，保存逻辑只写一份 |
-| 工作区继续拆成时间线、轨道和播放器 | 让 `Workspace::layout()` 和 `Workspace::bind()` 再组合下一层。保持 `workspace` 根 ID，`AppUI` 和窗口类无需了解内部路径 |
-| 把固定属性栏改为可浮动面板 | 从 `body` 的布局和绑定中移除该区域。新业务窗口复用区域布局，由入口按[第 3 节](#workspace)创建子窗口并连接消息。同一个面板只在一处持有和挂载 |
-| 控制器的职责过多 | 按项目操作、播放、训练等业务拆分。由上层向各区域传入所需的控制器或动作，避免让区域依赖整个窗口 |
+一个共享项目可以连接多个组件。各自的按钮只接一次。状态变更由应用明确刷新相关区域，或通过本窗事件总线通知多方。`Workspace::connect(auto& project, auto& audio)` 按实参顺序接收两个对象。时间线和播放器的路径保留在 `Workspace` 内部。需要独立关闭或切换宿主时，把同一组件放进独立子窗口的 `layout()`，同一实例始终只有一个父节点。
 
 <a id="api"></a>
 
 ## 5. API 与使用约定
 
-**【设计】** 表中 `w` 是构造参数 `Mk::window&`，`window` 是业务类保存的强类型 `View`，`handle` 是引擎颁发的 `WindowHandle<T>`。视图将内容访问定位到绑定的根，将窗口管理、布局管理、事件和调度操作转发给所属逻辑窗口。
+### 5.1 窗口与视图
 
-| 调用 | 约定 |
+以下 `AppWindow` 指 `Mk::Window<App>`，`app` 是拥有窗口的 C++ 对象，`window` 是 `App` 内的 `Mk::View<App>`，`ui` 是组件局部视图。
+
+| 入口 | 语义 |
 |---|---|
-| `Mk::engine()` | 在 UI 主线程首次获取，单进程单引擎 |
-| `en.create<T>(title)` | 创建独立顶层窗口，完成构造和挂载后返回类型化弱句柄 |
-| `handle.createChild<U>(title, placement)` | 在有效父实例下创建子窗口。位置必须指定内嵌或浮动，空父句柄创建失败 |
-| `en.find<T>(id)`、`handle.get()` | 当前 UI 调用内借用业务对象。不存在、关闭中、代次或类型错误返回空 |
-| `handle.id()`、`window.id()` | 取得同一实例 ID。构造期间已预留，发布后才能通过注册表查到 |
-| `window.parentId()`、`childrenIds()`、`rootId()`、`isRoot()` | 查询直接父窗口、直接子窗口 ID 快照、顶层祖先、是否顶层。独立顶层窗口父 ID 为空 |
-| `show()`、`hide()`、`requestClose()` | 句柄、逻辑窗口和有效视图都可以操作所属窗口。关闭请求经关闭决策处理，失效句柄无副作用 |
+| `Mk::engine()` | UI 主线程首次取得全局引擎。窗口构造会自动取得同一引擎 |
+| `AppWindow app;` | 构造业务成员、挂载、注册，初始隐藏。标题取自 `App::title` |
+| `AppWindow app(args...);` | 业务构造参数完美转发给 `App`。构造函数只准备业务对象，不操作尚未关联的视图 |
+| `InspectorWindow inspector(app, Mk::Embedded::right(320));` | 以父实例和放置方式确定从属关系，额外参数转发给检查器业务类型 |
+| `app.show()`、`app.hide()`、`app.close()` | 显示、隐藏、发起关闭决策。窗口内可从 `window` 调用。关闭后不能重新显示 |
+| `app["id"_id]`、`app->method()` | 前者访问根的直接子项，后者访问业务对象。业务成员函数可以直接通过 `window[]` 操作控件 |
+| `window.root()`、`ui.root()` | 取得该视图的实际根，单控件也可作为根 |
+| `window.valid()`、`ui.valid()` | 是否仍能在 UI 线程访问这一份挂载。视图不持有业务对象或控件树 |
+| `app.id()`、`window.id()` | 同一窗口的稳定 ID，包含注册槽与代次 |
+| `window.parentId()`、`childrenIds()`、`rootId()`、`isRoot()` | 查询逻辑窗口层级。独立顶层窗口没有父 ID |
+| `Mk::engine().find<App>(id)` | 当前 UI 调用内借用已发布的业务对象，窗口不存在、类型不符、代次错误或关闭中返回空 |
 | `window.setTitle(text)` | 更新逻辑标题，浮动时同步原生标题，内嵌时更新面板标题。身份和持久化键不变 |
-| `handle.floatOut()`、`handle.dock(placement)` | 请求更换子窗口的承载方式，在安全边界提交，见[第 8 节](#docking) |
-| `w.mountLayout(description)` | 由逻辑窗口独占根，按登记顺序排列。按值返回描述对应的 `View`，直接初始化业务成员。[查看示例](#mount-layout) |
-| `w.mountLayout(description, placement)` | 创建时指定位置和几何约束，返回同类型的视图 |
-| `window["id"_id]`、`window.root()` | 分别返回直接子项和根本身的强类型引用。多级访问逐层使用 `[]` |
-| `window.valid()`、`window.slot()` | 前者检查本次挂载是否仍有效，后者取得直接内容项的位置句柄。嵌套子项由容器管理 |
-| `button.onClick(fn)` | 设置按钮的主处理函数，再次设置替换原处理函数 |
-| `node.weak()`、`weak.get()` | 保存单个节点的弱引用。在 UI 线程取得本次调用可借用的指针，目标失效时返回空 |
-| `window.replaceLayout(slot, description)` | 在原位置构造新内容，按值返回新描述对应的 `View`。位置保持，旧视图失效 |
-| `window.removeLayout(slot)` | 撤销内容和位置，逻辑窗口在安全边界解绑并回收 |
-| `window.setPlacement(slot, placement)` | 改变几何约束，保留视图、内容身份、位置句柄和顺序 |
-| `window.setLayout(strategy)`、`setPadding(insets)`、`contentRect()` | 选择内容布局、更新边距、取得已完成布局的内容矩形 |
-| `window.events()` | 本逻辑窗口的同步事件总线。订阅令牌由订阅者保存 |
-| `handle.endpoint<M>()` | 在 UI 线程生成 `Sender<M>`。接收窗口须支持 `onMessage(M)` |
-| `window.setFrameLimit(hz)`、`window.requestFrame()` | 设置更新上限或请求一次更新。内嵌窗口把呈现工作交给宿主 |
-| `en.run()`、`en.quit()` | 运行唯一主循环，或发起有序退出。禁止嵌套运行 |
+| `inspector.floatOut()`、`inspector.dock(Mk::Embedded::right(320))` | 请求更换承载方式，在安全边界切换，见[第 8 节](#docking) |
+| `window.setLayout(strategy)`、`setPadding(insets)`、`contentRect()` | 选择窗口内容区的排列策略、设置边距、读取已完成布局的内容矩形 |
+| `window.events()` | 本逻辑窗口的同步事件总线。订阅者持有 RAII 令牌 |
+| `app.endpoint<M>()` | 在 UI 线程创建 `Mk::Sender<M>`，编译期检查业务对象可接收 `onMessage(M)` |
+| `window.setFrameLimit(hz)`、`window.requestFrame()` | 设置更新上限或请求下一帧。内嵌窗口汇总到宿主 |
+| `Mk::engine().run()`、`Mk::engine().quit()` | 运行唯一主循环或发起有序退出。禁止嵌套主循环 |
 
-**【约定】** 创建窗口、查找、操作控件、订阅、切换模式和解除挂载都在 UI 线程执行。可跨线程复制和投递 `Sender<M>`。可传递 ID 值，但后台不得据此查询 UI。不得依赖全局“当前窗口”。强类型视图只在 UI 线程使用，不得传给工作线程。窗口弱句柄可长期保存，`get()` 返回的对象指针只能在当前 UI 调用中借用。进入另一回调或帧后重新查找。
+**【约定】** 创建、访问、订阅、切换宿主、解绑和析构窗口都在 UI 线程完成。允许跨线程复制 `Sender<M>` 和 ID 值，后台不得据此查找 UI 对象。跨回调重新取得有效对象。`window.onShow(fn)`、`onHide(fn)`、`onResize(fn)` 在对应状态实际变化时通知，`onCloseRequest(fn)` 在关闭前作出决策。
 
-**【边界】** 创建失败抛出带阶段信息的异常，非法父关系用 `std::invalid_argument`，原生初始化失败用 `std::runtime_error`。新窗口初始隐藏。应用完成接线后调用 `show()`。通过 `window.onShow(fn)`、`onHide(fn)`、`onResize(fn)`、`onCloseRequest(fn)` 显式登记业务回调。框架按实际状态变化通知，重复请求相同状态不产生重复事件。创建失败不得对外发布句柄。
+### 5.2 组件与资源
+
+| 接口 | 接收对象与时机 | 类型与寿命 |
+|---|---|---|
+| `layout()` | 框架在本次挂载中调用一次，返回 Builder 描述 | 无参成员可读业务数据，不读取未关联的自身视图 |
+| `component(id, C{...})` | 把一个组件放入父布局的指定位置 | 位置 ID 属于父布局，局部根属于此组件。最终对象独立，挂载后禁止移动 |
+| `.connect(job, ...)` | 组件描述记录连接参数，局部树可用后由框架调用 `C::connect(job, ...)` | 模板推导每个左值的类型及只读性，参数按传入顺序借用 |
+| `.bind(id, resource, ...)` | 在完成布局描述后为目标控件指定绘制资源 | 最终控件类型包含资源类型，运行时只存借用指针。见[第 9.4 节](#resources) |
+| `init()` | 组件或窗口的可选成员，仅调用当前类型提供的无参实现 | 每次新挂载一次，业务无需另行调用或提供空实现 |
+| `button.onClick(fn)` | 设置该按钮唯一的主点击动作 | 再次设置替换已有动作。同一按钮只选一个安装位置 |
+| `refresh(state)` | 示例里的普通应用方法，显式写入受控属性 | 不参与框架调度。普通赋值和业务动作不会隐式触发此方法 |
+| `node.invalidate()`、`node.rebind(other)` | 外部字段变化后显式通知失效，或在安全边界更换同类型资源 | 换绑触发失效。`requestFrame()` 只安排帧，不能替代数据变化通知 |
+| `node.weak()`、`weak.get()` | 取得不延长节点寿命的引用，按使用时的身份和代次取回目标 | 已失效时返回空，取得的指针只在本次 UI 调用内使用 |
+
+**【边界】** 组件没有声明连接时不要求提供 `connect`。同一组件位置最多声明一次连接，多个依赖写成 `.connect(job, config, service)`。实参个数或类型不匹配必须给出编译期诊断。资源绑定与组件连接可以共存，避免给同一显示字段设置两个数据来源。
 
 <a id="tree"></a>
 
@@ -938,80 +1126,60 @@ void showSidebar(bool visible) {
 
 ### 6.1 所有权与层级
 
-**【设计】** 引擎是逻辑根。每个已挂载节点恰有一个父节点。窗口可以持有多个布局、单个控件和多个子窗口。直系子窗口的逻辑父节点固定为创建它的窗口。浮动、停靠、页签合并和调整分隔条只改变呈现位置。
+**【设计】** 引擎是逻辑根。每个已挂载的非引擎节点恰有一个直接父节点。窗口根可以是控件、布局、组件或页簿，窗口下面还可以有多个子窗口。子窗口的逻辑父节点固定为构造时传入的父窗口。浮动、停靠、页签合并和调整分隔条只改变呈现位置。
 
-| 访问起点 | 子节点来源 | 对象的拥有者 |
+| 访问起点 | 子节点来源 | C++ 所有者 |
 |---|---|---|
-| Engine | 已发布的顶层窗口 | 注册槽中的独占窗口实例 |
-| 逻辑窗口 | 窗口创建的直接内容项及子窗口的从属记录 | 逻辑窗口独占各个控件根，子窗口实例由引擎拥有 |
-| 静态容器 | 按声明顺序内嵌的子项或单个内容项 | 父容器，随所属根一起释放 |
-| 动态容器 | 本容器有效槽位及顺序链接 | 动态容器的稳定对象存储 |
-| 复合组件 | 一次访问协议公开的内容节点 | 组件实例 |
+| Engine | 已发布的顶层窗口 | 应用作用域或持有窗口的业务容器，引擎持有平台状态和投递队列 |
+| `Mk::Window<T>` | 自身根和从属窗口记录 | 包装器拥有业务对象，引擎登记项持有窗口状态和唯一根。子窗口由创建它的作用域或容器持有 |
+| 静态容器 | 按声明顺序内嵌的子项或单个内容项 | 父容器随根一起释放 |
+| 动态容器 | 稳定存储内的有效槽和顺序链接 | 动态容器 |
+| 组件位置 | 最终组件实例及其 `layout()` 生成的局部根 | 组件存储单元持有二者，局部视图仅借用 |
+| 业务对象 | `.bind` 和 `.connect` 指向的成员 | 声明成员的业务对象。组件连接不改变资源所有权 |
 
-注册表只保存身份、代次、可访问状态和窗口实例所有权。父窗口的挂载记录与子节点的反向关联组成一条逻辑边。引擎不再维护一份平行的父子窗口表。原生平台关系、停靠分割信息和绘制快照从这棵树生成，不参与业务对象所有权。
+注册表保存身份、代次、可访问状态和非拥有定位信息。父节点中的从属记录与子节点的反向关联组成一条逻辑边。宿主关系和绘制快照从这棵树生成。窗口间发送消息不改变树，也不产生强引用环。
 
-**【约定】** 检查器使用的通用节点视图按 `Engine`、`Window`、`Layout`、`Widget` 区分节点种类。`node.parent()` 取得直接父节点，`node.window()` 取得包含自身在内最近的逻辑窗口，`node.rootWindow()` 取得顶层窗口祖先，`node.visitChildren(visitor)` 只枚举直接子项。没有对应节点或节点已解绑时，查询返回空视图。以工作台的 `play` 按钮为例，直接父节点为 `timeline`，所属窗口为 `Editor`，顶层为 `App`。拖出后改变的是原生宿主，三项查询结果都保持不变。
+**【约定】** 检查器区分 `Engine`、`Window`、`Layout` 和 `Widget`。含局部根的组件按布局节点访问。`node.parent()` 返回直接父节点，`node.window()` 取得包含自身在内最近的逻辑窗口，`node.rootWindow()` 取得顶层窗口祖先。`node.visitChildren(visitor)` 只枚举直接子项。没有对应节点时返回空视图。普通节点视图只在遍历期间使用，跨回调保存节点弱引用。工作台的 `play` 按钮以 `timeline` 为直接父节点，所属窗口为 `Editor`，顶层为 `App`，拖出后这三者保持不变。
 
-这种通用视图用于遍历和查询。业务持有的 `View` 由具体布局推导，可在成员函数中进行静态路径访问。
-
-每种组件只有一条子节点枚举路径。自定义 `visitChildren(visitor)` 一次交出每个直接子项。普通元组、单子项和页面内容由对应组件的访问实现处理。不能同时沿页面外框和页面目录再次访问同一内容对象。
+每个节点只公开一条子节点枚举路径。静态元组、单子项、组件局部根和页簿目录各自负责暴露直接子项。自定义 `visitChildren(visitor)` 每个直接子项只交付一次。已通过组件根访问的内容不会再从视图或页面外框重复进入。树遍历服务于装配、布局、检查和解绑。业务对象的成员函数通过类型信息和显式描述确定，不逐帧扫描。
 
 ### 6.2 静态对象、动态索引和窗口身份
 
-**【设计】** 每个直接内容项在逻辑窗口中有一个稳定的根对象。逻辑窗口独占根的存储，记录其位置、内容代次和按具体类型生成的访问与销毁操作。`View` 是轻量的非拥有对象，不创建额外 UI 节点，也不复制根或子控件。
+**【设计】** 窗口和组件使用同一套 `Mk::View<T>`。视图关联稳定的本实例记录和代次，记录定位到局部根与所属窗口。视图不复制控件、不分配 UI 节点。组件即使类型完全相同，也各自关联不同的记录。
 
 ~~~text
-引擎持有的窗口实例
-├── 逻辑窗口 w
-│   └── 内容槽 → 唯一的根 → buttons → add
-└── 业务对象 Counter
-    ├── model
-    └── CounterUI::View window
-        ├── 窗口操作 → w
-        └── 静态路径 → 上述根
+Mk::Window<Workbench>
+├── Workbench.window  ──→ 本窗根
+├── Workbench.training ← 按钮回调只借用这份作业
+└── root
+    ├── training  → TaskPanel A.ui → A.root → buttons → start
+    ├── inference → TaskPanel B.ui → B.root → buttons → start
+    └── download  → TaskPanel C.ui → C.root → buttons → start
 ~~~
 
-**【约定】** 视图类型由描述中的实际根类型决定，框架内部按根类型实现下标运算。视图保存所属逻辑窗口的非拥有身份及带代次的内容定位信息。首次进入根时先验证目标，再按编译期下标访问静态子项并保留引用类型。每条路径无须遍历控件树。兄弟窗口即使布局类型相同，也通过不同的窗口身份和内容记录定位。
+**【约定】** `Mk::View<T>` 自身的大小不依赖 `T::layout()` 的返回类型。访问路径所需的类型操作推迟到 `T` 可完整使用时实例化，避免与业务结构体形成递归存储。进入根先验证身份和代次，后续静态路径直接取固定下标。组件有独立局部根，节点归属仍指向包含它的窗口。视图失效检查不得读取已释放的存储。
 
-静态子项内嵌在根及各级容器中。槽表扩容或重排只移动索引和所有权记录，根地址保持稳定。统一管理不同类型的根无需为每个静态子项单独分配通用节点。下面的字段只表示数据责任。
+静态子项内嵌在各级布局中。兄弟 ID 只参与编译期选路。每个挂载的控件用自己的 `Chrome` 记录所属窗口、直接父节点、首子项和下一兄弟。根地址保持稳定，读取指定子项无需遍历其他控件。
 
-~~~cpp
-struct WindowId {
-    std::uint32_t slot;
-    std::uint64_t generation;
-};
+| 结构 | 核心字段 | 访问约定 |
+|---|---|---|
+| `WindowId` | 32 位 `slot` 和 64 位 `generation` | 在当前引擎中定位一扇逻辑窗口 |
+| `NodeId` | 32 位 `slot` 和 64 位 `generation` | 只对所属动态容器有效，跨容器还需记录窗口和容器身份 |
+| `DynamicIndex::Slot` | 元素地址、代次、前后相邻槽的下标 | 已知槽时校验和断链为常数时间。表扩容时动态控件本体保持原地址 |
+| `TreeBinding` | 每个需要清理的节点及其解绑操作 | 装配时记录，按逆序释放。失败时也只撤销已完成的操作 |
+| `Mk::View<T>` | 所属窗口地址和根的弱引用 | 先检查根，再访问所属窗口。窗口和面板的视图不延长控件树的寿命 |
 
-struct NodeId {
-    std::uint32_t index;
-    std::uint32_t generation;
-};
+空闲动态槽通过索引链接。卸载先撤销有效性，再把可复用的槽放回空闲链。下一次分配时增加代次，代次耗尽的槽退出复用。动态容器枚举 k 个子节点为 O(k)，解绑 n 个节点为 O(n)。这些成本不包括业务回调和控件内部资源的析构。
 
-struct NodeLink {
-    std::uint32_t parent;
-    std::uint32_t firstChild;
-    std::uint32_t nextSibling;
-    std::uint32_t prevSibling;
-};
-
-struct DynamicStorage {
-    std::vector<NodeLink> links;
-    std::vector<std::uint32_t> generations;
-    std::vector<std::uint32_t> freeSlots;
-};
-~~~
-
-- `WindowId` 全引擎有效，`NodeId` 只在所属动态存储内有效。跨容器定位要带所属窗口、容器身份与节点代次。平台窗口 ID、控件路径、业务主键和持久化键各有作用域，禁止相互代用。
-- 链接数组保存拓扑，动态控件本体放在地址稳定的存储中。四个 32 位索引的字段合计 16 字节，仅计算链接载荷。哨兵索引表示空链接。释放时先撤销有效性，再增加代次，才允许复用。代次耗尽的槽退出复用。
-- 静态路径由编译期下标展开。动态节点在已知槽位下校验、查父和移动到下一兄弟为 O(1)。已知相邻位置时断链和插入为 O(1)，不含分配与扩容。枚举 k 个子节点为 O(k)，卸载 n 个节点为 O(n)。
-- 挂载后禁止移动捕获自身地址的业务对象。业务对象可长期保存强类型成员视图，检查器取得的通用节点视图仅供短期只读访问。检查器在 UI 线程遍历并生成独立快照，异步消费者只接收值数据。
+**【约定】** 平台窗口 ID、控件路径、业务主键和持久化键分别使用。挂载后禁止移动捕获自身地址的业务对象。通用节点视图仅供 UI 线程短期读取，异步消费者接收独立的值快照。
 
 ### 6.3 遍历范围和内存
 
-**【约定】** 结构检查可从引擎走到所有节点。挂载与解绑按逻辑窗口分段，各窗口只处理自己的内容项。布局遇到内嵌窗口时分配矩形并进入其局部布局，遇到浮动子窗口时跳过，由对应宿主独立生成帧。关闭遍历涵盖全部后代窗口，包括隐藏和浮动的窗口。
+**【约定】** 结构检查可从引擎走到所有节点。挂载与解绑按逻辑窗口分段，各窗口只处理自身根及其组件。布局遇到内嵌窗口时分配矩形并进入其局部布局，遇到浮动子窗口时跳过，由对应宿主独立生成帧。关闭遍历涵盖全部后代窗口，包括隐藏和浮动的窗口。
 
 **【设计】** 高频数据保存可见性、交互状态、尺寸提示、已分配矩形、脏位和版本。对齐覆盖、额外样式、动态可见性谓词和几何缓存按需创建。父关系使用轻量的非拥有链接，记录父节点时不申请整块低频数据。进入逻辑窗口时确定所属窗口 ID，进入浮动窗口时同时切换原生宿主。禁止用无类型父地址强转取窗口。
 
-**【边界】** 直接挂载项按稳定槽和代次验证，绘制顺序使用可复用的连续索引序列。未发生结构变化时复用顺序。回调移除节点使本帧记录立即失效，实际回收推迟到没有读者时。禁止绘制每项前从头扫描所有挂载项。
+**【边界】** 动态子项按稳定槽和代次验证，绘制顺序使用可复用的连续索引序列。未发生结构变化时复用顺序。回调移除节点使本帧记录立即失效，实际回收推迟到没有读者时。禁止绘制每项前从头扫描所有子项。
 
 <a id="layout"></a>
 
@@ -1214,144 +1382,97 @@ inspector.dock(Mk::Embedded::right(320));
 
 ### 9.1 创建与挂载
 
-**【设计】** 框架对所有窗口采用相同状态机。逻辑可见性、有效可见性和宿主是否具备呈现条件分别记录。
+1. `Mk::Window<T>` 把参数转交给 `T`。模型、服务和视图成员完成构造，视图此时还不能访问控件。
+2. 校验父窗口、位置与尺寸，预留带代次的身份。引擎准备窗口状态和需要的原生宿主，此时外部查询不到业务对象。
+3. 在最终地址上执行一次 `layout()`。Builder 把普通控件直接装配到根。每个组件先就位，再执行它的 `layout()`，因此组件内部可安全借用自己的成员。
+4. 建立树链接和属性通知。每个组件的局部树就绪后，关联它的 `ui`，执行可选的 `init()`。只有描述写了 `.connect(...)` 才继续调用对应的成员。嵌套时先完成内部组件，再完成外部组件。框架按照页簿目录自动装配导航。
+5. 根视图已经关联，窗口 `init()` 可以使用 `window[]` 并安装事件。没有该成员也可正常显示。成功后发布登记，初始隐藏，显式 `show()` 后参与呈现。
 
-~~~text
-预留身份 → 准备承载资源 → 构造业务对象 → 提交挂载 → 已发布且隐藏
-                                                        ↕
-                                                      已显示
-隐藏或显示 → 关闭决策 → 停止接收 → 解绑并释放控件树 → 析构业务实例 → 等待宿主释放 → 注销
-~~~
-
-1. UI 线程校验父身份及承载约束。预留实例 ID，建立逻辑窗口、事件通道和队列。准备原生宿主或确定内嵌位置。尚未发布的对象不能参与外部查询和调度。
-2. 在稳定地址执行一次 `T(w)`。按声明顺序先构造被借用的模型、控制器和资源，再以 `w.mountLayout(...)` 的返回值初始化对应视图成员。逻辑窗口此时已构造并持有根，写入初值、预留位置并建立视图所需的本窗关联。业务构造函数体可以用 `window[]` 绑定回调和刷新属性。构造返回前不派发外部动作。
-3. 校验所有直接内容项。父到子建立链接和窗口归属，子到父完成框架内置组件装配。每个挂载实例只处理一次。跨窗口连接等相应的 `create` 或 `createChild` 完成后进行。
-4. 发布前再次检查父窗口状态。成功才加入注册表可见范围和下一轮调度。运行中新增的窗口不能重入当前遍历。
-5. 业务构造函数抛出异常时，C++ 会先析构已完成构造的业务成员。视图析构不触碰借用对象。框架撤销未发布的位置并销毁窗内已构造的根。清理期间禁止调用业务回调，控件析构函数只释放自有资源，不能访问借用对象。业务构造成功后若挂载提交失败，先使视图失效、撤销已建立的链接、释放各根，再析构业务实例。两条失败路径都不发布窗口，已构造对象只销毁一次，宿主资源进入安全回收。
+**【边界】** 不能在 `layout()` 内通过自身视图访问尚未建好的根。组件回调可以捕获已就位的 `this`。窗口初始化失败时撤销树链接，停止投递，释放已创建的宿主。不会对外发布一半完成的实例。
 
 <a id="layout-changes"></a>
 
-### 9.2 增删、替换与显示
+### 9.2 显示、复用与内容变化
 
-每次 `mountLayout` 创建独立内容并返回绑定到该内容的视图。同一父节点下的静态子项 ID 在编译期检查。多次独立调用形成的同窗直接根在登记时检查 ID，重名则拒绝本次操作，已存在的根保持原状。需要改变位置时用 `setPlacement`，需要换内容时用 `replaceLayout`。
+一扇逻辑窗口有一个根。工具栏、内容区和状态栏放在这个根里。片段展开为同级子项，组件带有自己的局部根和视图。固定结构通过属性更新内容。数量随业务变化时使用动态列表、网格、页签或页簿，节点身份与业务键分开管理。
 
-| 使用对象 | 有效范围 | 发生替换或移除时 |
+| 场景 | 保持的内容 | 使用方式 |
 |---|---|---|
-| `CounterUI::View window` | 类型固定，绑定所属逻辑窗口和本次挂载的根 | 旧视图及其副本立即失效，`valid()` 返回 `false`。同类型替换可用返回值更新成员 |
-| `window["id"_id]`、`window.root()` 的结果 | 借用真实控件，受所在根及该子项寿命约束 | 停止使用旧引用。再次通过有效视图取得需要的控件 |
-| `window.slot()` 的结果 | 窗口身份、位置索引与位置代次共同确定 | 原位替换保留位置。移除、关闭使该位置句柄失效，槽复用时递增代次 |
-| `node.weak()` | 校验窗口、所属根和目标节点的身份及代次，不持有对象 | 旧目标被撤销后 `get()` 返回空，即使新内容使用相同路径也不能命中 |
+| 隐藏再显示 | 业务对象、输入缓冲、按钮事件和资源借用 | `hide()`、`show()` |
+| 停靠或浮动 | 逻辑 ID、局部根、视图和发送端 | `dock(...)`、`floatOut(...)` |
+| 同类窗口并存 | 类型相同，每次构造生成独立实例 | 在各自作用域保存 `Mk::Window<T>` |
+| 观察窗口 | 只记录代次、身份和投递能力 | `app.weak()`，使用时检查是否有效 |
+| 观察控件 | 只借用当前节点 | `node.weak()`，解绑后 `get()` 返回空 |
 
-**【约定】** 构造和绑定期间，本窗视图和节点弱引用可在 UI 线程访问已就位的待提交节点。外部须等待窗口发布。弱引用的 `get()` 结果只在当前调用内借用。执行可能移除目标的操作后须重新取用。动态子项还要验证其容器和槽位的代次。移动位置、显隐、停靠和浮动均保留原根及视图。
-
-**【边界】** 通过失效视图取根、下标访问、取位置或转发窗口操作时，抛出 `std::logic_error`，不得解引用旧内存。可能提前移除的内容先检查 `valid()`。可以用同类型的新视图给已失效的成员赋值。赋值和析构均不访问旧根，也不发起解绑。
-
-原位替换先校验位置并构造新根，允许沿用被替换根的 ID。跨窗、位置无效或 ID 冲突时，创建与替换抛出 `std::invalid_argument`，原内容保持有效。新根构造失败也保留原内容。对无效位置执行移除或调整返回 `false`。替换成功后旧内容立即停止接收新操作，新内容保留位置、顺序、对齐和锚点，采用自身尺寸与伸缩权重。业务通过新视图绑定事件。框架等正在执行的回调和遍历退出后才释放旧对象。
-
-| 发生时间 | 本次布局 | 下一次安全提交 |
-|---|---|---|
-| 布局前的消息、快捷键、业务更新 | 提交已完成的结构变化，使用最新属性 | 无需重复执行 |
-| 测量或绘制期间新增、替换、切换策略 | 继续使用稳定快照，已撤销的旧项不再开始绘制 | 按调用顺序提交变更 |
-| A 的回调移除尚未绘制的 B | 标记 B 失效，本帧跳过 B | 完成解绑，释放框架拥有的对象 |
-| A 移除自身 | 当前回调安全返回，不再开始新操作 | 到达无读者边界才可回收 |
-| 绘制中请求下一帧 | 本帧完成，不清掉新请求 | 依据最新版本再更新一次 |
-
-**【边界】** `show()` 和 `hide()` 改变目标的显示意愿。内嵌项还要求宿主可见、祖先允许显示且所在页签活动。父窗口隐藏后，内嵌子项保留各自显示意愿。普通浮动子窗保持独立显示状态。模态窗口的所属分支隐藏时先解除模态并隐藏该模态窗。隐藏、最小化、非活动页均保留对象和消息处理能力。显示后第一帧使用最新状态。
+<a id="close"></a>
 
 ### 9.3 关闭、退出与默认清理
 
-关闭决策必须早于关闭队列。默认允许关闭。业务只在需要时显式登记决策函数，例如可重复显示的检查器。
+`close()` 触发关闭决策。默认同意关闭。工具窗可以在 `init()` 中登记 `window.onCloseRequest([] { return Mk::CloseAction::Hide; });`。有未保存内容时可以返回 `Reject`。`Mk::engine().quit()` 先收集顶层窗口的决定。
 
-~~~cpp
-window.onCloseRequest([] {
-    return Mk::CloseAction::Hide;
-});
-~~~
+关闭获准后，框架拒绝新的投递，先处理后代窗口，再处理父窗口。`window.onClosing(fn)` 在本窗解绑前执行，可选地保存布局。解绑时释放输入和订阅、撤销页面映射、使节点与视图失效、清空借用指针，随后释放控件存储。GPU 资源按最后一次在途使用完成的时间回收。
 
-| 决策 | 结果 |
-|---|---|
-| `Reject` | 保持原状态，订阅和队列继续有效 |
-| `Hide` | 只隐藏，保留实体、数据和消息 |
-| `Close` | 进入不可逆关闭阶段，所有从属窗口一起收尾 |
-
-**【边界】** 用户直接关闭子窗口时询问该窗口。父窗口确认关闭后，后代按树整体结束，子窗口的“关闭时隐藏”不能阻断父窗口退出。业务需要保护未保存工作时，在所属顶层的关闭决策中集中处理。异步确认先拒绝本次请求，收到结果后重新发起，禁止阻塞 UI 等待对话框。`en.quit()` 在所有顶层完成退出决策后统一提交，任何拒绝或仅隐藏决策均不启动全局销毁。全部顶层真正销毁后主循环返回。
-
-**关闭顺序**
-
-1. 把目标子树标记为关闭中，对外查询失效，拒绝新子窗口、承载切换和新消息。取消未开始的任务，包括当前批次剩余项。允许正在执行的回调返回。
-2. 解除捕获、模态和焦点，停止该分支的后续帧。通知关联工作取消，停止外部订阅。窗口拥有的工作不得等待 UI 确认才能退出。
-3. 后代窗口先完成收尾。各逻辑窗口在承载仍有效时触发已登记的 `window.onClosing(fn)`，供应用读取最后布局。通知返回后使本窗所有强类型视图、位置句柄和节点弱引用失效，禁止开始新的业务回调。
-4. 清除事件通道和控件回调，断开页面绑定、资源借用及父子链接。按子先父后解绑，逻辑窗口释放所有根及等待回收的旧内容，保证每个对象只析构一次。
-5. 析构业务实例，释放业务资源和 GPU 逻辑句柄。成员视图析构时不得访问根。已发布帧需要的像素和纹理由渲染系统继续持有。内嵌窗口不得销毁共享宿主。
-6. 独占原生宿主的窗口等待异步释放回执。随后在平台线程释放绘制上下文、表面和原生窗口，最后回收注册槽。其他窗口继续处理输入和任务。
+**【约定】** `close()` 结束逻辑窗口，外层对象按 C++ 作用域析构。提前释放包装器时，框架发起收尾。如果身处派发或绘制中，业务对象保留至安全解绑。窗口不可复制或移动。服务、文件等自有资源用成员析构管理，独占资源用 `std::unique_ptr`。跨窗不相互持有拥有型指针，给后台线程值消息发送端即可。
 
 <a id="resources"></a>
 
 ### 9.4 类型化资源与 RAII
 
-**【设计】** 需要访问业务资源的控件在描述中用 `.borrow(object)` 声明借用。框架从具名对象推导类型，保留 `const`，拒绝临时资源和裸指针实参。描述只在创建过程中转交借用信息。控件不复制或释放资源，未声明借用的控件无需额外存储资源指针。
+先写没有任何资源参数的布局。需要数据时，在业务窗口的 `layout()` 返回前使用 `.bind`。这一操作改变最终描述的静态类型，`Mk::View<Training>` 的声明保持不变。
 
 ~~~cpp
-struct TrainingState {
-    std::string status = "等待训练";
-    float fraction{};
-};
-
-struct TrainingActions {
-    std::function<void()> cancel;
-};
+import std;
+import mkui;
+using namespace Mk::ui;
 
 namespace TrainingUI {
-    auto layout(TrainingState& state, TrainingActions& actions) {
-        using namespace Mk::ui;
-        return column("training"_id)
-            .borrow(state)
-            .children(
-                label("status"_id, state.status).borrow(std::as_const(state)),
-                progressBar("progress"_id).borrow(std::as_const(state)),
-                button("cancel"_id, "取消训练").borrow(actions)
-            );
+    auto layout() {
+        return column("root"_id).margin(20).spacing(12).children(
+            label("status"_id, "等待开始"),
+            progressBar("progress"_id),
+            button("start"_id, "开始")
+        );
     }
 }
 
-struct TrainingPanelWithResources {
-    TrainingState state;
-    TrainingActions actions;
-    using View = decltype(TrainingUI::layout(state, actions))::View;
-    View window;
+struct Training {
+    static constexpr auto title = "训练";
+    std::string status = "等待开始";
+    float progress = 0.0f;
+    Mk::View<Training> window;
 
-    explicit TrainingPanelWithResources(Mk::window& w)
-        : window(w.mountLayout(TrainingUI::layout(state, actions))) {
-        using namespace Mk::ui;
-        actions.cancel = [this] { state.status = "取消中"; };
-        window["cancel"_id].onClick([this] {
-            auto* a = window["cancel"_id].resource();
-            if (a && a->cancel) a->cancel();
-            refresh();
-        });
-        refresh();
+    auto layout() {
+        return TrainingUI::layout()
+            .bind("status"_id, status)
+            .bind("progress"_id, progress);
     }
 
-    void refresh() {
-        using namespace Mk::ui;
-        const auto& current = *window.root().resource();
-        window["status"_id].text = current.status;
-        window["progress"_id].value = current.fraction;
+    void init() {
+        window["start"_id].onClick([this] {
+            status = "正在训练";
+            progress = 0.4f;
+            window["status"_id].invalidate();
+            window["progress"_id].invalidate();
+        });
     }
 };
+
+int main() {
+    Mk::Window<Training> app;
+    app.show();
+    return Mk::engine().run();
+}
 ~~~
 
-**【约定】** 布局函数带有资源参数时，在业务类中用已声明的成员推导 `View`。`decltype` 不读取成员，也不会执行挂载。`resource()` 返回当前借用指针。根借用可写状态，标签和进度条只能读取状态，取消按钮借用动作。各项借用独立，更新根的借用不会自动重定向子项。同类型换绑用 `node.rebind(other)`，在 UI 安全边界逐项完成后才能释放旧资源。绑定期间资源必须存活且地址稳定。业务字段改变后显式写入受控属性，控件解绑时框架清空借用。
-
-| 数据或资源 | 所有者和释放规则 |
+| 场景 | 静态类型与访问 |
 |---|---|
-| 文本、向量、普通状态 | 按值作为成员，按 C++ 析构顺序释放 |
-| 独占模型、解码器、文件 | 用 `unique_ptr` 或持有专用释放器的 RAII 类，原始句柄包装类禁止无意复制 |
-| 共享不可变结果 | 允许多个消费者持有只读快照，不能借此强持有窗口 |
-| 控件树与借用 | 逻辑窗口独占根，父容器拥有子项。成员视图与节点弱引用都不延长目标寿命。共享借用的资源只由其所有者释放一次 |
-| 订阅令牌 | 令牌销毁自动退订，窗口关闭使外部令牌失效 |
-| 后台任务 | 服务持有输入和结果，按停止令牌协作取消，退出时间受控 |
-| GPU 纹理与字体 | RAII 句柄释放逻辑引用，实际 GPU 对象等最后一次依赖结束后回收 |
+| 纯 UI | 无资源的控件没有资源指针字段，无需传空值。显示 Builder 的初值 |
+| 标签、进度条 | 分别借用一个可读字符串、一个数值。测量和绘制直接读取所借用的字段。`resource()` 返回保留只读性的类型化指针 |
+| 按钮及其他常规叶控件 | 允许 `.bind("start"_id, model, service)`。回调用 `resource<Model>()` 访问唯一类型，重复类型用 `resource<0>()`、`resource<1>()` 按位置访问。文本框等控件借用外部对象后仍按自身的输入规则工作，业务通过资源指针显式读取数据 |
+| 更新 | 外部普通字段变更后显式 `invalidate()`。更换同类型左值用 `rebind(other)`。受控属性赋值自行通知 |
+| 查找 | 绑定目标须在当前布局中唯一。组件内部的资源由该组件自己的布局绑定，组件之间通过 `connect` 注入依赖 |
+
+借用对象必须活到最后一次使用。临时对象和裸指针不能作为绑定实参。组件借用自己的成员时，布局必须在最终组件实例上构造。不要借用 `layout()` 的局部变量。直接绑定字段省去逐帧扫描、字符串查找和类型擦除派发。`.connect` 只在装配时运行一次，由业务决定如何响应事件。一个显示字段只选一个数据来源。
 
 <a id="messages"></a>
 
@@ -1359,84 +1480,71 @@ struct TrainingPanelWithResources {
 
 ### 10.1 依赖方向
 
-**【设计】** 业务模块只依赖 MKUI 和必要的消息定义。入口负责选择目标。窗口不需要导入兄弟窗口的类、资源类型或控件路径。
-
-~~~text
-main ──▶ app.main      ──▶ app.messages
-     ├─▶ app.training  ──▶ app.messages
-     └─▶ app.log       ──▶ app.messages
-~~~
+第 3 节工作台使用 `Open`、`SetStatus` 和 `AppendLog` 等值消息。入口创建窗口后接线。接收者在自己的 UI 线程中修改控件。下面是可独立编译的双窗口示例。
 
 ~~~cpp
-export module app.messages;
 import std;
+import mkui;
+using namespace Mk::ui;
 
-export struct SetStatus { std::string text; };
-export struct AppendLog { std::string text; };
-export struct Progress {
-    std::uint64_t task;
-    std::uint64_t sequence;
-    float fraction;
-};
-~~~
-
-~~~cpp
-namespace ToolbarUI {
-    auto layout() {
-        using namespace Mk::ui;
-        return row("toolbar"_id).margin(0).spacing(8).children(
-            button("open"_id, "打开训练"),
-            button("save"_id, "保存"),
-            label("status"_id, "就绪")
-        );
-    }
-
-    using View = decltype(layout())::View;
-}
+struct Open {};
+struct SetStatus { std::string text; };
 
 struct App {
-    std::function<void()> openTraining;
-    ToolbarUI::View window;
+    static constexpr auto title = "工作台";
+    Mk::Sender<Open> openTraining;
+    Mk::View<App> window;
 
-    explicit App(Mk::window& w)
-        : window(w.mountLayout(ToolbarUI::layout())) {
-        using namespace Mk::ui;
+    auto layout() {
+        return column("root"_id).children(
+            label("status"_id, "等待打开"), button("open"_id, "打开训练"));
+    }
+
+    void init() {
         window["open"_id].onClick([this] {
-            if (openTraining) openTraining();
+            if (!openTraining.post(Open{})) window["status"_id].text = "训练窗口不可用";
         });
     }
 
-    void onMessage(SetStatus msg) {
-        using namespace Mk::ui;
-        window["status"_id].text = std::move(msg.text);
+    void onMessage(SetStatus message) {
+        window["status"_id].text = std::move(message.text);
     }
 };
 
-// Training 的成员
-std::function<void()> openSettings;
-Mk::Sender<SetStatus> status;
-Mk::Sender<AppendLog> log;
+struct Training {
+    static constexpr auto title = "训练";
+    Mk::Sender<SetStatus> status;
+    Mk::View<Training> window;
 
-void reportFinished() {
-    const bool statusQueued = status.post(SetStatus{"训练完成"});
-    const bool logQueued = log.post(AppendLog{"训练任务已结束"});
-    // 完成记录由任务服务持有。闭窗时通知可以无人接收。
-    if (!statusQueued || !logQueued) recordDeliveryMiss();
-}
+    auto layout() { return label("notice"_id, "已打开训练窗口"); }
 
-// Log 的成员
-void onMessage(AppendLog msg) {
-    appendLine(std::move(msg.text));
+    void init() {
+        window.onCloseRequest([] { return Mk::CloseAction::Hide; });
+    }
+
+    void onMessage(Open) {
+        window.show();
+        (void)status.post(SetStatus{"训练窗口已打开"});
+    }
+};
+
+int main() {
+    Mk::Window<App> app;
+    Mk::Window<Training> training(app, Mk::Floating{}.size(480, 320).center());
+    app->openTraining = training.endpoint<Open>();
+    training->status = app.endpoint<SetStatus>();
+    app.show();
+    return Mk::engine().run();
 }
 ~~~
 
-上述片段对应[第 3 节](#workspace)的工作台。`ToolbarUI::layout()` 描述包含 `open`、`save` 和 `status` 的工具栏。`App` 构造时连接按钮，入口在创建训练窗口后设置 `openTraining`。收到消息时，`App::onMessage` 直接通过成员视图更新标签。训练窗口的 `status` 是消息发送端。`recordDeliveryMiss` 和 `appendLine` 由应用定义。`onClick` 重复登记会替换原处理函数。同窗需要多个订阅者时用 `window.events()` 在 UI 线程同步派发，按订阅令牌管理寿命。
+双方的 `Sender` 都不拥有对方。父子层级负责布局与关闭顺序，独立的第三个窗口也可用同一方式接线。只在 UI 线程内需要即时访问业务对象时，使用 `Mk::engine().find<T>(id)` 并检查返回值。
 
 ### 10.2 发送端和队列
 
 消息按值或拥有明确寿命的只读快照交付。引擎在 UI 线程按实例 ID、代次和关闭状态再次确认接收者。禁止捕获跨线程控件引用、窗口裸指针或将失效对象放进待执行闭包。
 
-**【设计】** `handle.endpoint<M>()` 在编译期检查 `T::onMessage(M)`。发送端只公开消息类型。内部保存目标 `WindowId`、队列弱引用和由接收类型生成的无捕获派发函数。A 持有 B 的弱句柄，B 持有发往 A 的发送端，双方都不延长对方生命周期。控制器避免在响应消息时无条件回发同一命令。
+**【设计】** `app.endpoint<M>()` 在编译期检查 `T::onMessage(M)`。发送端只公开消息类型。内部保存目标 `WindowId`、队列弱引用和由接收类型生成的无捕获派发函数。A 持有 B 的弱句柄，B 持有发往 A 的发送端，双方都不延长对方生命周期。控制器避免在响应消息时无条件回发同一命令。
 
 | 动作 | 结果 |
 |---|---|
@@ -1631,11 +1739,11 @@ UI 线程在源绘制数据有效时生成完整的 `FramePacket`。发布后只
 
 | 主题 | 规则 |
 |---|---|
-| 命名 | 逻辑窗口参数用 `Mk::window& w`，主布局的视图类型统一命名为 `View`，成员命名为 `window`。独立挂载的其他视图按用途命名，如 `ContentView content;`、`StatusView status;` |
-| 区域模块 | 根模块提供 `layout()`、`View` 和按需定义的 `bind(View& window, ...)`。嵌套区域只操作 `bind(auto& area, ...)` 收到的子树。见[分模块约定](#modular-ui)和[大型工作台](#modular-workbench) |
-| 布局与模型 | 通过 `Mk::ui` 描述结构、初值和必要的资源借用。路径与格式化留在视图，业务模型不感知控件 ID、窗口或渲染 API |
-| 实例 | 业务对象按值保存强类型视图。`Mk::window` 创建并持有唯一的控件树实例。可共享静态常量，禁止进程级可变控件 |
-| 借用 | 被借用的成员声明在视图之前。视图在成员初始化列表中取得，回调在构造函数体中绑定。引用可提前移除的单个节点用 `weak()`，跨窗和跨线程只传值消息 |
+| 命名 | 业务类型用 `Training`，拥有者别名用 `TrainingWindow`。窗口成员用 `Mk::View<Training> window;`，组件用 `Mk::View<TaskPanel> ui;` |
+| 区域模块 | 纯布局函数返回 Builder。只拼接相邻子项用 `fragment`。需要复用交互时，组件保存局部视图并提供 `connect`，见[分模块约定](#modular-ui) |
+| 布局与模型 | 布局描述初值与结构。业务模型只持有数据和操作，显示格式与控件路径集中在组件或窗口 |
+| 实例 | 每个 `Mk::Window<T>` 触发一次装配。作用域保持窗口存活。窗口、组件与可变控件都按实例独立 |
+| 借用 | 被借用的业务成员要活到解绑结束。按钮事件在 `init` 或 `connect` 中安装，跨线程只传值消息 |
 | 按钮和事件 | `onClick` 设置唯一主处理函数。本窗广播使用本窗事件总线。跨窗和跨线程使用值消息 |
 | 执行时间 | 耗时计算和阻塞 I/O 交给服务。测量与绘制只消费已准备好的状态，禁止等待业务线程 |
 | 诊断 | 错误至少记录操作、窗口 ID 与代次、阶段和错误原因。区分入队、处理、提交、呈现请求和真实显示 |
@@ -1658,9 +1766,9 @@ target_link_libraries(workbench PRIVATE Mk::mkui)
 | `share/mkui/modules/`、`lib/mkui/bmi/<配置>/` | 模块源及对应配置的编译产物 |
 | `lib/` | `imgui_mk.lib` 与 `imgui.lib` |
 | `bin/gallery.exe` | 单独安装的 `Gallery` 组件 |
-| `docs/` | 使用说明、设计、验收范围、教程和归档索引 |
+| `docs/` | 使用说明、设计、验收范围和教程 |
 
-源码工程和独立 SDK 示例共用 [examples/targets.cmake](../examples/targets.cmake)。五个示例和十五个教程的构建方式见[安装与消费](../README.md#安装与消费)和[教程](../tutorials/README.md#构建与运行)。不同工具链和配置分别使用独立构建目录，依赖路径由本地环境提供。
+源码工程和独立 SDK 示例共用 [examples/targets.cmake](../examples/targets.cmake)。前者通过 `Mk::mkui` 别名链接当前源码，后者通过同名导入目标链接正式安装包。七个示例和十五个教程的构建方式见[构建预设](../README.md#构建)、[安装与消费](../README.md#安装与消费)和[教程](../tutorials/README.md#构建与运行)。`default` 与 `cli` 分别使用 Visual Studio 和命令行构建树。智能提示按配置、目标分别整理模块文件，不向安装包导出本地目录。
 
 <a id="acceptance"></a>
 
@@ -1674,14 +1782,14 @@ target_link_libraries(workbench PRIVATE Mk::mkui)
 |---|---|---|
 | UI-01 | 同一类型开两个计数器，交替点击、重置、关闭其中一个 | 每个逻辑窗口各自构造一棵树并绑定一次，数值独立。关闭时先释放本窗控件树，再析构业务实例 |
 | UI-02 | 用 `window["buttons"_id]["add"_id]` 逐层访问，另测缺失、重复、跨分支同名 ID 和给标签绑定按钮动作 | 有效路径保留真实引用类型，缺失、歧义和错误控件接口均有编译期诊断，分支间不串用 |
-| UI-03 | 同窗挂载工具栏、内容和状态栏，尝试重复根 ID，再按位置替换中间项 | 重名被拒且原树不变。替换返回新视图，旧视图及其副本失效，位置句柄仍可用，未替换的兄弟视图、顺序、焦点和编辑内容不变 |
-| UI-04 | A 在点击时移除尚未绘制的 B、添加 C，再请求移除自己 | B 本帧不再绘制，C 下次布局只出现一次，A 能返回，旧位置句柄失效 |
+| UI-03 | 把工具栏拆成片段并展开到同一行 | 最终同级 ID 在编译期检查，片段无额外布局和边距 |
+| UI-04 | 构造纯 UI 任务工作台 | 三个面板有独立的标题和局部根，不要求业务对象 |
 | UI-05 | 分别在构造控件、业务绑定及提交挂载时注入失败 | 无半成品可查，不触发业务回调或访问已析构的资源。已构造对象各析构一次，其他窗口继续运行 |
 | UI-06 | Gallery 遍历 30 页，切换主题、检查器显隐与分组，重复打开同一页 | 页数、顺序、标题、有效边界和导航一致，状态保留，回调及订阅不重复 |
 | UI-07 | 两个控件借用同一资源，换绑后隐藏、恢复、关闭 | 旧资源不再被访问。关闭后借用清空，资源由所有者释放一次 |
 | UI-08 | 页面嵌入卡片和复合组件，自定义访问函数公开多个子项 | 每个子节点访问一次，装配在内容就位后完成，清理按子先父后执行 |
 | UI-09 | 用[多文件计数器](#modular-counter)依次增加两次、减少一次、重置，隐藏再显示后增加一次 | 窗口只登记 `root`，两个区域各绑定一次。含初值的显示顺序为 `0 → 1 → 2 → 1 → 0 → 1`，显隐不触发重新绑定 |
-| UI-10 | 固定回调观察一个可替换的根。替换后移除并复用位置，分别触发旧回调和新回调 | 待提交节点在本窗首次刷新时可用。旧弱引用返回空，新回调只操作新节点，失效位置句柄不能删除新内容 |
+| UI-10 | 运行连接版工作台，依次点击三个开始，再暂停推理、重置下载 | 训练、推理、下载进度分别到 40%、20%、80%，暂停和重置只改变对应实例 |
 | UI-11 | 构造完成后从普通成员函数、点击和消息处理函数访问同一窗口，在内嵌和浮动之间切换，再关闭 | 各处操作同一棵树。窗口操作转发至正确实例，切换后原视图仍有效，关闭后视图失效，析构不访问已释放的根 |
 | LY-01 | 窗口高 700，上下留白各 12，工具栏 48、状态栏 24、间距 8 | 编辑区高 588，隐藏状态栏后高 620。恢复时不重复添加 |
 | LY-02 | 宽 1000，按钮宽 96，右锚点 16，上锚点 12，再加宽 200 | 位置从 `(888,12)` 变到 `(1088,12)`。双边锚定项同步增加 200 |
@@ -1700,7 +1808,7 @@ target_link_libraries(workbench PRIVATE Mk::mkui)
 | GPU-02 | 高频调尺寸、最小化、取图暂不可用、表面失效后恢复 | 其他宿主持续调度，无永久等待，待回收资源有界，稳定后回落 |
 | SDK-01 | 独立工程只用安装包和公开模块构建单文件计数器、多模块计数器与工作台 | 业务只用描述、强类型视图和静态 ID 完成控件创建与访问，无需命名生成的控件类型。导出目标、中文字体和应用布局均可用 |
 
-相关用例可从 [Builder](../test/wg2_builder_test.cpp)、[控件树](../test/wg2_core_test.cpp)、[布局](../test/wg2_window_layout_test.cpp)、[调度与消息](../test/wg2_window_post_test.cpp)、[真实窗口](../test/wg2_window_post_native_test.cpp) 和 [导航](../test/wg2_nav_test.cpp) 的既有场景继续扩展。新承载切换、属性失效和资源闭环需按上表另补覆盖。
+相关用例可从 [Builder](../test/wg2_builder_test.cpp)、[控件树](../test/wg2_core_test.cpp)、[布局](../test/wg2_window_layout_test.cpp)、[调度与消息](../test/wg2_window_post_test.cpp)、[真实窗口](../test/wg2_window_post_native_test.cpp) 和 [导航](../test/wg2_nav_test.cpp) 的既有场景继续扩展。[两版工作台验证程序](../test/workbench_smoke.cpp)直接导入各自的工作台模块。
 
 ### 15.2 可重复的性能实验
 
@@ -1726,10 +1834,10 @@ target_link_libraries(workbench PRIVATE Mk::mkui)
 
 | 变更 | 重点检查 | 对应入口 |
 |---|---|---|
-| 声明布局与访问控件 | 静态路径类型、重复 ID、单次构造、替换后旧视图和弱引用失效 | `Wg2Builder`、`Wg2PostNative.Typed*`、分模块计数器 |
+| 声明布局与访问控件 | 静态路径类型、重复 ID、单次构造、关闭后视图和弱引用失效 | `Wg2Builder`、`Wg2PostNative.Typed*`、分模块计数器 |
 | 页面和事件 | 默认装配、页面自删、嵌套订阅、解绑后回调失效 | `Wg2Nav`、`Wg2Comm`、Gallery |
 | 窗口与工作区 | 父子释放、隐藏与关闭、停靠位置、浮动恢复和模态输入 | `Wg2Layout.Window*`、`Wg2P3`、工作台 |
 | 异步调度和渲染 | 批次顺序、队列容量、过期快照、纹理版本和交换链回收 | `Wg2Post`、`Wg2PostCapacity`、`Wg2Acceptance` |
 | SDK 与文档 | 安装清单、模块与库配置一致、独立消费、链接和示例路径 | `examples/`、`tutorials/`、`cmake/mkuiConfig.cmake.in` |
 
-性能比较须固定窗口数、可见控件数、版本、设备和采样方法。对照[历史桌面记录](archive/mkui-acceptance-2026-12-13.md)时，先确认工作负载和统计口径相同。
+性能比较须固定窗口数、可见控件数、版本、设备和采样方法。

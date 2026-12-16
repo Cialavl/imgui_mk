@@ -35,21 +35,22 @@ struct TrainingState {
 struct TrainingActions { std::function<void()> cancel; };
 
 namespace TrainingUI {
-auto layout(TrainingState& state, TrainingActions& actions) {
-	return column("training"_id).margin(18).spacing(12).borrow(state).children(
-		label("title"_id, "训练任务"),
-		label("status"_id, state.status).borrow(std::as_const(state)),
-		progressBar("progress"_id).borrow(std::as_const(state)),
-		button("settings"_id, "训练参数"), button("cancel"_id, "取消训练").borrow(actions));
+auto layout() {
+	return column("training"_id).margin(18).spacing(12).children(
+		label("title"_id, "训练任务"), label("status"_id, "等待训练"),
+		progressBar("progress"_id), button("settings"_id, "训练参数"),
+		button("cancel"_id, "取消训练"));
 }
 }
 
 struct TrainingScreen {
 	TrainingState state;
 	TrainingActions actions;
-	using View = decltype(TrainingUI::layout(state, actions))::View;
-	View window;
-	explicit TrainingScreen(Mk::window& win) : window(win.mountLayout(TrainingUI::layout(state, actions))) {
+	static constexpr auto title = "模型训练";
+	Mk::View<TrainingScreen> window;
+	auto layout() { return TrainingUI::layout().bind("status"_id, state.status)
+			.bind("progress"_id, state.fraction).bind("cancel"_id, actions); }
+	void init() {
 		window.onCloseRequest([] { return Mk::CloseAction::Hide; });
 		window.setFrameLimit(10);
 		window["cancel"_id].onClick([this] {
@@ -57,8 +58,8 @@ struct TrainingScreen {
 		});
 	}
 	void refresh() {
-		window["status"_id].text = state.status;
-		window["progress"_id].value = state.fraction;
+		window["status"_id].invalidate();
+		window["progress"_id].invalidate();
 	}
 	void onMessage(Progress progress) {
 		state.fraction = progress.percent / 100.f;
@@ -83,9 +84,11 @@ auto waveformLayout() {
 
 struct Waveform {
 	std::vector<float> samples = std::vector<float>(512);
-	using View = decltype(waveformLayout())::View;
-	View window;
-	explicit Waveform(Mk::window& win) : window(win.mountLayout(waveformLayout())) {
+	static constexpr auto title = "波形预览";
+	Mk::View<Waveform> window;
+	auto layout() { return waveformLayout(); }
+	void init() {
+		auto& win = window.host();
 		auto* w = &win;
 		w->setContinuousRendering(true);
 		w->setFrameLimit(60);
@@ -105,7 +108,7 @@ struct Waveform {
 		window["rate"_id]["fast"_id].onClick([w] { w->setFrameLimit(120); });
 		window["tools"_id]["pause"_id].onClick([w] { w->setContinuousRendering(!w->continuousRendering()); });
 		window["tools"_id]["hide"_id].onClick([w] { w->hide(); });
-		window["tools"_id]["close"_id].onClick([w] { w->requestClose(); });
+		window["tools"_id]["close"_id].onClick([w] { w->close(); });
 	}
 };
 
@@ -122,9 +125,10 @@ auto editorLayout() {
 struct Editor {
 	int clicks{};
 	bool alternate{};
-	using View = decltype(editorLayout())::View;
-	View window;
-	explicit Editor(Mk::window& win) : window(win.mountLayout(editorLayout())) {
+	static constexpr auto title = "编辑器";
+	Mk::View<Editor> window;
+	auto layout() { return editorLayout(); }
+	void init() {
 		window["input"_id].placeholder = "在这里输入中文";
 		window["count"_id].textFn = [this] { return std::format("点击次数 {}", clicks); };
 		window["actions"_id]["add"_id].onClick([this] { ++clicks; mk::requestFrame(); });
@@ -182,13 +186,15 @@ auto layout() {
 		button("training"_id, "模型训练"), button("inspector"_id, "属性"),
 		button("save"_id, "记住布局"), button("restore"_id, "恢复布局"), label("state"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct App {
-	AppUI::View window;
+	static constexpr auto title = "示例工作台";
+	Mk::View<App> window;
+	auto layout() { return AppUI::layout(); }
 	std::string snapshot;
-	explicit App(Mk::window& win) : window(win.mountLayout(AppUI::layout())) {
+	void init() {
+		auto& win = window.host();
 		win.setLayoutKey("workspace");
 		win.setLayout(mk::ColumnLayout{.spacing = 8});
 		mk::setSizeOverrides(window.root(), {.fixedH = 48});
@@ -210,12 +216,14 @@ auto layout() {
 	return column("nav"_id).children(
 		label("title"_id, "导航"), button("wave"_id, "波形预览"), button("log"_id, "显示 / 隐藏日志"));
 }
-using View = decltype(layout())::View;
 }
 
 struct Navigation {
-	NavigationUI::View window;
-	explicit Navigation(Mk::window& win) : window(win.mountLayout(NavigationUI::layout())) {
+	static constexpr auto title = "导航";
+	Mk::View<Navigation> window;
+	auto layout() { return NavigationUI::layout(); }
+	void init() {
+		auto& win = window.host();
 		win.setLayoutKey("navigation");
 	}
 };
@@ -226,12 +234,14 @@ auto layout() {
 		label("title"_id, "属性"), label("status"_id, "进度 0%"),
 		button("dock"_id, "浮动 / 停回右侧"), button("hide"_id, "隐藏"));
 }
-using View = decltype(layout())::View;
 }
 
 struct Inspector {
-	InspectorUI::View window;
-	explicit Inspector(Mk::window& win) : window(win.mountLayout(InspectorUI::layout())) {
+	static constexpr auto title = "属性";
+	Mk::View<Inspector> window;
+	auto layout() { return InspectorUI::layout(); }
+	void init() {
+		auto& win = window.host();
 		win.setLayoutKey("inspector");
 		win.onCloseRequest([] { return Mk::CloseAction::Hide; });
 		window["hide"_id].onClick([&win] { win.hide(); });
@@ -244,12 +254,14 @@ auto layout() {
 	return column("settings"_id).children(
 		label("title"_id, "模拟训练的单步时长"), button("normal"_id, "标准 100 ms"), button("fast"_id, "快速 30 ms"));
 }
-using View = decltype(layout())::View;
 }
 
 struct Settings {
-	SettingsUI::View window;
-	explicit Settings(Mk::window& win) : window(win.mountLayout(SettingsUI::layout())) {
+	static constexpr auto title = "训练参数";
+	Mk::View<Settings> window;
+	auto layout() { return SettingsUI::layout(); }
+	void init() {
+		auto& win = window.host();
 		win.setLayoutKey("settings");
 		win.onCloseRequest([] { return Mk::CloseAction::Hide; });
 	}
@@ -260,9 +272,11 @@ struct Log {
 	static constexpr std::size_t capacity = 1000;
 	std::deque<std::string> lines{"训练任务已启动"};
 	std::size_t discarded{};
-	using View = decltype(virtualList("entries"_id))::View;
-	View window;
-	explicit Log(Mk::window& win) : window(win.mountLayout(virtualList("entries"_id))) {
+	static constexpr auto title = "日志";
+	Mk::View<Log> window;
+	auto layout() { return virtualList("entries"_id); }
+	void init() {
+		auto& win = window.host();
 		win.setLayoutKey("log");
 		window.root().rowCount = int(lines.size());
 		window.root().text = [this](int i) {
@@ -279,30 +293,32 @@ struct Log {
 };
 
 struct Monitor {
-	using View = decltype(label("status"_id, ""))::View;
-	View window;
-	explicit Monitor(Mk::window& win) : window(win.mountLayout(label("status"_id, "等待训练进度"))) {}
+	static constexpr auto title = "独立监视器";
+	Mk::View<Monitor> window;
+	auto layout() { return label("status"_id, "等待训练进度"); }
+
 	void onMessage(Progress p) { window.root().text = std::format("模型训练 {}%", p.percent); }
 	void onMessage(Finished f) { window.root().text = std::move(f.result); }
 };
 
 struct Workspace {
-	Mk::WindowHandle<App> main;
-	Mk::WindowHandle<Navigation> nav;
-	Mk::WindowHandle<Editor> editor;
-	Mk::WindowHandle<Inspector> inspector;
-	Mk::WindowHandle<Log> log;
-	Mk::WindowHandle<Settings> settings;
-	Mk::WindowHandle<Monitor> monitor;
+	Mk::Window<App> main{Mk::Floating{}.size(1480, 960)};
+	Mk::Window<Navigation> nav{main, Mk::Embedded::left(240).limits(120, 420)};
+	Mk::Window<Editor> editor{main, Mk::Embedded::fill()};
+	Mk::Window<Inspector> inspector{main, Mk::Embedded::right(320).limits(160, 560)};
+	Mk::Window<Log> log{main, Mk::Embedded::bottom(200).limits(80, 480)};
+	Mk::Window<TrainingScreen> training{main, Mk::Floating().size(800, 600).center()};
+	Mk::Window<Settings> settings{training, Mk::Floating().size(480, 360).center().modal()};
+	Mk::Window<Monitor> monitor{Mk::Floating{}.size(360, 160)};
 	std::shared_ptr<Latest> updates = std::make_shared<Latest>();
-	Mk::WindowHandle<Waveform> wave;
-	Mk::WindowHandle<TrainingScreen> training;
+	std::optional<Mk::Window<Waveform>> waveOwner;
+	Mk::WindowRef<Waveform> wave;
 	std::jthread worker;
 	std::string status = "等待任务";
 
 	void showWave() {
 		if (!wave) {
-			wave = editor.createChild<Waveform>("波形预览", Mk::Embedded::bottom(240));
+			wave = waveOwner.emplace(editor, Mk::Embedded::bottom(240)).weak();
 			wave.getWindow()->setLayoutKey("waveform");
 			wave.get()->window["tools"_id]["dock"_id].onClick([self = wave] {
 				if (self.getWindow()->embedded()) self.floatOut(Mk::Floating().size(540, 340).center());
@@ -312,7 +328,7 @@ struct Workspace {
 		wave.show();
 	}
 	template<class Screen, class Message>
-	void send(const Mk::WindowHandle<Screen>& target, Message message, std::string_view action) {
+	void send(const Mk::Window<Screen>& target, Message message, std::string_view action) {
 		if (!deliver(target.template endpoint<Message>(), target.id(), std::move(message), action))
 			++misses;
 	}
@@ -326,42 +342,42 @@ struct Workspace {
 			result = updates->result;
 		}
 		if (!result || !editor || !training) return;
-		if (!editor.get()->completed) send(editor, *result, "重新查询训练结果");
-		else if (training.get()->state.status != result->result) send(training, *result, "恢复训练结果");
+		if (!editor->completed) send(editor, *result, "重新查询训练结果");
+		else if (training->state.status != result->result) send(training, *result, "恢复训练结果");
 	}
 
 	void bind() {
-		nav = main.createChild<Navigation>("导航", Mk::Embedded::left(240).limits(120, 420));
-		editor = main.createChild<Editor>("编辑器", Mk::Embedded::fill());
-		editor.getWindow()->setLayoutKey("editor");
-		inspector = main.createChild<Inspector>("属性", Mk::Embedded::right(320).limits(160, 560));
-		log = main.createChild<Log>("日志", Mk::Embedded::bottom(200).limits(80, 480));
-		training = main.createChild<TrainingScreen>("模型训练", Mk::Floating().size(800, 600).center());
-		training.getWindow()->setLayoutKey("training");
-		settings = training.createChild<Settings>("训练参数", Mk::Floating().size(480, 360).center().modal());
-		monitor = Mk::engine().create<Monitor>("独立监视器", 360, 160);
-		training.get()->actions.cancel = [this] { worker.request_stop(); };
-		training.get()->window["settings"_id].onClick([self = settings] { self.show(); });
+
+
+		editor.host().setLayoutKey("editor");
+
+
+
+		training.host().setLayoutKey("training");
+
+
+		training->actions.cancel = [this] { worker.request_stop(); };
+		training->window["settings"_id].onClick([self = settings.weak()] { self.show(); });
 		auto changeStep = [this](int ms) { updates->stepMs = ms; settings.hide(); };
-		settings.get()->window["normal"_id].onClick([changeStep] { changeStep(100); });
-		settings.get()->window["fast"_id].onClick([changeStep] { changeStep(30); });
-		nav.get()->window["wave"_id].onClick([this] { showWave(); });
-		nav.get()->window["log"_id].onClick([self = log] {
+		settings->window["normal"_id].onClick([changeStep] { changeStep(100); });
+		settings->window["fast"_id].onClick([changeStep] { changeStep(30); });
+		nav->window["wave"_id].onClick([this] { showWave(); });
+		nav->window["log"_id].onClick([self = log.weak()] {
 			if (auto* w = self.getWindow()) w->visible() ? self.hide() : self.show();
 		});
-		inspector.get()->window["dock"_id].onClick([self = inspector] {
+		inspector->window["dock"_id].onClick([self = inspector.weak()] {
 			if (self.getWindow()->embedded()) self.floatOut(Mk::Floating().size(360, 420).center());
 			else self.dock(Mk::Embedded::right(320).limits(160, 560));
 		});
-		main.get()->window["inspector"_id].onClick([self = inspector] { self.show(); });
-		main.get()->window["training"_id].onClick([this] { showTraining(); });
+		main->window["inspector"_id].onClick([self = inspector.weak()] { self.show(); });
+		main->window["training"_id].onClick([this] { showTraining(); });
 		nav.show();
 		editor.show();
 		inspector.show();
 		log.show();
 		monitor.show();
 
-		auto& screen = *editor.get();
+		auto& screen = editor.business();
 		screen.window["actions"_id]["wave"_id].onClick([this] { showWave(); });
 		screen.window["actions"_id]["training"_id].onClick([this] { showTraining(); });
 		screen.progress = [this](Progress p) {
@@ -388,7 +404,7 @@ int main(int argc, char** argv) try {
 	const bool smoke = argc > 1 && std::string_view(argv[1]) == "--smoke";
 	auto& engine = Mk::engine();
 	Workspace app;
-	app.main = engine.create<App>("示例工作台", 1480, 960);
+
 	app.bind();
 	app.main.show();
 	app.showWave();
@@ -424,17 +440,17 @@ int main(int argc, char** argv) try {
 	const auto oldTraining = app.training.endpoint<Progress>();
 	int tick = 0;
 	if (smoke) {
-		auto* shell = app.main.getWindow();
+		auto* shell = &app.main.host();
 		shell->setContinuousRendering(true);
 		shell->setFrameLimit(30);
 		shell->onFrame([&, shell] {
 			++tick;
 			if (tick == 3) app.showTraining();
 			if (tick == 4) app.wave.floatOut();
-			if (tick == 5) app.training.requestClose();
+			if (tick == 5) app.training.close();
 			if (tick == 6) app.wave.hide();
 			if (tick == 7) {
-				hidden = app.training && !app.training.getWindow()->visible();
+				hidden = app.training && !app.training.host().visible();
 				app.showTraining();
 			}
 			if (tick == 8) app.wave.show();
@@ -444,28 +460,28 @@ int main(int argc, char** argv) try {
 				bounds.width += 60;
 				w->restoreLayout(bounds);
 				w->setVsync(false);
-				app.editor.get()->updateImage();
+				app.editor->updateImage();
 			}
 			if (tick == 12) app.wave.dock(Mk::Embedded::bottom(240));
-			if (tick == 15) app.wave.requestClose();
+			if (tick == 15) app.wave.close();
 			if (tick == 18) app.showWave();
 			if (tick == 22) shell->rescale(23);
 			if (tick == 35) {
 				completed = app.wave && app.training && hidden && app.training.id() == trainingId &&
-					app.training.getWindow()->visible() && app.status == "训练完成" && !app.misses &&
-					app.wave.getWindow()->frameIndex() > 1 && app.training.get()->state.fraction == 1 &&
-					app.training.get()->state.status == app.status && app.log && app.log.get()->lines.back() == app.status;
-				app.main.requestClose();
+					app.training.host().visible() && app.status == "训练完成" && !app.misses &&
+					app.wave.getWindow()->frameIndex() > 1 && app.training->state.fraction == 1 &&
+					app.training->state.status == app.status && app.log && app.log->lines.back() == app.status;
+				app.main.close();
 			}
 		});
-		auto* monitor = app.monitor.getWindow();
+		auto* monitor = &app.monitor.host();
 		monitor->setContinuousRendering(true);
 		monitor->setFrameLimit(30);
 		monitor->onFrame([&] {
 			if (app.main) return;
 			independent = !app.training && !app.settings && !app.editor && !app.log &&
-				!oldTraining.post({0}) && app.monitor.get()->window.root().text == "训练完成";
-			app.monitor.requestClose();
+				!oldTraining.post({0}) && app.monitor->window.root().text == "训练完成";
+			app.monitor.close();
 		});
 	}
 	const auto result = engine.run();

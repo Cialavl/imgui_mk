@@ -18,8 +18,8 @@ const void* NodeView::address() const {
 	if (window_) return window_;
 	return engine_;
 }
-Mk::window* NodeView::window() const { return node_ ? node_->owner : window_; }
-Mk::window* NodeView::rootWindow() const {
+Mk::WindowCore* NodeView::window() const { return node_ ? node_->owner : window_; }
+Mk::WindowCore* NodeView::rootWindow() const {
 	auto* w = window();
 	return w ? engine().getWindow(w->rootId()) : nullptr;
 }

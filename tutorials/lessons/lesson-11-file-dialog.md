@@ -4,7 +4,7 @@
 
 ## 11.1 绑定发起窗口
 
-把对话框和显示路径的字符串作为窗口业务对象的成员。在构造函数中绑定一次，随后由按钮回调发起选择。
+把对话框和显示路径的字符串作为窗口业务对象的成员。在 `init()` 中绑定一次，随后由按钮回调发起选择。
 
 ```cpp
 using Dialog = Mk::wg2::FileDialog;
@@ -12,7 +12,8 @@ using Dialog = Mk::wg2::FileDialog;
 Dialog dlg;
 std::string lastPath;
 
-void configure(Mk::window& mainWindow) {
+void init() {
+    auto& mainWindow = window.host();
     mainWindow.watchFileDialog(dlg, [this](Dialog::Result result) {
         switch (result.status) {
         case Dialog::Status::Selected:

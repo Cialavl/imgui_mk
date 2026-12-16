@@ -19,15 +19,16 @@ auto layout() {
 		label("title"_id, ""),
 		labelText("frames"_id));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson00 {
 	// §0.5 界面 = wg2 静态树：结构写一次，值用 valueFn 每帧拉取
-	Lesson00UI::View window;
+	static constexpr auto title = "我的第一个 mkui 窗口";
+	Mk::View<Lesson00> window;
+	auto layout() { return Lesson00UI::layout(); }
 
-	explicit Lesson00(Mk::window& win) : window(win.mountLayout(Lesson00UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		mainWindow.setContinuousRendering(true);
 		window["title"_id].text = "你好，mkui —— 这是框架画出来的界面";
 		window["frames"_id].name = "运行帧数";
@@ -37,7 +38,7 @@ struct Lesson00 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson00>("我的第一个 mkui 窗口", 1280, 800);
+	Mk::Window<Lesson00> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

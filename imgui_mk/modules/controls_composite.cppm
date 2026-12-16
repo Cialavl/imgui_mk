@@ -166,7 +166,7 @@ struct BasicTreeStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -266,7 +266,7 @@ struct BasicMenuStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -320,7 +320,7 @@ struct BasicMenuBarStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... 
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -410,7 +410,7 @@ struct BasicPopupStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -502,7 +502,7 @@ struct BasicPopupModalStorage<Id, R, std::tuple<Bases...>, Children...> : Bases.
 	static consteval std::size_t childIndex() { return detail::compositeChildIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();

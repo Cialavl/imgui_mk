@@ -19,16 +19,17 @@ auto layout() {
 		labelText("path"_id),
 		label("note"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson11 {
 	std::string lastPath = "（还没选过文件）";
 	FileDialog dlg;   // 随屏幕存活
-	Lesson11UI::View window;
+	static constexpr auto title = "教程11：异步文件对话框";
+	Mk::View<Lesson11> window;
+	auto layout() { return Lesson11UI::layout(); }
 
-	explicit Lesson11(Mk::window& win) : window(win.mountLayout(Lesson11UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		window["pick"_id].label = "打开文件对话框";
 		window["pick"_id].onClick = [&] {
 			dlg.open("选择一个文件", {{"文本文件", "*.txt;*.md"}, {"所有文件", "*.*"}});
@@ -56,7 +57,7 @@ struct Lesson11 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson11>("教程11：异步文件对话框", 1100, 760);
+	Mk::Window<Lesson11> screen(Mk::Floating{}.size(1100, 760));
 	screen.show();
 	return engine.run();
 }

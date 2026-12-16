@@ -35,6 +35,12 @@ struct ProgressBar<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
 	void bindProperties(detail::PropertyLink link) { link(fraction, fractionFn, overlay, value); }
+	float currentValue() const {
+		if constexpr (std::convertible_to<R, float>) {
+			if (auto* source = this->resource()) return static_cast<float>(*source);
+		}
+		return fractionFn ? fractionFn() : (fraction ? *fraction : value.get());
+	}
 	Property<float*, Dirty::Paint> fraction{nullptr};
 	// 拉取式比例：设置后每帧调用（动画/派生值无需外部变量）
 	Property<std::function<float()>, Dirty::Paint> fractionFn;
@@ -49,7 +55,7 @@ struct ProgressBar<Id, R, std::tuple<Bases...>> : Bases... {
 	Policy policy() const { return Policy{}; }
 
 	void draw(const Rect& r) {
-		const float f = fractionFn ? fractionFn() : (fraction ? *fraction : value.get());
+		const float f = currentValue();
 		backend::ProgressBar(f, Vec2(r.w, r.h), overlay);
 	}
 	EnabledFlag enabled;
@@ -479,7 +485,7 @@ struct ItemWidth<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: decorator child id mismatch");
@@ -516,7 +522,7 @@ struct Indent<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: decorator child id mismatch");
@@ -560,7 +566,7 @@ struct Offset<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: decorator child id mismatch");
@@ -592,7 +598,7 @@ struct Colored<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: decorator child id mismatch");
@@ -625,7 +631,7 @@ struct Tooltip<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: decorator child id mismatch");

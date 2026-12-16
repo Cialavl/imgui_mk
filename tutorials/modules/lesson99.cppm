@@ -22,14 +22,15 @@ auto layout() {
 		labelText("flag"_id),
 		label("note"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson99 {
-	Lesson99UI::View window;
+	static constexpr auto title = "教程99：诊断面板";
+	Mk::View<Lesson99> window;
+	auto layout() { return Lesson99UI::layout(); }
 
-	explicit Lesson99(Mk::window& win) : window(win.mountLayout(Lesson99UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		window["secA"_id].name = "运行环境";
 		window["win"_id].name = "窗口";
 		window["win"_id].valueFn = [&] {
@@ -59,7 +60,7 @@ struct Lesson99 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson99>("教程99：诊断面板", 1000, 720);
+	Mk::Window<Lesson99> screen(Mk::Floating{}.size(1000, 720));
 	screen.show();
 	return engine.run();
 }

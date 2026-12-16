@@ -187,16 +187,18 @@ double cpuTime() {
 }
 
 struct IdlePanel {
-	decltype(Mk::ui::label(Mk::wg2::IdTag<"status">{}, "空闲采样"))::View statusView;
-	Label<"status">& status;
-	explicit IdlePanel(Mk::window& w) : statusView(w.mountLayout(Mk::ui::label(Mk::wg2::IdTag<"status">{}, "空闲采样"))), status(statusView.root()) { }
+	const char* title = "IdlePanel";
+	Mk::View<IdlePanel> window;
+	auto layout() { return Mk::ui::label(Mk::wg2::IdTag<"status">{}, "空闲采样"); }
 };
 
 int idle(int warmup, int seconds, int rounds) {
 	static std::uint64_t waits{};
 	mkui_native::platformCalls.onWait = [](double, double) { ++waits; };
 	auto& app = Mk::engine();
-	auto handle = app.create<IdlePanel>("Idle benchmark", 640, 480);
+	Mk::Window<IdlePanel> handleOwner(Mk::Floating{}.size(640, 480));
+	handleOwner.setTitle("Idle benchmark");
+	auto handle = handleOwner.weak();
 	auto& w = *handle.getWindow();
 	w.show();
 	Samples message;
@@ -244,7 +246,7 @@ int idle(int warmup, int seconds, int rounds) {
 				})) return;
 			}
 		}
-		(void)sender.post([&] { w.requestClose(); });
+		(void)sender.post([&] { w.close(); });
 	});
 	app.run();
 	worker.request_stop();
@@ -254,24 +256,27 @@ int idle(int warmup, int seconds, int rounds) {
 }
 
 struct WorkspacePanel {
-	decltype(Mk::ui::widget<ProgressBar<"progress">>())::View progressView;
-	ProgressBar<"progress">& progress;
-	decltype(Mk::ui::label(Mk::wg2::IdTag<"status">{}, "准备"))::View statusView;
-	Label<"status">& status;
-	explicit WorkspacePanel(Mk::window& w) : progressView(w.mountLayout(Mk::ui::widget<ProgressBar<"progress">>())), progress(progressView.root()), statusView(w.mountLayout(Mk::ui::label(Mk::wg2::IdTag<"status">{}, "准备"))), status(statusView.root()) {
-		setSizeOverrides(progress, {.fixedW = 240, .fixedH = 22});
+	const char* title = "WorkspacePanel";
+	Mk::View<WorkspacePanel> window;
+	auto layout() { return Mk::ui::column(Mk::wg2::IdTag<"root">{}).children(
+		Mk::ui::widget<ProgressBar<"progress">>(),
+		Mk::ui::label(Mk::wg2::IdTag<"status">{}, "准备")); }
+	void init() {
+		setSizeOverrides(window[Mk::wg2::IdTag<"progress">{}], {.fixedW = 240, .fixedH = 22});
 	}
 };
 
 struct WavePanel {
+	const char* title = "WavePanel";
+	Mk::View<WavePanel> window;
+	auto layout() { return Mk::ui::widget<PlotLines<"wave">>(); }
 	std::vector<float> data = std::vector<float>(512);
-	decltype(Mk::ui::widget<PlotLines<"wave">>())::View waveView;
-	PlotLines<"wave">& wave;
-	explicit WavePanel(Mk::window& w) : waveView(w.mountLayout(Mk::ui::widget<PlotLines<"wave">>())), wave(waveView.root()) {
-		wave.scaleMin = -1;
-		wave.scaleMax = 1;
-		wave.values = &data;
-		wave.size = {0, 120};
+	void init() {
+		auto& w = window.host();
+		window.root().scaleMin = -1;
+		window.root().scaleMax = 1;
+		window.root().values = &data;
+		window.root().size = {0, 120};
 		w.setContinuousRendering(true);
 		w.setFrameLimit(60);
 		w.onFrame([this, &w] {
@@ -343,8 +348,12 @@ int workspace(int warmup, int seconds, int rounds, bool switchOnly) {
 	static float displayScale{};
 	displayScale = 1.f;
 	mkui_native::platformCalls.scale = [](SDL_Window*) { return displayScale; };
-	auto host = app.create<WorkspacePanel>("Workspace benchmark", 960, 640);
-	auto child = host.createChild<WavePanel>("Wave benchmark", Mk::Embedded::bottom(220));
+	Mk::Window<WorkspacePanel> hostOwner(Mk::Floating{}.size(960, 640));
+	hostOwner.setTitle("Workspace benchmark");
+	auto host = hostOwner.weak();
+	Mk::Window<WavePanel> childOwner(hostOwner, Mk::Embedded::bottom(220));
+	childOwner.setTitle("Wave benchmark");
+	auto child = childOwner.weak();
 	auto& w = *host.getWindow();
 	auto& panel = *host.get();
 	w.setFrameLimit(60);
@@ -402,7 +411,7 @@ int workspace(int warmup, int seconds, int rounds, bool switchOnly) {
 			std::println("round={} switches={} transitions={} end={:.6f}", round, switches, transitions, now);
 			std::fflush(stdout);
 			if (++round > rounds) {
-				w.requestClose();
+				w.close();
 				return;
 			}
 			start = now;
@@ -418,8 +427,8 @@ int workspace(int warmup, int seconds, int rounds, bool switchOnly) {
 			if (stage != 5 || switchOnly) place(stage == 4 || stage == 5);
 		}
 		const auto frame = w.frameIndex();
-		if (stage == 0) panel.progress.value = float(frame % 100) / 100;
-		if (stage == 1) panel.status.text = frame % 2 ? "准备" : "正在处理当前训练批次和工作台输入";
+		if (stage == 0) panel.window[Mk::wg2::IdTag<"progress">{}].value = float(frame % 100) / 100;
+		if (stage == 1) panel.window[Mk::wg2::IdTag<"status">{}].text = frame % 2 ? "准备" : "正在处理当前训练批次和工作台输入";
 		if (stage == 2) {
 			scaled = !scaled;
 			displayScale = scaled ? 1.5f : 1.f;

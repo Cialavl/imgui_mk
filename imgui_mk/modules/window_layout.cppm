@@ -5,7 +5,7 @@ import :backend;
 import :widget;
 import :layout;
 
-// 窗口级内容布局引擎（Mk::window 的内部实现，导出供实现单元与离线测试驱动）。
+// 窗口级内容布局引擎（Mk::WindowCore 的内部实现，导出供实现单元与离线测试驱动）。
 //
 // 窗口持有直接子项的挂载记录（顺序 + 放置参数 + 位置代次），每个窗口内容槽持有自己的根对象：
 //   · 登记时只借用对象地址与共享操作表（BorrowedWidget），身份独立于数组下标；
@@ -85,7 +85,7 @@ public:
 	bool setPlacement(MountHandle handle, const Placement& placement);
 	bool remove(MountHandle handle);
 	bool replace(MountHandle handle, const BorrowedWidget& widget, std::shared_ptr<LayoutContent> content = {});
-	void setOwner(Mk::window& owner, WindowId id);
+	void setOwner(Mk::WindowCore& owner, WindowId id);
 	void commit();
 	Size minimumSize() const;
 	void hostChanged();
@@ -141,7 +141,7 @@ private:
 	};
 
 	struct State {
-		Mk::window* owner{};
+		Mk::WindowCore* owner{};
 		WindowId id{};
 		bool committed{};
 		std::vector<Item> items;
@@ -310,7 +310,7 @@ inline const Insets& WindowLayoutEngine::padding() const { return m_State->paddi
 
 // ============ 直接子项登记 ============
 
-inline void WindowLayoutEngine::setOwner(Mk::window& owner, WindowId id) {
+inline void WindowLayoutEngine::setOwner(Mk::WindowCore& owner, WindowId id) {
 	m_State->owner = &owner;
 	m_State->id = id;
 }

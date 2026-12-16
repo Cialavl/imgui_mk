@@ -1,26 +1,24 @@
-# 源码工程与独立 SDK 示例使用相同源码与目标清单。
-function(mkui_add_examples prefix library)
-    foreach(example IN ITEMS chain_counter modular_counter workspace hello_modules window_layout)
-        set(target "${prefix}${example}")
-        if(example STREQUAL "window_layout")
-            string(APPEND target "_demo")
+# 源码工程通过别名链接当前库，独立工程通过同名导入目标链接 SDK。
+function(mkui_add_examples prefix)
+    set(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    file(GLOB entries CONFIGURE_DEPENDS "${root}/*/main.cpp")
+    foreach(entry IN LISTS entries)
+        get_filename_component(dir "${entry}" DIRECTORY)
+        get_filename_component(name "${dir}" NAME)
+        if(name MATCHES "^[_.]" OR name STREQUAL "workbench")
+            continue()
         endif()
-        add_executable(${target} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/${example}/main.cpp")
-        if(example STREQUAL "modular_counter")
-            set(modular_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/modular_counter")
-            target_sources(${target} PRIVATE
-                FILE_SET modules TYPE CXX_MODULES
-                BASE_DIRS "${modular_dir}"
-                FILES
-                    "${modular_dir}/counter_model.cppm"
-                    "${modular_dir}/counter_controller.cppm"
-                    "${modular_dir}/ui/header.cppm"
-                    "${modular_dir}/ui/buttons.cppm"
-                    "${modular_dir}/counter_ui.cppm"
-                    "${modular_dir}/counter_window.cppm"
-            )
+        if(name STREQUAL "window_layout")
+            set(name window_layout_demo)
         endif()
-        set_target_properties(${target} PROPERTIES CXX_SCAN_FOR_MODULES ON)
-        target_link_libraries(${target} PRIVATE ${library})
+        file(GLOB_RECURSE sources CONFIGURE_DEPENDS RELATIVE "${dir}"
+            "${dir}/*.cpp" "${dir}/*.cppm" "${dir}/*.ixx")
+        list(FILTER sources EXCLUDE REGEX "(^|/)(build|out|CMakeFiles|[.]vs)/")
+        list(TRANSFORM sources PREPEND "${dir}/")
+        mkui_add_program("${prefix}${name}" SOURCES ${sources})
     endforeach()
+
+    # 两种工作台导出同名模块，由子工程分别组织依赖。
+    set(workbench_prefix "${prefix}")
+    add_subdirectory("${root}/workbench" "${CMAKE_CURRENT_BINARY_DIR}/workbench")
 endfunction()

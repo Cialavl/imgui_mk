@@ -20,22 +20,24 @@ auto layout() {
 		labelText("handle"_id),
 		labelText("closing"_id),
 		separatorText("sepClose"_id),
-		button("requestClose"_id, ""),
+		button("close"_id, ""),
 		separatorText("sepVeto"_id),
 		checkBox("vetoSwitch"_id),
 		label("vetoText"_id, ""),
 		separatorText("sepLab"_id),
 		label("lab"_id, ""));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson01 {
 	bool vetoMode = false;    // 拒绝关闭时仍保留主窗口
 	// When 删除后：原 When 的子控件直接进树，显隐由 setVisibleFn 的谓词每帧决定
-	Lesson01UI::View window;
+	static constexpr auto title = "教程01：窗口生命周期";
+	Mk::View<Lesson01> window;
+	auto layout() { return Lesson01UI::layout(); }
 
-	explicit Lesson01(Mk::window& win) : window(win.mountLayout(Lesson01UI::layout())) {
+	void init() {
+		auto& win = window.host();
 		win.onCloseRequest([this] { return onCloseRequest(); });
 		auto& mainWindow = win;
 		window["frames"_id].name = "帧";
@@ -55,8 +57,8 @@ struct Lesson01 {
 		};
 
 		window["sepClose"_id].name = "§1.5 回调里只说“想关”，真正关闭由引擎完成";
-		window["requestClose"_id].label = "手动请求关闭";
-		window["requestClose"_id].onClick = [&] { mainWindow.requestClose(); };
+		window["close"_id].label = "手动请求关闭";
+		window["close"_id].onClick = [&] { mainWindow.close(); };
 
 		window["sepVeto"_id].name = "关闭请求";
 		window["vetoSwitch"_id].name = "暂时拒绝关闭";
@@ -74,7 +76,7 @@ struct Lesson01 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson01>("教程01：窗口生命周期", 1280, 800);
+	Mk::Window<Lesson01> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

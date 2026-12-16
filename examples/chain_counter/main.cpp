@@ -28,20 +28,12 @@ auto layout() {
         );
 }
 
-using View = decltype(layout())::View;
 } // namespace CounterUI
 
 struct CounterView {
-    CounterUI::View window;
-
-    explicit CounterView(Mk::window& w)
-        : window(w.mountLayout(CounterUI::layout())) {}
-
-    CounterView(const CounterView&) = delete;
-    CounterView& operator=(const CounterView&) = delete;
-    CounterView(CounterView&&) = delete;
-    CounterView& operator=(CounterView&&) = delete;
-    ~CounterView() = default;
+    static constexpr auto title = "MKUI 计数器";
+    Mk::View<CounterView> window;
+    auto layout() -> decltype(CounterUI::layout()) { return CounterUI::layout(); }
 
     void onAdd(auto action) {
         listen(window["buttons"_id]["add"_id], std::move(action));
@@ -98,20 +90,23 @@ void bindCounter(CounterView& view, CounterModel& model) {
 
 } // namespace
 
-// 界面由引擎持有，模型的生命周期覆盖整个窗口。
+// 模型先于包装器构造，连接期间地址稳定。
 int main(int argc, char** argv) {
     CounterModel model, peerModel;
     auto& engine = Mk::engine();
-    auto handle = engine.create<CounterView>("MKUI 计数器", 600, 400);
-    auto& view = *handle.get();
-    auto& window = *handle.getWindow();
+    Mk::Window<CounterView> handle(Mk::Floating{}.size(600, 400));
+    auto& view = handle.business();
+    auto& window = handle.host();
     bindCounter(view, model);
     handle.show();
     const bool smoke = argc > 1 && std::string_view(argv[1]) == "--smoke";
     bool passed = false, closingPeer = false;
-    Mk::WindowHandle<CounterView> peer;
+    std::optional<Mk::Window<CounterView>> second;
+    Mk::WindowRef<CounterView> peer;
     if (smoke) {
-        peer = engine.create<CounterView>("独立计数器", 460, 280);
+        second.emplace(Mk::Floating{}.size(460, 280));
+        second->setTitle("独立计数器");
+        peer = second->weak();
         bindCounter(*peer.get(), peerModel);
         peer.show();
         window.setContinuousRendering(true);
@@ -119,8 +114,8 @@ int main(int argc, char** argv) {
         window.onFrame([&] {
             if (window.frameIndex() > 240) {
                 passed = false;
-                peer.requestClose();
-                window.requestClose();
+                peer.close();
+                window.close();
                 return;
             }
             if (window.frameIndex() < 2) return;
@@ -129,7 +124,7 @@ int main(int argc, char** argv) {
                 if (peer) return;
                 buttons["sub"_id].onClick();
                 passed &= model.value() == -1 && view.window["value"_id].textFn() == "-1";
-                window.requestClose();
+                window.close();
                 return;
             }
             if (!peer || peer.getWindow()->frameIndex() < 1) return;
@@ -149,7 +144,7 @@ int main(int argc, char** argv) {
             peerButtons["reset"_id].onClick();
             passed &= shows(0, 0);
             closingPeer = true;
-            peer.requestClose();
+            peer.close();
         });
     }
     engine.run();

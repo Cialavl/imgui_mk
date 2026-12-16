@@ -31,10 +31,10 @@ using Catalog = std::tuple<
 
 // 业务配置由窗口构造函数显式发起。目录注册、选择映射和解绑由 PageBook 负责。
 template<class Content>
-void configureDemo(Demo<Content>& page, Mk::window& win) { page.content.configure(win); }
+void configureDemo(Demo<Content>& page, Mk::WindowCore& win) { page.content.configure(win); }
 
 template<ui::FixedString Title, class... Entries>
-void configureDemo(PageGroup<Title, Entries...>& group, Mk::window& win) {
+void configureDemo(PageGroup<Title, Entries...>& group, Mk::WindowCore& win) {
 	std::apply([&](auto&... child) { (configureDemo(child, win), ...); }, group.children);
 }
 
@@ -48,7 +48,7 @@ struct ContentArea {
 	ui::PageBook<"book", StatusBar, void, Catalog> root;
 	ui::ChromeSlot chromeSlot{};
 
-	void configure(Mk::window& win) {
+	void configure(Mk::WindowCore& win) {
 		std::apply([&](auto&... group) { (configureDemo(group, win), ...); }, root.pages);
 		root.footer().configure(win);
 		root.footer().root.child["stPageTitle"_id].textFn = [this] {

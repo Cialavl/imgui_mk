@@ -16,12 +16,12 @@ template<class T> concept HasGap = requires(T b) { b.spacing(2.f); };
 template<class T> concept TwoChildren = requires(T b) { b.child(label("a"_id, ""), label("b"_id, "")); };
 
 auto trainingLayout() {
-	return column<State>("training"_id).children(
-		label("title"_id, "训练任务"), label<const State>("status"_id, ""),
-		widget<mk::ProgressBar<"progress", const State>>(), button<Actions>("cancel"_id, "取消训练"));
+	return column("training"_id).children(
+		fragment(label("title"_id, "训练任务"), label("status"_id, "")),
+		progressBar("progress"_id), button("cancel"_id, "取消训练"));
 }
-using Training = mk::BasicVBox<"training", State, mk::Label<"title">, mk::Label<"status", const State>,
-	mk::ProgressBar<"progress", const State>, mk::Button<"cancel", std::function<void()>, Actions>>;
+using Training = mk::VBox<"training", mk::Label<"title">, mk::Label<"status">,
+	mk::ProgressBar<"progress">, mk::Button<"cancel">>;
 template<class S> concept ExposesStorage = requires { typename S::Widget; };
 template<class S> concept PublicStorage = requires { typename S::Storage; };
 template<class S> concept PublicApply = requires(S spec, Training& tree) { std::move(spec).apply(tree); };
@@ -29,8 +29,7 @@ template<class T> concept AcceptsTemporary = requires(T& t) { t.rebind(State{});
 using TrainingSpec = decltype(trainingLayout());
 static_assert(!ExposesStorage<TrainingSpec> && !PublicStorage<TrainingSpec> && !PublicApply<TrainingSpec>);
 static_assert(!AcceptsTemporary<mk::Label<"status", const State>>);
-static_assert(std::same_as<decltype(std::declval<TrainingSpec::View&>().root()), Training&>);
-static_assert(std::same_as<decltype(std::declval<Training&>()["status"_id].resource()), const State*>);
+static_assert(std::derived_from<decltype(part(trainingLayout())), Training>);
 static_assert(!HasResource<mk::Label<"title">> && !HasResource<mk::Button<"cancel">>);
 static_assert(!HasGap<decltype(overlay("root"_id))> && !TwoChildren<decltype(card("test"_id))>);
 static_assert(std::same_as<mk::InputInt<"value", State>, mk::InputScalar<"value", std::int32_t, 1, State>>);
@@ -57,7 +56,7 @@ TEST(Wg2Builder, UniqueSiblingIdsAndPositionalApply) {
 			card("card"_id).padding(2).padding(5).child(widget<Page>())), widget<mk::ToastHost>());
 	using Expected = mk::Overlay<"root", Tick, mk::VBox<"column",
 		mk::HBox<"row", mk::Label<"a">, mk::Label<"b">>, mk::Card<"card", Page>>, mk::ToastHost>;
-	static_assert(std::same_as<decltype(std::declval<decltype(spec)::View&>().root()), Expected&>);
+	static_assert(std::derived_from<decltype(part(std::move(spec))), Expected>);
 	auto root = part(std::move(spec));
 	auto& box = root["column"_id];
 	EXPECT_EQ(root.marginX, 0);
@@ -72,36 +71,95 @@ TEST(Wg2Builder, UniqueSiblingIdsAndPositionalApply) {
 TEST(Wg2Builder, ResourceRebindingAndIsolation) {
 	State first{"first", .25f}, second{"second", .75f};
 	Actions left, right;
-	auto a = part(trainingLayout());
-	auto b = part(trainingLayout());
-	auto bind = [](Training& box, State& state, Actions& actions) {
-		mk::setResource(box, &state);
-		mk::setResource(box["status"_id], &state);
-		mk::setResource(box["progress"_id], &state);
-		mk::setResource(box["cancel"_id], &actions);
+	auto build = [](State& state, Actions& actions) {
+		return part(trainingLayout()
+			.bind("status"_id, std::as_const(state.title))
+			.bind("progress"_id, state.value)
+			.bind("cancel"_id, actions, state));
 	};
-	for (auto* box : {&a, &b}) {
-		auto& title = (*box)["status"_id];
-		auto& progress = (*box)["progress"_id];
-		auto& cancel = (*box)["cancel"_id];
-		title.textFn = [&title] { return title.resource() ? title.resource()->title : std::string{}; };
-		progress.fractionFn = [&progress] { return progress.resource() ? progress.resource()->value : 0.f; };
-		cancel.onClick([&cancel] { if (cancel.resource()) ++cancel.resource()->calls; });
-		EXPECT_EQ(title.textFn(), "");
-		EXPECT_EQ(progress.fractionFn(), 0);
-		cancel.onClick();
-	}
-	bind(a, first, left);
-	bind(b, second, right);
-	a["cancel"_id].onClick();
+	auto a = build(first, left);
+	auto b = build(second, right);
+	auto& cancel = a["cancel"_id];
+	static_assert(std::same_as<decltype(a["status"_id].resource()), const std::string*>);
+	EXPECT_EQ(cancel.resource<State>(), &first);
+	EXPECT_EQ(b["cancel"_id].resource<State>(), &second);
+	cancel.onClick([&] { ++cancel.resource<Actions>()->calls; });
+	cancel.onClick();
 	EXPECT_EQ(left.calls, 1);
 	EXPECT_EQ(right.calls, 0);
-	EXPECT_EQ(a["status"_id].textFn(), "first");
-	a.rebind(second);
-	EXPECT_EQ(a["progress"_id].fractionFn(), .25f);
-	bind(a, second, right);
-	EXPECT_EQ(a["status"_id].textFn(), "second");
-	EXPECT_EQ(a["progress"_id].fractionFn(), .75f);
+	EXPECT_EQ(a["status"_id].caption(), "first");
+	EXPECT_EQ(a["progress"_id].currentValue(), .25f);
+	a["status"_id].rebind(second.title);
+	a["progress"_id].rebind(second.value);
+	cancel.rebind(right, second);
+	cancel.onClick();
+	EXPECT_EQ(right.calls, 1);
+	EXPECT_EQ(a["status"_id].caption(), "second");
+	EXPECT_EQ(a["progress"_id].currentValue(), .75f);
+	second.title = "changed";
+	a["status"_id].invalidate();
+	EXPECT_EQ(a["status"_id].caption(), "changed");
+}
+
+TEST(Wg2Builder, NestedDecoratorAndRegularLeafBorrowResources) {
+	std::string state = "ready";
+	auto tree = part(column("root"_id).children(
+		grid("fields"_id, indent("box"_id, labelText("info"_id)), inputText<32>("edit"_id)))
+		.bind("info"_id, std::as_const(state)).bind("edit"_id, state));
+	auto& fields = tree["fields"_id];
+	EXPECT_EQ(fields["box"_id].child.resource(), &state);
+	EXPECT_EQ(fields["edit"_id].resource(), &state);
+}
+
+TEST(Wg2Builder, NestedResourceAndRepeatedTypes) {
+	std::string status = "就绪";
+	int left = 1, right = 2;
+	auto tree = part(column("root"_id).children(
+		card("frame"_id).child(row("header"_id).children(label("status"_id, ""))),
+		button("swap"_id, "交换"))
+		.bind("status"_id, status).bind("swap"_id, left, right));
+	EXPECT_EQ(tree["frame"_id].child["status"_id].caption(), status);
+	EXPECT_EQ(tree["swap"_id].resource<0>(), &left);
+	EXPECT_EQ(tree["swap"_id].resource<1>(), &right);
+}
+
+struct UnitPanel {
+	std::string* calls;
+	Mk::View<UnitPanel> ui;
+	auto layout() { return label("status"_id, ""); }
+	void init() { *calls += 'i'; EXPECT_TRUE(ui.valid()); }
+	void connect(int& count) { *calls += 'c'; ++count; ui.root().text = "就绪"; }
+};
+struct PairScreen {
+	static constexpr auto title = "panel order";
+	std::string calls;
+	int counter{};
+	Mk::View<PairScreen> window;
+	auto layout() {
+		return row("row"_id).children(component("pure"_id, UnitPanel{&calls}),
+			component("bound"_id, UnitPanel{&calls}).connect(counter));
+	}
+	void init() { calls += 'w'; EXPECT_TRUE(window["bound"_id].ui.valid()); }
+};
+
+TEST(Wg2PostNative, PanelActivationOrderAndAutomaticRetirement) {
+	Mk::WindowRef<PairScreen> weak;
+	Mk::View<UnitPanel> view;
+	{
+		Mk::Window<PairScreen> app;
+		weak = app.weak();
+		view = app["bound"_id].ui;
+		app.show();
+		app.hide();
+		app.show();
+		EXPECT_EQ(app->calls, "iicw");
+		EXPECT_EQ(app->counter, 1);
+		EXPECT_EQ(view.root().caption(), "就绪");
+		EXPECT_TRUE(app["pure"_id].ui.root().caption().empty());
+	}
+	Mk::engine().run();
+	EXPECT_FALSE(weak);
+	EXPECT_FALSE(view.valid());
 }
 
 TEST(Wg2Builder, ControlledValuesOnlyDirtyTheirBranchWhenChanged) {
@@ -141,14 +199,13 @@ auto layout() {
 		label("value"_id, "0"),
 		row("actions"_id).children(button("add"_id, "+")));
 }
-using View = decltype(layout())::View;
-static_assert(std::same_as<decltype(std::declval<View&>()["value"_id]), mk::Label<"value">&>);
-static_assert(std::same_as<decltype(std::declval<View&>()["actions"_id]["add"_id]), mk::Button<"add">&>);
-
 struct Screen {
+	static constexpr auto title = "view";
 	int count{};
-	View window;
-	explicit Screen(Mk::window& w) : window(w.mountLayout(layout())) {
+	Mk::View<Screen> window;
+	auto layout() { return TypedUI::layout(); }
+	void init() {
+		auto& w = window.host();
 		window["actions"_id]["add"_id].onClick([this] { onMessage(count + 1); });
 		window["actions"_id].enabled = false;
 		EXPECT_TRUE(window.valid());
@@ -162,50 +219,46 @@ struct Screen {
 	}
 };
 
-static_assert(std::same_as<decltype(Mk::engine().create<Screen>("probe")), Mk::WindowHandle<Screen>>);
-static_assert(requires(Mk::window& w, std::function<void()> callback) {
-	w.onFrame(callback);
-	{ w.mountLayout(layout()) } -> std::same_as<View>;
-});
+using View = Mk::View<Screen>;
+static_assert(std::same_as<decltype(std::declval<View&>()["value"_id]), mk::Label<"value">&>);
+static_assert(std::same_as<decltype(std::declval<View&>()["actions"_id]["add"_id]), mk::Button<"add">&>);
+static_assert(!std::is_move_constructible_v<Mk::Window<Screen>>);
 }
 
 TEST(Wg2PostNative, TypedViewTracksOnlyItsOwnContent) {
 	auto& en = Mk::engine();
-	auto a = en.create<TypedUI::Screen>("view", 300, 160);
-	auto b = en.create<TypedUI::Screen>("view", 300, 160);
+	Mk::Window<TypedUI::Screen> aOwner(Mk::Floating{}.size(300, 160));
+	aOwner.setTitle("view");
+	auto a = aOwner.weak();
+	Mk::Window<TypedUI::Screen> bOwner(Mk::Floating{}.size(300, 160));
+	bOwner.setTitle("view");
+	auto b = bOwner.weak();
 	auto& w = *a.getWindow();
 	auto& view = a.get()->window;
 	auto old = view;
 	auto node = view["value"_id].weak();
-	auto slot = view.slot();
+	EXPECT_EQ(&view.find("add"_id), &view["actions"_id]["add"_id]);
 	EXPECT_FALSE(mk::widgetChrome(view["actions"_id]).enabled);
 	view["actions"_id].enabled = true;
 	EXPECT_TRUE(mk::widgetChrome(view["actions"_id]).enabled);
 	view["actions"_id]["add"_id].onClick();
 	EXPECT_EQ(view["value"_id].text.get(), "1");
 	EXPECT_EQ(b.get()->window["value"_id].text.get(), "0");
-	EXPECT_THROW(w.mountLayout(TypedUI::layout()), std::invalid_argument);
-	EXPECT_THROW(b.get()->window.replaceLayout(slot, TypedUI::layout()), std::invalid_argument);
+	a.hide();
+	a.show();
 	EXPECT_TRUE(old.valid());
-	view = view.replaceLayout(slot, TypedUI::layout());
-	EXPECT_EQ(view.slot(), slot);
-	EXPECT_FALSE(old.valid());
-	EXPECT_THROW((void)old.root(), std::logic_error);
-	EXPECT_EQ(node.get(), nullptr);
-	EXPECT_EQ(view["value"_id].text.get(), "0");
+	EXPECT_EQ(node.get(), &view["value"_id]);
 	EXPECT_TRUE(a.endpoint<int>().post(8));
 	EXPECT_TRUE(w.post([&] {
 		EXPECT_EQ(view["value"_id].text.get(), "8");
-		EXPECT_TRUE(w.removeLayout(slot));
-		EXPECT_FALSE(view.valid());
-		auto fresh = w.mountLayout(TypedUI::layout());
-		EXPECT_NE(fresh.slot(), slot);
-		EXPECT_FALSE(w.removeLayout(slot));
-		a.requestClose();
-		b.requestClose();
+		a.close();
+		b.close();
 	}));
 	auto survivor = b.get()->window;
 	en.run();
+	EXPECT_FALSE(old.valid());
+	EXPECT_EQ(node.get(), nullptr);
+	EXPECT_THROW((void)old.root(), std::logic_error);
 	EXPECT_FALSE(survivor.valid());
 	EXPECT_THROW(survivor.show(), std::logic_error);
 }
@@ -222,78 +275,65 @@ TEST(Wg2PostNative, FactoryComponentsConstructInPlaceAndRetireAfterTraversal) {
 		void draw(const mk::Rect&) {}
 	};
 	int live = 0;
-	auto factory = [&] { return Chart(live); };
-	auto& en = Mk::engine();
-	auto handle = en.create<TypedUI::Screen>("factory", 300, 160);
-	auto& w = *handle.getWindow();
-	auto spec = column("charts"_id).children(component("left"_id, factory),
-		card("card"_id).child(component("right"_id, factory)));
-	EXPECT_EQ(live, 0);
-	auto view = w.mountLayout(std::move(spec));
-	static_assert(std::same_as<decltype(view["left"_id]), Chart&>);
+	struct Charts {
+		int& live;
+		const char* title = "factory";
+		auto layout() {
+			auto make = [this] { return Chart(live); };
+			return column("charts"_id).children(customWidget("left"_id, make),
+				card("card"_id).child(customWidget("right"_id, make)));
+		}
+	};
+	Mk::Window<Charts> charts(Mk::Floating{}.size(300, 160), live);
+	static_assert(std::same_as<decltype(charts["left"_id]), Chart&>);
 	EXPECT_EQ(live, 2);
-	EXPECT_EQ(mk::parentOf(view["left"_id]), &view.root());
-	EXPECT_EQ(mk::parentOf(view["card"_id]["right"_id]), &view["card"_id]);
-	auto single = w.mountLayout(component("single"_id, factory));
-	static_assert(std::same_as<decltype(single.root()), Chart&>);
-	EXPECT_EQ(live, 3);
-	auto* root = &view.root();
-	auto weak = view["card"_id].weak();
-	w.node().visitChildren([&](Mk::NodeView node) {
-		if (node.address() != root) return;
-		EXPECT_TRUE(w.removeLayout(view.slot()));
-		EXPECT_FALSE(view.valid());
-		EXPECT_EQ(weak.get(), nullptr);
-		EXPECT_EQ(live, 3);
-	});
-	EXPECT_EQ(live, 1);
-	EXPECT_TRUE(w.removeLayout(single.slot()));
+	EXPECT_EQ(mk::parentOf(charts["left"_id]), &charts.root());
+	EXPECT_EQ(mk::parentOf(charts["card"_id]["right"_id]), &charts["card"_id]);
+	auto weak = charts["card"_id].weak();
+	charts.close();
+	Mk::engine().run();
+	EXPECT_EQ(weak.get(), nullptr);
 	EXPECT_EQ(live, 0);
-	handle.requestClose();
-	en.run();
 }
 
 TEST(Wg2PostNative, TypedPageBookAndResourceViews) {
-	auto& en = Mk::engine();
-	State state{"ready", 0.5f};
-	auto handle = en.create<TypedUI::Screen>("page view", 300, 160);
-	auto& w = *handle.getWindow();
-	auto view = w.mountLayout(column("data"_id).borrow(state).children(
-		progressBar("p"_id).borrow(std::as_const(state))));
-	EXPECT_EQ(view.root().resource(), &state);
-	EXPECT_EQ(view["p"_id].resource(), &state);
-	auto book = w.mountLayout(pageBook("book"_id).pages(
-		page("first"_id, "A", label("title"_id, "hello")),
-		pageGroup("group"_id, "tools").pages(page("second"_id, "B", label("title"_id, "world")))));
+	struct Pages {
+		const char* title = "pages";
+		auto layout() {
+			return pageBook("book"_id).pages(
+				page("first"_id, "A", label("title"_id, "hello")),
+				pageGroup("group"_id, "tools").pages(page("second"_id, "B", label("title"_id, "world"))));
+		}
+	};
+	Mk::Window<Pages> book;
 	EXPECT_EQ(book.root().pageCount(), 2);
 	EXPECT_STREQ(book.root().nav().pageTitle(1), "B");
-	handle.requestClose();
-	en.run();
-	EXPECT_FALSE(book.valid());
+	book.close();
+	Mk::engine().run();
+	EXPECT_FALSE(book);
 }
 
 struct Page : mk::Label<"page", std::string> {
 	~Page() { EXPECT_EQ(resource(), nullptr); }
-	void init() { *resource() += 'i'; }
-
-	void ready() { *resource() += 'r'; }
-	void cleanup() { *resource() += 'c'; }
 };
+
 struct Screen {
+	const char* title = "Screen";
+	Mk::View<Screen> window;
+	auto layout() { return Mk::ui::widget<mk::VBox<"root", mk::Card<"panel", Page>>>(); }
 	static inline std::string order;
-	decltype(Mk::ui::widget<mk::VBox<"root", mk::Card<"panel", Page>>>())::View rootView;
-	mk::VBox<"root", mk::Card<"panel", Page>>& root;
+
 	Mk::CloseAction action = Mk::CloseAction::Reject;
 	int result{};
-	explicit Screen(Mk::window& w) : rootView(w.mountLayout(Mk::ui::widget<mk::VBox<"root", mk::Card<"panel", Page>>>())), root(rootView.root()) {
+	void init() {
+		auto& w = window.host();
 		EXPECT_EQ(Mk::engine().find<Screen>(w.id()), nullptr);
 		w.onCloseRequest([this] { return action; });
 		order += 'I';
-		root["panel"_id].child.rebind(order);
+		window["panel"_id].child.rebind(order);
 	}
-	void ready() { order += 'R'; }
 	~Screen() {
-		EXPECT_FALSE(rootView.valid());
+		EXPECT_FALSE(window.valid());
 		order += 'C';
 	}
 	void onMessage(int n) { result += n; }
@@ -303,59 +343,59 @@ struct Screen {
 TEST(Wg2PostNative, OwnedScreenLifecycleVetoAndGeneration) {
 	auto& engine = Mk::engine();
 	Screen::order.clear();
-	auto first = engine.create<Screen>("owned", 320, 180);
+	Mk::Window<Screen> firstOwner(Mk::Floating{}.size(320, 180));
+	firstOwner.setTitle("owned");
+	auto first = firstOwner.weak();
 	auto old = first.endpoint<int>();
 	const auto id = first.id();
 	ASSERT_TRUE(first);
 	EXPECT_EQ(Screen::order, "I");
-	auto& root = first.get()->root;
+	auto& root = first.get()->window.root();
 	EXPECT_EQ(mk::parentOf(root["panel"_id].child), &root["panel"_id]);
 	EXPECT_EQ(engine.find<State>(id), nullptr);
-	first.requestClose();
+	first.close();
 	ASSERT_TRUE(first);
 	first.get()->action = Mk::CloseAction::Hide;
-	first.requestClose();
+	first.close();
 	EXPECT_FALSE(first.getWindow()->visible());
 	std::jthread producer([old] { EXPECT_TRUE(old.post(3)); });
 	producer.join();
 	ASSERT_TRUE(first.getWindow()->post([&] {
 		EXPECT_EQ(first.get()->result, 3);
 		first.get()->action = Mk::CloseAction::Close;
-		first.requestClose();
+		first.close();
 		EXPECT_FALSE(first);
 		EXPECT_FALSE(old.post(1));
 		EXPECT_EQ(Screen::order, "I");
 	}));
 	engine.run();
-	EXPECT_EQ(Screen::order, "IC");
-	auto next = engine.create<Screen>("owned", 320, 180);
+	EXPECT_EQ(Screen::order, "I");
+	EXPECT_FALSE(firstOwner->window.valid());
+	Mk::Window<Screen> nextOwner(Mk::Floating{}.size(320, 180));
+	nextOwner.setTitle("owned");
+	auto next = nextOwner.weak();
 	EXPECT_EQ(next.id().slot, id.slot);
 	EXPECT_NE(next.id().generation, id.generation);
 	EXPECT_FALSE(old.post(4));
 	EXPECT_EQ(engine.find<Screen>(id), nullptr);
 	next.get()->action = Mk::CloseAction::Close;
-	next.requestClose();
+	next.close();
 	engine.run();
 }
 
 struct TreeProbe {
 	static inline std::string order;
-	struct Leaf : mk::Label<"leaf"> {
-		void init() { order += '!'; }
-		void ready() { order += 'r'; }
-		void cleanup() { order += 'c'; }
-	};
+	struct Leaf : mk::Label<"leaf"> {};
 	struct Branch : mk::Label<"branch"> {
 		Leaf leaf;
 		template<class F> void visitChildren(F visit) { visit(leaf); }
-		void init() { order += 'B'; }
-		void ready() { order += 'D'; }
-		void cleanup() { order += 'F'; }
 	};
-	decltype(Mk::ui::widget<mk::VBox<"tree", mk::Card<"card", Branch>>>())::View rootView;
-	mk::VBox<"tree", mk::Card<"card", Branch>>& root;
+	const char* title = "TreeProbe";
+	Mk::View<TreeProbe> window;
+	auto layout() { return Mk::ui::widget<mk::VBox<"tree", mk::Card<"card", Branch>>>(); }
 	Mk::EventBus* bus{};
-	explicit TreeProbe(Mk::window& w) : bus(&w.events()), rootView(w.mountLayout(Mk::ui::widget<mk::VBox<"tree", mk::Card<"card", Branch>>>())), root(rootView.root()) {
+	void init() {
+		bus = &window.events();
 		order += 'A';
 	}
 	~TreeProbe() { order += 'G'; }
@@ -364,11 +404,15 @@ struct TreeProbe {
 TEST(Wg2PostNative, TreeTraversalAndWindowBusIsolation) {
 	auto& engine = Mk::engine();
 	TreeProbe::order.clear();
-	auto first = engine.create<TreeProbe>("first", 300, 180);
+	Mk::Window<TreeProbe> firstOwner(Mk::Floating{}.size(300, 180));
+	firstOwner.setTitle("first");
+	auto first = firstOwner.weak();
 	EXPECT_EQ(TreeProbe::order, "A");
-	auto& branch = first.get()->root["card"_id].child;
+	auto& branch = first.get()->window.root()["card"_id].child;
 	EXPECT_EQ(mk::parentOf(branch.leaf), &branch);
-	auto second = engine.create<TreeProbe>("second", 300, 180);
+	Mk::Window<TreeProbe> secondOwner(Mk::Floating{}.size(300, 180));
+	secondOwner.setTitle("second");
+	auto second = secondOwner.weak();
 	EXPECT_NE(first.get()->bus, second.get()->bus);
 	int calls = 0;
 	auto sub = first.get()->bus->on<int>([&](int) { ++calls; });
@@ -378,7 +422,8 @@ TEST(Wg2PostNative, TreeTraversalAndWindowBusIsolation) {
 	EXPECT_EQ(calls, 1);
 	engine.quit();
 	engine.run();
-	EXPECT_EQ(TreeProbe::order, "AAGG");
+	EXPECT_EQ(TreeProbe::order, "AA");
+	EXPECT_FALSE(firstOwner->window.valid());
 	EXPECT_FALSE(sub.valid());
 	sub.reset();
 }
@@ -401,18 +446,19 @@ struct AutoPages {
 			EXPECT_EQ(std::get<0>(pages).root.resource(), nullptr);
 		}
 	};
-	decltype(widget<Book>())::View rootView;
+	const char* title = "AutoPages";
+	Mk::View<AutoPages> window;
+	auto layout() { return widget<Book>(); }
 	static inline int destroyed{};
-
-	explicit AutoPages(Mk::window& w) : rootView(w.mountLayout(widget<Book>())) {
-		auto& root = rootView.root();
+	void init() {
+		auto& root = window.root();
 		std::get<0>(root.pages).root.rebind(data);
-		root.current = 99;
+		root.current = 1;
 	}
 
-	// 页面和屏幕都不实现 ready 或 cleanup，直接观察引擎完成卸载后的状态。
+	// 页面和窗口都由框架解绑，业务对象随后随作用域析构。
 	~AutoPages() {
-		EXPECT_FALSE(rootView.valid());
+		EXPECT_FALSE(window.valid());
 		EXPECT_EQ(data, "borrowed");
 		++destroyed;
 	}
@@ -421,18 +467,24 @@ struct AutoPages {
 TEST(Wg2PostNative, AutomaticPageAssemblyAndCleanupWithoutHooks) {
 	auto& engine = Mk::engine();
 	AutoPages::destroyed = 0;
-	auto handle = engine.create<AutoPages>("automatic pages", 360, 220);
-	auto& book = handle.get()->rootView.root();
-	EXPECT_EQ(book.pageCount(), 2);
-	EXPECT_EQ(book.nav().pageCount(), 2);
-	EXPECT_STREQ(book.nav().pageTitle(0), "first");
-	EXPECT_STREQ(book.currentTitle(), "second");
-	EXPECT_EQ(std::get<0>(book.pages).root.resource(), &handle.get()->data);
-	handle.hide();
-	handle.show();
-	EXPECT_EQ(book.pageCount(), 2);
-	handle.requestClose();
-	engine.run();
+	{
+		Mk::Window<AutoPages> handleOwner(Mk::Floating{}.size(360, 220));
+		handleOwner.setTitle("automatic pages");
+		auto handle = handleOwner.weak();
+		auto& book = handle.get()->window.root();
+		EXPECT_EQ(book.pageCount(), 2);
+		EXPECT_EQ(book.nav().pageCount(), 2);
+		EXPECT_STREQ(book.nav().pageTitle(0), "first");
+		EXPECT_STREQ(book.currentTitle(), "second");
+		EXPECT_EQ(std::get<0>(book.pages).root.resource(), &handle.get()->data);
+		handle.hide();
+		handle.show();
+		EXPECT_EQ(book.pageCount(), 2);
+		handle.close();
+		engine.run();
+		EXPECT_FALSE(handleOwner->window.valid());
+		EXPECT_EQ(AutoPages::destroyed, 0);
+	}
 	EXPECT_EQ(AutoPages::destroyed, 1);
 }
 
@@ -450,15 +502,12 @@ struct InvalidBranch : mk::VBox<"invalid", Child> {
 	}
 };
 struct FailedMount {
+	const char* title = "FailedMount";
+	Mk::View<FailedMount> window;
+	auto layout() { return Mk::ui::widget<InvalidBranch<mk::Label<"first", std::string>>>(); }
 	static inline std::string calls;
-	decltype(Mk::ui::widget<InvalidBranch<mk::Label<"first", std::string>>>())::View rootView;
-	InvalidBranch<mk::Label<"first", std::string>>& root;
-	explicit FailedMount(Mk::window& w) : rootView(w.mountLayout(Mk::ui::widget<InvalidBranch<mk::Label<"first", std::string>>>())), root(rootView.root()) {
-		calls += 'I';
-		root["first"_id].rebind(calls);
-	}
 	~FailedMount() {
-		EXPECT_FALSE(rootView.valid());
+		EXPECT_FALSE(window.valid());
 		calls += 'C';
 	}
 };
@@ -466,14 +515,18 @@ struct FailedMount {
 TEST(Wg2PostNative, FailedMountCleansOnlyInitializedNodes) {
 	FailedMount::calls.clear();
 	auto& engine = Mk::engine();
-	ASSERT_THROW((void)engine.create<FailedMount>("failed mount", 300, 200), std::runtime_error);
+	ASSERT_THROW((void)Mk::Window<FailedMount>{}, std::runtime_error);
 	engine.run();
-	EXPECT_EQ(FailedMount::calls, "IC");
+	EXPECT_EQ(FailedMount::calls, "C");
 }
 
 TEST(Wg2PostNative, TexturesRejectForeignAndRetiredHandles) {
-	auto a = Mk::engine().create<Screen>("texture-owner", 300, 200);
-	auto b = Mk::engine().create<Screen>("texture-peer", 300, 200);
+	Mk::Window<Screen> aOwner(Mk::Floating{}.size(300, 200));
+	aOwner.setTitle("texture-owner");
+	auto a = aOwner.weak();
+	Mk::Window<Screen> bOwner(Mk::Floating{}.size(300, 200));
+	bOwner.setTitle("texture-peer");
+	auto b = bOwner.weak();
 	a.get()->action = b.get()->action = Mk::CloseAction::Close;
 	auto& first = *a.getWindow();
 	auto& second = *b.getWindow();
@@ -491,8 +544,8 @@ TEST(Wg2PostNative, TexturesRejectForeignAndRetiredHandles) {
 				mk::deleteTexture(image);
 				EXPECT_NE(mk::textureOr(image), image);
 				EXPECT_NE(mk::defaultTexture(), image);
-				first.requestClose();
-				second.requestClose();
+				first.close();
+				second.close();
 			}));
 		}));
 	}));
@@ -500,14 +553,16 @@ TEST(Wg2PostNative, TexturesRejectForeignAndRetiredHandles) {
 }
 
 struct DockedScreen {
-	Mk::window& win;
-	decltype(Mk::ui::label(Mk::wg2::IdTag<"title">{}, "panel"))::View titleView;
-	mk::Label<"title">& title;
-	decltype(Mk::ui::widget<mk::ProgressBar<"progress">>())::View progressView;
-	mk::ProgressBar<"progress">& progress;
+	const char* title = "DockedScreen";
+	Mk::View<DockedScreen> window;
+	auto layout() { return Mk::ui::column(Mk::wg2::IdTag<"root">{}).children(
+		Mk::ui::label(Mk::wg2::IdTag<"title">{}, "panel"),
+		Mk::ui::widget<mk::ProgressBar<"progress">>()); }
+
 	int received{};
 	mk::TextureHandle image;
-	explicit DockedScreen(Mk::window& w) : win(w), titleView(w.mountLayout(Mk::ui::label(Mk::wg2::IdTag<"title">{}, "panel"))), title(titleView.root()), progressView(w.mountLayout(Mk::ui::widget<mk::ProgressBar<"progress">>())), progress(progressView.root()) {
+	void init() {
+		auto& w = window.host();
 		const std::array<std::uint8_t, 4> pixel{255, 100, 10, 255};
 		image = mk::loadTextureRGBA(pixel, 1, 1);
 		w.onFrame([this] { EXPECT_EQ(mk::textureOr(image), image); });
@@ -517,42 +572,46 @@ struct DockedScreen {
 
 TEST(Wg2PostNative, EmbeddedFloatDockPreservesIdentityAndDelivery) {
 	auto& en = Mk::engine();
-	auto main = en.create<DockedScreen>("dock host", 520, 400);
-	auto panel = main.createChild<DockedScreen>("panel", Mk::Embedded::left(160));
+	Mk::Window<DockedScreen> mainOwner(Mk::Floating{}.size(520, 400));
+	mainOwner.setTitle("dock host");
+	auto main = mainOwner.weak();
+	Mk::Window<DockedScreen> panelOwner(mainOwner, Mk::Embedded::left(160));
+	panelOwner.setTitle("panel");
+	auto panel = panelOwner.weak();
 	auto* original = panel.get();
 	auto* parent = main.getWindow();
 	auto id = panel.id();
 	Mk::Sender<int> send = panel.endpoint<int>();
 	EXPECT_FALSE(parent->visible());
-	EXPECT_EQ(original->win.rootId(), main.id());
-	EXPECT_EQ(original->win.parentId(), main.id());
+	EXPECT_EQ(original->window.host().rootId(), main.id());
+	EXPECT_EQ(original->window.host().parentId(), main.id());
 	EXPECT_EQ(parent->childrenIds(), (std::vector<Mk::WindowId>{id}));
-	EXPECT_EQ(mk::nodeOf(original->title).window(), &original->win);
-	EXPECT_EQ(mk::nodeOf(original->title).rootWindow(), parent);
-	EXPECT_EQ(original->win.nativeWindowHandle(), parent->nativeWindowHandle());
+	EXPECT_EQ(mk::nodeOf(original->window["title"_id]).window(), &original->window.host());
+	EXPECT_EQ(mk::nodeOf(original->window["title"_id]).rootWindow(), parent);
+	EXPECT_EQ(original->window.host().nativeWindowHandle(), parent->nativeWindowHandle());
 	main.show();
 	panel.show();
 	int frames{};
 	parent->setContinuousRendering(true);
 	const double deadline = Mk::wg2::backend::Now() + 3;
 	parent->onFrame([&] {
-		if (frames == 3 && original->win.embedded() && Mk::wg2::backend::Now() < deadline) return;
+		if (frames == 3 && original->window.host().embedded() && Mk::wg2::backend::Now() < deadline) return;
 		++frames;
 		EXPECT_EQ(panel.get(), original);
 		EXPECT_EQ(panel.id(), id);
 		if (frames == 2) {
-			EXPECT_FLOAT_EQ(original->win.contentRect().w, 160);
+			EXPECT_FLOAT_EQ(original->window.host().contentRect().w, 160);
 			panel.floatOut(Mk::Floating().size(300, 180).center());
 			EXPECT_TRUE(send.post(1));
 		} else if (frames == 4) {
-			EXPECT_NE(original->win.nativeWindowHandle(), parent->nativeWindowHandle());
+			EXPECT_NE(original->window.host().nativeWindowHandle(), parent->nativeWindowHandle());
 			panel.dock(Mk::Embedded::right(130));
 			EXPECT_TRUE(send.post(2));
 		} else if (frames == 7) {
-			EXPECT_EQ(original->win.nativeWindowHandle(), parent->nativeWindowHandle());
-			EXPECT_FLOAT_EQ(original->win.contentRect().w, 130);
+			EXPECT_EQ(original->window.host().nativeWindowHandle(), parent->nativeWindowHandle());
+			EXPECT_FLOAT_EQ(original->window.host().contentRect().w, 130);
 			EXPECT_EQ(original->received, 3);
-			main.requestClose();
+			main.close();
 		}
 	});
 	en.run();
@@ -563,10 +622,18 @@ TEST(Wg2PostNative, EmbeddedFloatDockPreservesIdentityAndDelivery) {
 
 TEST(Wg2PostNative, WorkspaceRestoresByKeyAndRejectsPartialChanges) {
 	auto& en = Mk::engine();
-	auto main = en.create<DockedScreen>("localized host", 500, 360);
-	auto a = main.createChild<DockedScreen>("same title", Mk::Embedded::fill());
-	auto b = main.createChild<DockedScreen>("same title", Mk::Embedded::fill());
-	auto edge = main.createChild<DockedScreen>("tools", Mk::Embedded::left(140).limits(90, 210));
+	Mk::Window<DockedScreen> mainOwner(Mk::Floating{}.size(500, 360));
+	mainOwner.setTitle("localized host");
+	auto main = mainOwner.weak();
+	Mk::Window<DockedScreen> aOwner(mainOwner, Mk::Embedded::fill());
+	aOwner.setTitle("same title");
+	auto a = aOwner.weak();
+	Mk::Window<DockedScreen> bOwner(mainOwner, Mk::Embedded::fill());
+	bOwner.setTitle("same title");
+	auto b = bOwner.weak();
+	Mk::Window<DockedScreen> edgeOwner(mainOwner, Mk::Embedded::left(140).limits(90, 210));
+	edgeOwner.setTitle("tools");
+	auto edge = edgeOwner.weak();
 	edge.getWindow()->setLayoutKey("tools");
 	edge.show();
 	auto* w = main.getWindow();
@@ -612,41 +679,47 @@ TEST(Wg2PostNative, WorkspaceRestoresByKeyAndRejectsPartialChanges) {
 			EXPECT_EQ(b.id(), original);
 			EXPECT_TRUE(b.getWindow()->embedded());
 			EXPECT_TRUE(b.getWindow()->visible());
-			main.requestClose();
+			main.close();
 		}
 	});
 	en.run();
 	EXPECT_EQ(frames, 7);
 }
 
-TEST(Wg2PostNative, FailedConstructorNeverPublishesOrDereferencesMembers) {
+TEST(Wg2PostNative, FailedInitNeverPublishesOrDereferencesMembers) {
 	struct Broken {
-		decltype(Mk::ui::widget<mk::Label<"pending">>())::View pendingView;
-		mk::Label<"pending">& pending;
-		explicit Broken(Mk::window& w) : pendingView(w.mountLayout(Mk::ui::widget<mk::Label<"pending">>())), pending(pendingView.root()) {
+		const char* title = "Broken";
+		Mk::View<Broken> window;
+		auto layout() { return Mk::ui::widget<mk::Label<"pending">>(); }
+		void init() {
+			auto& w = window.host();
 			EXPECT_EQ(Mk::engine().getWindow(w.id()), nullptr);
-			throw std::runtime_error("constructor");
+			throw std::runtime_error("init");
 		}
 	};
 	auto& en = Mk::engine();
-	auto peer = en.create<DockedScreen>("peer");
-	ASSERT_THROW((void)en.create<Broken>("broken"), std::runtime_error);
+	Mk::Window<DockedScreen> peerOwner;
+	peerOwner.setTitle("peer");
+	auto peer = peerOwner.weak();
+	ASSERT_THROW((void)Mk::Window<Broken>{}, std::runtime_error);
 	EXPECT_TRUE(peer);
-	peer.requestClose();
+	peer.close();
 	en.run();
 }
 
 struct FailingFrameChild {
-	static inline Mk::WindowId failed;
+	const char* title = "FailingFrameChild";
+	Mk::View<FailingFrameChild> window;
+	auto layout() { return label("nested"_id, ""); }
+	static inline Mk::WindowId failed{};
 	static inline int destroyed{}, closing{};
-	decltype(Mk::ui::widget<InvalidBranch<mk::Label<"nested">>>())::View rootView;
-	InvalidBranch<mk::Label<"nested">>& root;
-	explicit FailingFrameChild(Mk::window& w) : rootView(w.mountLayout(Mk::ui::widget<InvalidBranch<mk::Label<"nested">>>())), root(rootView.root()) {
-		failed = w.id();
-		w.onClosing([] { ++closing; });
+	void init() {
+		failed = window.id();
+		window.onClosing([] { ++closing; });
+		throw std::runtime_error("frame child init");
 	}
 	~FailingFrameChild() {
-		EXPECT_FALSE(rootView.valid());
+		EXPECT_FALSE(window.valid());
 		++destroyed;
 	}
 };
@@ -654,41 +727,48 @@ struct FailingFrameChild {
 TEST(Wg2PostNative, FrameMountFailureRetiresWithoutPublishingOrReusingSlot) {
 	auto& en = Mk::engine();
 	FailingFrameChild::destroyed = FailingFrameChild::closing = 0;
-	auto peer = en.create<DockedScreen>("peer", 360, 240);
-	Mk::WindowHandle<DockedScreen> survivor;
+	Mk::Window<DockedScreen> peerOwner(Mk::Floating{}.size(360, 240));
+	peerOwner.setTitle("peer");
+	auto peer = peerOwner.weak();
+	std::optional<Mk::Window<DockedScreen>> survivorOwner;
+	Mk::WindowRef<DockedScreen> survivor;
 	auto& w = *peer.getWindow();
 	w.setContinuousRendering(true);
 	int frames{};
 	w.onFrame([&] {
 		if (++frames == 2) {
 			const auto context = mk::backend::GetCurrentContext();
-			EXPECT_THROW((void)peer.createChild<FailingFrameChild>("failed", Mk::Floating().size(320, 200)),
+			EXPECT_THROW((void)Mk::Window<FailingFrameChild>(peerOwner, Mk::Floating().size(320, 200)),
 				std::runtime_error);
 			EXPECT_EQ(mk::backend::GetCurrentContext(), context);
 			EXPECT_TRUE(w.childrenIds().empty());
-			EXPECT_FALSE(en.getWindow(FailingFrameChild::failed));
 			EXPECT_EQ(FailingFrameChild::destroyed, 1);
-			survivor = peer.createChild<DockedScreen>("next", Mk::Embedded::fill());
+			survivor = survivorOwner.emplace(peerOwner, Mk::Embedded::fill()).weak();
+			ASSERT_TRUE(survivor);
 			EXPECT_NE(survivor.id().slot, FailingFrameChild::failed.slot);
+			EXPECT_FALSE(en.getWindow(FailingFrameChild::failed));
+			EXPECT_EQ(FailingFrameChild::closing, 0);
 			survivor.show();
 		}
 		if (frames == 6) {
 			EXPECT_TRUE(survivor);
-			EXPECT_FALSE(en.getWindow(FailingFrameChild::failed));
-			peer.requestClose();
+			peer.close();
 		}
 	});
 	peer.show();
 	en.run();
 	EXPECT_EQ(frames, 6);
 	EXPECT_EQ(FailingFrameChild::destroyed, 1);
-	EXPECT_EQ(FailingFrameChild::closing, 0);
 }
 
 TEST(Wg2PostNative, QuitCollectsRootDecisionsBeforeClosingAnything) {
 	auto& en = Mk::engine();
-	auto a = en.create<DockedScreen>("a");
-	auto b = en.create<DockedScreen>("b");
+	Mk::Window<DockedScreen> aOwner;
+	aOwner.setTitle("a");
+	auto a = aOwner.weak();
+	Mk::Window<DockedScreen> bOwner;
+	bOwner.setTitle("b");
+	auto b = bOwner.weak();
 	b.getWindow()->onCloseRequest([] { return Mk::CloseAction::Reject; });
 	en.quit();
 	EXPECT_TRUE(a && b);
@@ -699,11 +779,14 @@ TEST(Wg2PostNative, QuitCollectsRootDecisionsBeforeClosingAnything) {
 }
 
 struct Lifecycle {
-	decltype(Mk::ui::widget<mk::Label<"label">>())::View rootView;
-	mk::Label<"label">& root;
+	const char* title = "Lifecycle";
+	Mk::View<Lifecycle> window;
+	auto layout() { return Mk::ui::widget<mk::Label<"label">>(); }
 	static inline std::string calls;
 	char tag{};
-	explicit Lifecycle(Mk::window& w) : rootView(w.mountLayout(Mk::ui::widget<mk::Label<"label">>())), root(rootView.root()) {
+	void init() {
+		auto& w = window.host();
+		w.onClosing([this] { calls += tag; });
 		w.onShow([this] { onShow(); });
 		w.onHide([this] { onHide(); });
 		w.onResize([this](int width, int height) { onResize(width, height); });
@@ -711,15 +794,21 @@ struct Lifecycle {
 	void onShow() { calls += '+'; }
 	void onHide() { calls += '-'; }
 	void onResize(int w, int h) { if (w > 0 && h > 0) calls += 's'; }
-	~Lifecycle() { calls += tag; }
+
 };
 
 TEST(Wg2PostNative, OwnedChildrenReleaseBeforeParentAndPeerSurvives) {
 	auto& engine = Mk::engine();
 	Lifecycle::calls.clear();
-	auto host = engine.create<Lifecycle>("host", 300, 200);
-	auto child = host.createChild<Lifecycle>("child", Mk::Floating().size(300, 200));
-	auto peer = engine.create<Lifecycle>("peer", 300, 200);
+	Mk::Window<Lifecycle> hostOwner(Mk::Floating{}.size(300, 200));
+	hostOwner.setTitle("host");
+	auto host = hostOwner.weak();
+	Mk::Window<Lifecycle> childOwner(hostOwner, Mk::Floating().size(300, 200));
+	childOwner.setTitle("child");
+	auto child = childOwner.weak();
+	Mk::Window<Lifecycle> peerOwner(Mk::Floating{}.size(300, 200));
+	peerOwner.setTitle("peer");
+	auto peer = peerOwner.weak();
 	host.show(); child.show(); peer.show();
 	host.get()->tag = 'A';
 	child.get()->tag = 'B';
@@ -728,11 +817,11 @@ TEST(Wg2PostNative, OwnedChildrenReleaseBeforeParentAndPeerSurvives) {
 		child.hide();
 		EXPECT_TRUE(host.getWindow()->post([=] {
 			EXPECT_NE(Lifecycle::calls.find('-'), std::string::npos);
-			host.requestClose();
+			host.close();
 			EXPECT_FALSE(host);
 			EXPECT_FALSE(child);
 			EXPECT_TRUE(peer);
-			peer.requestClose();
+			peer.close();
 		}));
 	}));
 	engine.run();
@@ -741,6 +830,6 @@ TEST(Wg2PostNative, OwnedChildrenReleaseBeforeParentAndPeerSurvives) {
 	EXPECT_EQ(std::ranges::count(Lifecycle::calls, 'C'), 1);
 	EXPECT_EQ(std::ranges::count(Lifecycle::calls, 'A'), 1);
 	EXPECT_LT(Lifecycle::calls.find('B'), Lifecycle::calls.find('A'));
-	EXPECT_THROW((void)host.createChild<Lifecycle>("orphan", Mk::Embedded::fill()), std::invalid_argument);
+	EXPECT_THROW((void)Mk::Window<Lifecycle>(hostOwner, Mk::Embedded::fill()), std::invalid_argument);
 }
 } // namespace

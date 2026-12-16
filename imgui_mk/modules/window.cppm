@@ -114,7 +114,7 @@ struct WindowEvents {
 	static constexpr auto wait = backend::WaitEventsTimeout;
 };
 
-struct OwnedWindow;
+struct Registration;
 } // namespace wg2::detail
 
 enum class CloseAction { Close, Hide, Reject };
@@ -159,16 +159,16 @@ struct LayoutAccess {
 template<class S> using Storage = LayoutAccess::Storage<S>;
 } // namespace ui::detail
 
-class window final {
+class WindowCore final {
 	friend class NodeView;
 	friend struct wg2::Chrome;
 	wg2::Chrome* pendingChanges_{};
 	void beginLayout() noexcept {
 		while (pendingChanges_) pendingChanges_->consumeChange();
 	}
-	template<class> friend class WindowHandle;
+	template<class> friend class WindowRef;
 	friend const std::vector<wg2::Glyph>& wg2::fontGlyphRanges();
-	friend struct wg2::detail::OwnedWindow;
+	friend struct wg2::detail::Registration;
 	class Impl : public std::enable_shared_from_this<Impl> {
 	public:
 		Impl();
@@ -178,7 +178,7 @@ class window final {
 
 		// 建窗（window 构造调用）：原生后端初始化失败时保持无效状态，
 		// 由调用方用 valid() 判断并安全早退。
-		void create(window& w, std::string_view title, const std::shared_ptr<Impl>& parent, ChildPlacement placement);
+		void create(WindowCore& w, std::string_view title, const std::shared_ptr<Impl>& parent, ChildPlacement placement);
 		static const void* setDomain(const void* owner);
 		void commit();
 		void transition(ChildPlacement placement);
@@ -225,10 +225,7 @@ class window final {
 		std::uintptr_t nativeWindowHandle() const;   // 原生窗口句柄（关闭后为 0；只作诊断/打印）
 		unsigned long long frameIndex() const;
 		// —— 窗口级内容布局（直接子项管理，实现见 src/window_impl.cpp） ——
-		MountHandle mount(const wg2::BorrowedWidget&, std::optional<wg2::Placement>, std::shared_ptr<wg2::detail::LayoutContent>);
-		bool replace(MountHandle, const wg2::BorrowedWidget&, std::shared_ptr<wg2::detail::LayoutContent>);
-		bool remove(MountHandle);
-		bool setPlacement(MountHandle, const wg2::Placement&);
+		bool attachRoot(const wg2::BorrowedWidget&, std::shared_ptr<wg2::detail::LayoutContent>);
 		void setColumnLayout(float spacing);
 		void setRowLayout(float spacing);
 		void setOverlayLayout();
@@ -272,7 +269,7 @@ class window final {
 		std::unique_ptr<State> m_State;
 	};
 
-	window(WindowId, std::string_view, window* parent, ChildPlacement placement);
+	WindowCore(WindowId, std::string_view, WindowCore* parent, ChildPlacement placement);
 	WindowId id_, parent_, root_;
 	EventBus events_;
 	std::optional<wg2::Theme> theme_;
@@ -280,11 +277,10 @@ class window final {
 	std::optional<float> fontSize_;
 	std::optional<std::vector<wg2::Glyph>> glyphs_;
 
-	void close() { m_Impl->close(); }
 
 public:
-	window(const window&) = delete;
-	window& operator=(const window&) = delete;
+	WindowCore(const WindowCore&) = delete;
+	WindowCore& operator=(const WindowCore&) = delete;
 
 	WindowId id() const { return id_; }
 	WindowId parentId() const { return parent_; }
@@ -307,8 +303,9 @@ public:
 	void onCloseRequest(std::function<CloseAction()> fn) { m_Impl->hooks().closeRequest = std::move(fn); }
 
 private:
-	template<class S>
-	typename S::View createContent(S spec, std::optional<wg2::Placement> placement, std::optional<MountHandle> replace) {
+	template<class> friend class Window;
+	template<class S, class T>
+	void assemble(S spec, Mk::View<T>& view) {
 		using Root = ui::detail::Storage<S>;
 		auto root = std::make_shared<Root>();
 		ui::detail::LayoutAccess::construct(std::move(spec), *root);
@@ -316,32 +313,13 @@ private:
 		content->root = root;
 		if constexpr (requires { Root::id.data; Root::id.size; })
 			content->name = std::string_view{Root::id.data, Root::id.size};
-		auto& object = wg2::detail::widgetRef(*root);
-		const auto widget = wg2::BorrowedWidget::of(object);
-		MountHandle slot;
-		if (replace) {
-			slot = *replace;
-			if (!m_Impl->replace(slot, widget, content))
-				throw std::invalid_argument("MKUI: invalid replacement slot");
-		} else {
-			slot = m_Impl->mount(widget, placement, content);
-			if (!slot) throw std::logic_error("MKUI: cannot mount on closing window");
-		}
-		return typename S::View(*this, object, slot, content);
+		auto widget = wg2::BorrowedWidget::of(wg2::detail::widgetRef(*root));
+		if (!m_Impl->attachRoot(widget, std::move(content)))
+			throw std::logic_error("MKUI: window closed during layout");
+		view.attach(*this, *root);
 	}
 
 public:
-	template<class S>
-	typename S::View mountLayout(S spec, std::optional<wg2::Placement> placement = {}) {
-		return createContent(std::move(spec), placement, std::nullopt);
-	}
-	template<class S>
-	typename S::View replaceLayout(MountHandle slot, S spec) {
-		return createContent(std::move(spec), std::nullopt, slot);
-	}
-	bool removeLayout(MountHandle h) { return m_Impl->remove(h); }
-	bool setPlacement(MountHandle h, const wg2::Placement& placement) { return m_Impl->setPlacement(h, placement); }
-
 	// —— 布局策略 / 四边内边距 ——
 	void setLayout(const wg2::ColumnLayout& layout) { if (m_Impl) m_Impl->setColumnLayout(layout.spacing); }
 	void setLayout(const wg2::RowLayout& layout) { if (m_Impl) m_Impl->setRowLayout(layout.spacing); }
@@ -498,7 +476,7 @@ public:
 	std::uintptr_t nativeWindowHandle() const { return m_Impl ? m_Impl->nativeWindowHandle() : 0; }
 
 	// 请求关闭（不立即销毁）：下一轮引擎循环才真正关闭并清理，帧内调用安全
-	void requestClose() { if (m_Impl) m_Impl->requestClose(); }
+	void close() { if (m_Impl) m_Impl->requestClose(); }
 
 	// 帧率上限（fps；<= 0 不限制，默认 = 主显示器刷新率）。
 	// 垂直同步在窗口化合成/混合显卡下可能不生效，此上限是"不空转"的兜底：引擎每轮渲染后按节拍等待。
@@ -517,36 +495,41 @@ private:
 	std::shared_ptr<Impl> m_Impl;
 };
 
-namespace ui::detail {
+// 声明视图时 T 可以不完整。只有访问控件时才需要最终布局类型。
+template<class T>
+class View {
+	friend class WindowCore;
+	template<class> friend class Window;
+	WindowCore* owner_{};
+	wg2::WeakNode<void> root_;
 
-// 视图没有根的所有权。弱标记随本次内容失效，槽位复用也不会连接到新根。
-template<class Root>
-class LayoutView {
-	friend class Mk::window;
-	Mk::window* owner_;
-	Root* root_;
-	MountHandle slot_;
-	std::weak_ptr<wg2::detail::LayoutContent> content_;
-
-	LayoutView(Mk::window& owner, Root& root, MountHandle slot,
-			const std::shared_ptr<wg2::detail::LayoutContent>& content) noexcept
-		: owner_(&owner), root_(&root), slot_(slot), content_(content) {}
-
-	Mk::window& checked() const {
-		if (!valid()) throw std::logic_error("MKUI: expired layout view");
+	WindowCore& checked() const {
+		if (!valid()) throw std::logic_error("MKUI: expired view");
 		return *owner_;
 	}
 public:
-	[[nodiscard]] bool valid() const noexcept {
-		auto content = content_.lock();
-		return content && content->live;
+	template<class Root>
+	void attach(WindowCore& owner, Root& root) {
+		static_assert(std::same_as<Root, ui::detail::Storage<decltype(std::declval<T&>().layout())>>);
+		owner_ = &owner;
+		root_ = wg2::widgetChrome(root).weakAddress(&root);
 	}
-	[[nodiscard]] Root& root() const { checked(); return *root_; }
-	[[nodiscard]] MountHandle slot() const { checked(); return slot_; }
-
+	[[nodiscard]] bool valid() const noexcept { return root_.get() != nullptr; }
+	[[nodiscard]] decltype(auto) root() const {
+		using Root = ui::detail::Storage<decltype(std::declval<T&>().layout())>;
+		auto* p = static_cast<Root*>(root_.get());
+		if (!p) throw std::logic_error("MKUI: expired view");
+		return wg2::detail::accessNode(*p);
+	}
 	template<wg2::FixedString Id>
 	decltype(auto) operator[](wg2::IdTag<Id> key) const { return root()[key]; }
 
+	template<wg2::FixedString Id>
+	decltype(auto) find(wg2::IdTag<Id>) const {
+		auto& r = root();
+		return wg2::detail::findStatic<Id, std::remove_reference_t<decltype(r)>, true>(r);
+	}
+	WindowCore& host() const { return checked(); }
 	WindowId id() const { return checked().id(); }
 	WindowId parentId() const { return checked().parentId(); }
 	WindowId rootId() const { return checked().rootId(); }
@@ -556,7 +539,7 @@ public:
 	void setTitle(std::string text) const { checked().setTitle(std::move(text)); }
 	void show() const { checked().show(); }
 	void hide() const { checked().hide(); }
-	void requestClose() const { checked().requestClose(); }
+	void close() const { checked().close(); }
 	bool visible() const { return checked().visible(); }
 	void requestFrame() const { checked().requestFrame(); }
 	void setFrameLimit(float hz) const { checked().setFrameLimit(hz); }
@@ -569,17 +552,12 @@ public:
 	void setPadding(const wg2::Insets& pad) const { checked().setPadding(pad); }
 	void setLayout(const auto& layout) const { checked().setLayout(layout); }
 	auto contentRect() const { return checked().contentRect(); }
-	bool setPlacement(MountHandle slot, const wg2::Placement& p) const { return checked().setPlacement(slot, p); }
-	auto replaceLayout(MountHandle slot, auto spec) const { return checked().replaceLayout(slot, std::move(spec)); }
-	bool removeLayout(MountHandle slot) const { return checked().removeLayout(slot); }
 	void onShow(std::function<void()> fn) const { checked().onShow(std::move(fn)); }
 	void onHide(std::function<void()> fn) const { checked().onHide(std::move(fn)); }
 	void onClosing(std::function<void()> fn) const { checked().onClosing(std::move(fn)); }
 	void onCloseRequest(std::function<CloseAction()> fn) const { checked().onCloseRequest(std::move(fn)); }
 	void onResize(std::function<void(int, int)> fn) const { checked().onResize(std::move(fn)); }
 };
-
-} // namespace ui::detail
 
 namespace wg2::detail {
 
@@ -647,7 +625,7 @@ public:
 
 private:
 	// 把当前渲染上下文切到任一仍存活的窗口（无存活窗口则不动）。
-	// 真实 window::Impl 提供 activateContext() 窄操作；最小契约假窗口没有该能力，编译期跳过
+	// 真实 WindowCore::Impl 提供 activateContext() 窄操作；最小契约假窗口没有该能力，编译期跳过
 	static void switchToLiveContext(WindowLoop& engine) {
 		if constexpr (requires(ImplT& impl) { impl.activateContext(); }) {
 			for (auto& w : engine.m_Windows) {

@@ -750,16 +750,6 @@ template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void clearStyle(W&& w) { setStyle(w, {}); }
 
-template<StaticWidget W>
-inline void setResource(W& w, typename W::ResourceType* resource) {
-	if (w.resource() == resource) return;
-	if (resource) w.rebind(*resource);
-	else {
-		w.detachResource();
-		widgetChrome(w).invalidate(Dirty::MeasureLayout);
-	}
-}
-
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void requestFocus(W&& w) {

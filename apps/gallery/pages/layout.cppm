@@ -28,7 +28,7 @@ struct PageLayoutBasic {
 
 	decltype(Mk::ui::part(layoutBasicSpec())) root{layoutBasicSpec()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& b1 = root["row2"_id]["b1"_id];
 		ui::setSizeOverrides(b1, {.fixedW = 160.0f});
@@ -58,7 +58,7 @@ struct PageLayoutSize {
 
 	decltype(Mk::ui::part(layoutSizeSpec())) root{layoutSizeSpec()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_fixed = root["row1"_id]["fixed"_id];
 		ui::setSizeOverrides(w_fixed, {.fixedW = 170.0f});
@@ -100,7 +100,7 @@ struct PageLayoutGrid {
 
 	decltype(Mk::ui::part(layoutGridSpec())) root{layoutGridSpec()};
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_grid = root["grid"_id];
 		w_grid.cols = 3;
@@ -145,7 +145,7 @@ struct PageLayoutRuntime {
 	decltype(Mk::ui::part(layoutRuntimeSpec())) root{layoutRuntimeSpec()};
 	int added = 0;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_add = root["bar"_id]["add"_id];
 		w_add.onClick = [this] {
@@ -192,7 +192,7 @@ struct PageLayoutDynamic {
 	int tiles = 0;
 	int tabs = 0;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 
 		auto& w_body = root["body"_id];
 		auto& w_grid = w_body["gridZone"_id];
@@ -266,7 +266,7 @@ dock.dockPanel(props, dock.leafOf(viewport), DockEdge::Right);
 
 	DockHost root;
 
-	void configure(Mk::window&) {
+	void configure(Mk::WindowCore&) {
 		const int viewport = root.dock.addPanel("视口", [](const ui::Rect&) {
 			ui::backend::TextUnformatted("Viewport");
 			ui::backend::TextDisabled("拖页签到别处，或拖到叶子四边停靠");

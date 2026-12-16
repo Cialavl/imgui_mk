@@ -1,20 +1,16 @@
 export module counter.model;
 import std;
 
-export class CounterModel {
-public:
-    [[nodiscard]] std::int64_t value() const { return count; }
+export struct CounterModel {
+    std::int64_t value{};
 
     void add() {
-        if (count < std::numeric_limits<std::int64_t>::max()) ++count;
+        if (value < std::numeric_limits<std::int64_t>::max()) ++value;
     }
 
     void sub() {
-        if (count > std::numeric_limits<std::int64_t>::min()) --count;
+        if (value > std::numeric_limits<std::int64_t>::min()) --value;
     }
 
-    void reset() { count = 0; }
-
-private:
-    std::int64_t count{};
+    void reset() { value = 0; }
 };

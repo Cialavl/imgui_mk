@@ -16,7 +16,7 @@ struct InspectorState {
 namespace InspectorUI {
 inline auto layout() {
 	using namespace Mk::ui;
-	return scroll("root"_id, column<InspectorState>("settings"_id)
+	return scroll("root"_id, column("settings"_id)
 		.margin(0)
 		.children(separatorText("head"_id), sliderF("volume"_id),
 				  checkBox("mute"_id), checkboxFlags("bit1"_id),
@@ -25,28 +25,29 @@ inline auto layout() {
 				  labelText("insFrames"_id), textWrapped("note"_id)));
 }
 
-using View = decltype(layout())::View;
 }
 
 struct InspectorScreen {
 	InspectorState state;
-	InspectorUI::View window;
+	static constexpr auto title = "Inspector";
+	Mk::View<InspectorScreen> window;
+	auto layout() { return InspectorUI::layout(); }
 	Mk::WindowId parent;
 
-	explicit InspectorScreen(Mk::window& win) : window(win.mountLayout(InspectorUI::layout())) {
+	void init() {
+		auto& win = window.host();
 		win.onCloseRequest([] { return Mk::CloseAction::Hide; });
 		auto& root = window.root();
 		root.border = false;
 		root.idname = "inspector_scroll";
 		auto& form = window["settings"_id];
-		form.rebind(state);
 		form["head"_id].name = "Independent window, own demo data";
 		auto& volume = form["volume"_id];
 		volume.name = "Volume";
-		volume.value = &form.resource()->volume;
+		volume.value = &state.volume;
 		auto& mute = form["mute"_id];
 		mute.name = "Mute";
-		mute.checked = &form.resource()->mute;
+		mute.checked = &state.mute;
 		auto flag = [this](auto& bit, const char* name, int mask) {
 			bit.name = name;
 			bit.flags = &state.bitFlags;

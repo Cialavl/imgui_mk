@@ -16,9 +16,9 @@ using namespace Mk::wg2;
 using mkui_native::platformCalls;
 
 struct Panel {
-	decltype(Mk::ui::label(Mk::wg2::IdTag<"title">{}, "测试窗口"))::View titleView;
-	Label<"title">& title;
-	explicit Panel(Mk::window& w) : titleView(w.mountLayout(Mk::ui::label(Mk::wg2::IdTag<"title">{}, "测试窗口"))), title(titleView.root()) { }
+	const char* title = "Panel";
+	Mk::View<Panel> window;
+	auto layout() { return Mk::ui::label(Mk::wg2::IdTag<"title">{}, "测试窗口"); }
 };
 
 enum class Fault { None, Surface, EmptyModes, ZeroExtent, SlowChain, SlowRebuild, SlowAcquire, SlowSubmit, NotReady, Timeout, Outdated, Suboptimal, Lost, PresentLost, Submit, Device };
@@ -135,8 +135,12 @@ struct Probe {
 TEST(Wg2Acceptance, SurfacePreparationRollsBackAndRetries) {
 	Probe probe;
 	auto& app = Mk::engine();
-	auto root = app.create<Panel>("probe", 480, 280);
-	auto child = root.createChild<Panel>("child", Mk::Embedded::right(160));
+	Mk::Window<Panel> rootOwner(Mk::Floating{}.size(480, 280));
+	rootOwner.setTitle("probe");
+	auto root = rootOwner.weak();
+	Mk::Window<Panel> childOwner(rootOwner, Mk::Embedded::right(160));
+	childOwner.setTitle("child");
+	auto child = childOwner.weak();
 	auto* original = child.get();
 	auto& w = *root.getWindow();
 	w.setContinuousRendering(true);
@@ -158,7 +162,7 @@ TEST(Wg2Acceptance, SurfacePreparationRollsBackAndRetries) {
 		if (tick == 9) {
 			EXPECT_FALSE(child.getWindow()->embedded());
 			EXPECT_EQ(child.get(), original);
-			root.requestClose();
+			root.close();
 		}
 	});
 	root.show();
@@ -170,8 +174,12 @@ TEST(Wg2Acceptance, SurfacePreparationRollsBackAndRetries) {
 TEST(Wg2Acceptance, AcquireRetryRebuildAndSurfaceRecoveryKeepPeerPresenting) {
 	Probe probe;
 	auto& app = Mk::engine();
-	auto main = app.create<Panel>("probe", 480, 280);
-	auto other = app.create<Panel>("peer", 380, 200);
+	Mk::Window<Panel> mainOwner(Mk::Floating{}.size(480, 280));
+	mainOwner.setTitle("probe");
+	auto main = mainOwner.weak();
+	Mk::Window<Panel> otherOwner(Mk::Floating{}.size(380, 200));
+	otherOwner.setTitle("peer");
+	auto other = otherOwner.weak();
 	auto& w = *main.getWindow();
 	auto& peer = *other.getWindow();
 	w.setContinuousRendering(true);
@@ -182,8 +190,8 @@ TEST(Wg2Acceptance, AcquireRetryRebuildAndSurfaceRecoveryKeepPeerPresenting) {
 	const auto end = backend::Now() + 10;
 	peer.onFrame([&] {
 		if (!main || backend::Now() > end) {
-			if (main) main.requestClose();
-			other.requestClose();
+			if (main) main.close();
+			other.close();
 			return;
 		}
 		if (Probe::hits != step || Probe::frames < baseline + 3 || Probe::peers <= peers) return;
@@ -194,8 +202,8 @@ TEST(Wg2Acceptance, AcquireRetryRebuildAndSurfaceRecoveryKeepPeerPresenting) {
 		}
 		if (step == faults.size()) {
 			++step;
-			main.requestClose();
-			other.requestClose();
+			main.close();
+			other.close();
 			return;
 		}
 		baseline = Probe::frames;
@@ -213,7 +221,9 @@ TEST(Wg2Acceptance, AcquireRetryRebuildAndSurfaceRecoveryKeepPeerPresenting) {
 
 TEST(Wg2Acceptance, FailedSubmitConsumesAcquireAndCloses) {
 	Probe probe;
-	auto w = Mk::engine().create<Panel>("probe", 420, 260);
+	Mk::Window<Panel> wOwner(Mk::Floating{}.size(420, 260));
+	wOwner.setTitle("probe");
+	auto w = wOwner.weak();
 	Probe::fault = Fault::Submit;
 	w.show();
 	Mk::engine().run();
@@ -224,7 +234,9 @@ TEST(Wg2Acceptance, FailedSubmitConsumesAcquireAndCloses) {
 
 TEST(Wg2Acceptance, LostDeviceStopsSubmission) {
 	Probe probe;
-	auto w = Mk::engine().create<Panel>("probe", 420, 260);
+	Mk::Window<Panel> wOwner(Mk::Floating{}.size(420, 260));
+	wOwner.setTitle("probe");
+	auto w = wOwner.weak();
 	// 在第一帧取图前注入，真实设备没有未完成的队列操作。
 	Probe::fault = Fault::Device;
 	w.show();
@@ -235,19 +247,21 @@ TEST(Wg2Acceptance, LostDeviceStopsSubmission) {
 }
 
 struct MovingImage {
-	decltype(Mk::ui::widget<Image<"texture">>())::View imageView;
-	Image<"texture">& image;
+	const char* title = "MovingImage";
+	Mk::View<MovingImage> window;
+	auto layout() { return Mk::ui::widget<Image<"texture">>(); }
 	int updates{};
-	explicit MovingImage(Mk::window& w) : imageView(w.mountLayout(Mk::ui::widget<Image<"texture">>())), image(imageView.root()) {
+	void init() {
+		auto& w = window.host();
 		w.setContinuousRendering(true);
 		w.setFrameLimit(60);
 		w.onFrame([this] {
-			const auto old = image.tex.get();
+			const auto old = window.root().tex.get();
 			if (old) EXPECT_EQ(textureOr(old), old);
 			if (updates++ % 2) return;
 			std::array<std::uint8_t, 4> pixel{std::uint8_t(updates), 130, 80, 255};
-			image.tex = loadTextureRGBA(pixel, 1, 1);
-			EXPECT_TRUE(image.tex.get());
+			window.root().tex = loadTextureRGBA(pixel, 1, 1);
+			EXPECT_TRUE(window.root().tex.get());
 			if (old) deleteTexture(old);
 		});
 	}
@@ -268,8 +282,12 @@ TEST(Wg2Acceptance, SlowSwapchainLeavesHostResponsiveAndCanBeCancelled) {
 	const auto baseline = video.count();
 	Probe probe;
 	auto& app = Mk::engine();
-	auto root = app.create<Panel>("probe", 480, 280);
-	auto child = root.createChild<Panel>("pending", Mk::Embedded::right(120));
+	Mk::Window<Panel> rootOwner(Mk::Floating{}.size(480, 280));
+	rootOwner.setTitle("probe");
+	auto root = rootOwner.weak();
+	Mk::Window<Panel> childOwner(rootOwner, Mk::Embedded::right(120));
+	childOwner.setTitle("pending");
+	auto child = childOwner.weak();
 	auto* original = child.get();
 	auto& w = *root.getWindow();
 	w.setContinuousRendering(true);
@@ -280,7 +298,7 @@ TEST(Wg2Acceptance, SlowSwapchainLeavesHostResponsiveAndCanBeCancelled) {
 		if (backend::Now() > deadline || Probe::timedOut) {
 			ADD_FAILURE() << "main host stalled during swapchain preparation";
 			Probe::resume = true;
-			root.requestClose();
+			root.close();
 			return;
 		}
 		EXPECT_TRUE(child.getWindow()->embedded());
@@ -304,7 +322,7 @@ TEST(Wg2Acceptance, SlowSwapchainLeavesHostResponsiveAndCanBeCancelled) {
 			// 父窗口帧回调早于当帧的子项排列。等这一轮完成后再读边界。
 			if (!std::exchange(arranged, true)) return;
 			EXPECT_FLOAT_EQ(child.getWindow()->contentRect().w, 150);
-			root.requestClose();
+			root.close();
 		}
 	});
 	root.show();
@@ -321,8 +339,12 @@ TEST(Wg2Acceptance, SlowSwapchainLeavesHostResponsiveAndCanBeCancelled) {
 TEST(Wg2Acceptance, SlowRebuildKeepsPeerPresentingAndUsesLatestExtent) {
 	Probe probe;
 	auto& app = Mk::engine();
-	auto main = app.create<Panel>("probe", 480, 280);
-	auto other = app.create<Panel>("peer", 380, 200);
+	Mk::Window<Panel> mainOwner(Mk::Floating{}.size(480, 280));
+	mainOwner.setTitle("probe");
+	auto main = mainOwner.weak();
+	Mk::Window<Panel> otherOwner(Mk::Floating{}.size(380, 200));
+	otherOwner.setTitle("peer");
+	auto other = otherOwner.weak();
 	auto& w = *main.getWindow();
 	auto& peer = *other.getWindow();
 	w.setContinuousRendering(true);
@@ -333,8 +355,8 @@ TEST(Wg2Acceptance, SlowRebuildKeepsPeerPresentingAndUsesLatestExtent) {
 	peer.onFrame([&] {
 		if (!main || backend::Now() > deadline || Probe::timedOut) {
 			Probe::resume = true;
-			if (main) main.requestClose();
-			other.requestClose();
+			if (main) main.close();
+			other.close();
 			return;
 		}
 		if (Probe::frames < 2 || Probe::peers < 2) return;
@@ -356,8 +378,8 @@ TEST(Wg2Acceptance, SlowRebuildKeepsPeerPresentingAndUsesLatestExtent) {
 		} else if (Probe::resume && Probe::frames >= frames + 2) {
 			EXPECT_EQ(w.layoutState().width, 560);
 			recovered = true;
-			main.requestClose();
-			other.requestClose();
+			main.close();
+			other.close();
 		}
 	});
 	main.show();
@@ -374,8 +396,12 @@ TEST(Wg2Acceptance, IncompleteSwapchainsNeverPublishAndWorkspaceCanRetry) {
 	const auto baseline = video.count();
 	Probe probe;
 	auto& app = Mk::engine();
-	auto root = app.create<Panel>("probe", 480, 280);
-	auto child = root.createChild<Panel>("child", Mk::Floating().size(300, 180));
+	Mk::Window<Panel> rootOwner(Mk::Floating{}.size(480, 280));
+	rootOwner.setTitle("probe");
+	auto root = rootOwner.weak();
+	Mk::Window<Panel> childOwner(rootOwner, Mk::Floating().size(300, 180));
+	childOwner.setTitle("child");
+	auto child = childOwner.weak();
 	auto& w = *root.getWindow();
 	w.setLayoutKey("owner");
 	child.getWindow()->setLayoutKey("child");
@@ -390,12 +416,12 @@ TEST(Wg2Acceptance, IncompleteSwapchainsNeverPublishAndWorkspaceCanRetry) {
 	w.onFrame([&] {
 		if (backend::Now() > deadline) {
 			ADD_FAILURE() << "workspace did not settle";
-			root.requestClose();
+			root.close();
 			return;
 		}
 		EXPECT_EQ(original, child.get());
 		if (tries == 3) {
-			if (!child.getWindow()->embedded()) root.requestClose();
+			if (!child.getWindow()->embedded()) root.close();
 			return;
 		}
 		if (tries) EXPECT_TRUE(child.getWindow()->embedded());
@@ -413,7 +439,9 @@ TEST(Wg2Acceptance, HiddenFramesAreDiscardedAcrossAcquireAndSubmit) {
 	for (auto fault : {Fault::SlowAcquire, Fault::SlowSubmit}) {
 		Probe probe;
 		auto& app = Mk::engine();
-		auto handle = app.create<Panel>("probe", 480, 280);
+		Mk::Window<Panel> handleOwner(Mk::Floating{}.size(480, 280));
+		handleOwner.setTitle("probe");
+		auto handle = handleOwner.weak();
 		auto& w = *handle.getWindow();
 		w.setContinuousRendering(true);
 		Probe::fault = fault;
@@ -422,12 +450,12 @@ TEST(Wg2Acceptance, HiddenFramesAreDiscardedAcrossAcquireAndSubmit) {
 			if (backend::Now() > deadline || Probe::timedOut) {
 				ADD_FAILURE() << "in-flight frame did not recover";
 				Probe::resume = true;
-				handle.requestClose();
+				handle.close();
 			} else if (Probe::stale && !Probe::resume) {
 				handle.hide();
 				handle.show();
 				Probe::resume = true;
-			} else if (Probe::resume && Probe::frames >= 2) handle.requestClose();
+			} else if (Probe::resume && Probe::frames >= 2) handle.close();
 		});
 		handle.show();
 		app.run();
@@ -440,7 +468,9 @@ TEST(Wg2Acceptance, HiddenFramesAreDiscardedAcrossAcquireAndSubmit) {
 
 TEST(Wg2Acceptance, ClearingDefaultTextureRetiresOnlyOwnedPlaceholder) {
 	auto& app = Mk::engine();
-	auto host = app.create<Panel>("texture", 420, 240);
+	Mk::Window<Panel> hostOwner(Mk::Floating{}.size(420, 240));
+	hostOwner.setTitle("texture");
+	auto host = hostOwner.weak();
 	auto& w = *host.getWindow();
 	bool checked{};
 	w.onFrame([&] {
@@ -464,7 +494,7 @@ TEST(Wg2Acceptance, ClearingDefaultTextureRetiresOnlyOwnedPlaceholder) {
 		EXPECT_EQ(textureOr(ownedByUser), ownedByUser);
 		deleteTexture(ownedByUser);
 		checked = true;
-		host.requestClose();
+		host.close();
 	});
 	host.show();
 	app.run();
@@ -477,8 +507,12 @@ TEST(Wg2Acceptance, RepeatedRebindReleasesAllTexturesAndPlatformWindows) {
 	Probe probe;
 	auto& app = Mk::engine();
 	const int baseline = video.count();
-	auto host = app.create<Panel>("probe", 580, 360);
-	auto child = host.createChild<MovingImage>("image panel", Mk::Embedded::bottom(160));
+	Mk::Window<Panel> hostOwner(Mk::Floating{}.size(580, 360));
+	hostOwner.setTitle("probe");
+	auto host = hostOwner.weak();
+	Mk::Window<MovingImage> childOwner(hostOwner, Mk::Embedded::bottom(160));
+	childOwner.setTitle("image panel");
+	auto child = childOwner.weak();
 	auto& w = *host.getWindow();
 	w.setContinuousRendering(true);
 	w.setFrameLimit(60);
@@ -491,7 +525,7 @@ TEST(Wg2Acceptance, RepeatedRebindReleasesAllTexturesAndPlatformWindows) {
 		const bool floating = switches % 2 != 0;
 		if (backend::Now() > deadline) {
 			ADD_FAILURE() << "host did not settle";
-			host.requestClose();
+			host.close();
 			return;
 		}
 		if (child.getWindow()->embedded() == floating || count != (floating ? 2 : 1)) {
@@ -502,7 +536,7 @@ TEST(Wg2Acceptance, RepeatedRebindReleasesAllTexturesAndPlatformWindows) {
 		settled = 0;
 		if (switches == 12) {
 			EXPECT_GT(child.get()->updates, 10);
-			host.requestClose();
+			host.close();
 			return;
 		}
 		if (floating) child.dock(Mk::Embedded::bottom(160));
@@ -535,8 +569,12 @@ TEST(Wg2Acceptance, MainWindowAppearanceFollowsOverridesAcrossHosts) {
 	constexpr Glyph updated[]{0xE103, 0xE103};
 	defaults.setDefaultTheme(Theme::dark().withFontSize(18));
 	defaults.setExtraGlyphs(initial);
-	auto main = app.create<Panel>("main appearance", 560, 300);
-	auto side = main.createChild<Panel>("local appearance", Mk::Embedded::right(240));
+	Mk::Window<Panel> mainOwner(Mk::Floating{}.size(560, 300));
+	mainOwner.setTitle("main appearance");
+	auto main = mainOwner.weak();
+	Mk::Window<Panel> sideOwner(mainOwner, Mk::Embedded::right(240));
+	sideOwner.setTitle("local appearance");
+	auto side = sideOwner.weak();
 	auto& root = *main.getWindow();
 	auto& child = *side.getWindow();
 	EXPECT_EQ(defaults.getWindow(), &root);
@@ -565,7 +603,7 @@ TEST(Wg2Acceptance, MainWindowAppearanceFollowsOverridesAcrossHosts) {
 	root.onFrame([&] {
 		EXPECT_EQ(backend::GetStyleColorVec4(ColorSlot::WindowBg), Theme::light().windowBg);
 		EXPECT_FLOAT_EQ(backend::GetFontSize(), 24);
-		if (backend::Now() > deadline) main.requestClose();
+		if (backend::Now() > deadline) main.close();
 	});
 	child.onFrame([&] {
 		if ((stage == 1 && child.embedded()) || (stage == 3 && !child.embedded())) return;
@@ -587,7 +625,7 @@ TEST(Wg2Acceptance, MainWindowAppearanceFollowsOverridesAcrossHosts) {
 			EXPECT_TRUE(std::ranges::equal(child.extraGlyphs(), defaults.extraGlyphs()));
 			break;
 		case 2: side.dock(Mk::Embedded::right(240)); break;
-		case 3: main.requestClose(); break;
+		case 3: main.close(); break;
 		}
 	});
 	main.show();
@@ -603,7 +641,9 @@ TEST(Wg2Acceptance, MainWindowAppearanceFollowsOverridesAcrossHosts) {
 TEST(Wg2Acceptance, ScaleTransitionsAndExplicitSizeUseOneDpiFactor) {
 	Probe probe;
 	Probe::scale = 1;
-	auto handle = Mk::engine().create<Panel>("probe", 480, 280);
+	Mk::Window<Panel> handleOwner(Mk::Floating{}.size(480, 280));
+	handleOwner.setTitle("probe");
+	auto handle = handleOwner.weak();
 	auto& w = *handle.getWindow();
 	w.setContinuousRendering(true);
 	const float initial = w.fontSize();
@@ -624,7 +664,7 @@ TEST(Wg2Acceptance, ScaleTransitionsAndExplicitSizeUseOneDpiFactor) {
 		case 14: EXPECT_NEAR(w.fontSize(), 32.f, .1f); resize(1); break;
 		case 17: EXPECT_NEAR(w.fontSize(), 16.f, .1f); Probe::scale = 1.5f; break;
 		case 20: EXPECT_NEAR(w.fontSize(), 24.f, .1f); Probe::scale = 1; break;
-		case 23: EXPECT_NEAR(w.fontSize(), 16.f, .1f); handle.requestClose(); break;
+		case 23: EXPECT_NEAR(w.fontSize(), 16.f, .1f); handle.close(); break;
 		}
 	});
 	handle.show();
@@ -635,11 +675,10 @@ TEST(Wg2Acceptance, ScaleTransitionsAndExplicitSizeUseOneDpiFactor) {
 TEST(Wg2Acceptance, IndependentDpiAndClientLimits) {
 	Probe probe;
 	Probe::scale = 1;
-	auto main = Mk::engine().create<Panel>("main", 400, 300);
-	auto other = Mk::engine().create<Panel>("other", 440, 320);
-	auto& w = *main.getWindow();
-	auto& tool = *other.getWindow();
-	w.setMinimumClientSize({800,720});
+	Mk::Window<Panel> main(Mk::Floating{}.size(400, 300).minimumClientSize({800,720}));
+	Mk::Window<Panel> other(Mk::Floating{}.size(440, 320));
+	auto& w = main.host();
+	auto& tool = other.host();
 	w.setScalePolicy({.designFontSize=16});
 	int received{};
 	auto token = w.onLayoutIssue([&](const LayoutFrame& frame) {
@@ -729,7 +768,7 @@ TEST(Wg2Acceptance, IndependentDpiAndClientLimits) {
 		case 29:
 			check(16); EXPECT_EQ(w.minimumClientSize(), Mk::ClientPixels{});
 			EXPECT_EQ(w.layoutState().width, 500);
-			other.requestClose(); main.requestClose(); break;
+			other.close(); main.close(); break;
 		}
 	});
 	other.show();
@@ -740,11 +779,12 @@ TEST(Wg2Acceptance, IndependentDpiAndClientLimits) {
 }
 
 struct Editor {
-	decltype(Mk::ui::widget<InputText<"editor", 80>>())::View inputView;
-	InputText<"editor", 80>& input;
+	const char* title = "Editor";
+	Mk::View<Editor> window;
+	auto layout() { return Mk::ui::widget<InputText<"editor", 80>>(); }
 	int changes{};
-	explicit Editor(Mk::window& w) : inputView(w.mountLayout(Mk::ui::widget<InputText<"editor", 80>>())), input(inputView.root()) {
-		input.onChange = [this](const std::string&) { ++changes; };
+	void init() {
+		window.root().onChange = [this](const std::string&) { ++changes;};
 	}
 };
 
@@ -764,7 +804,7 @@ void focus(SDL_Window* window, Editor& editor) {
 		SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
 	SetForegroundWindow(hwnd);
 	SetFocus(hwnd);
-	requestFocus(editor.input);
+	requestFocus(editor.window.root());
 }
 
 void sendText(SDL_Window* window, const char* value, bool composition = false) {
@@ -783,7 +823,9 @@ void sendText(SDL_Window* window, const char* value, bool composition = false) {
 
 TEST(Wg2Acceptance, FileDropsKeepBatchesAndAllowCallbackReplacement) {
 	auto& app = Mk::engine();
-	auto win = app.create<Panel>("drop batches", 400, 240);
+	Mk::Window<Panel> winOwner(Mk::Floating{}.size(400, 240));
+	winOwner.setTitle("drop batches");
+	auto win = winOwner.weak();
 	auto* target = findSDL("drop batches");
 	ASSERT_TRUE(target);
 	auto& host = *win.getWindow();
@@ -815,7 +857,7 @@ TEST(Wg2Acceptance, FileDropsKeepBatchesAndAllowCallbackReplacement) {
 			send(SDL_EVENT_DROP_FILE, "三.txt");
 			send(SDL_EVENT_DROP_COMPLETE);
 		}
-		if (tick >= 6) win.requestClose();
+		if (tick >= 6) win.close();
 	});
 	win.show();
 	app.run();
@@ -825,9 +867,15 @@ TEST(Wg2Acceptance, FileDropsKeepBatchesAndAllowCallbackReplacement) {
 
 TEST(Wg2Acceptance, ChineseCompositionAndCandidateAreaFollowEmbeddedFocus) {
 	auto& app = Mk::engine();
-	auto a = app.create<Panel>("left host", 640, 320);
-	auto editor = a.createChild<Editor>("nested", Mk::Embedded::right(260));
-	auto b = app.create<Editor>("right host", 400, 200);
+	Mk::Window<Panel> aOwner(Mk::Floating{}.size(640, 320));
+	aOwner.setTitle("left host");
+	auto a = aOwner.weak();
+	Mk::Window<Editor> editorOwner(aOwner, Mk::Embedded::right(260));
+	editorOwner.setTitle("nested");
+	auto editor = editorOwner.weak();
+	Mk::Window<Editor> bOwner(Mk::Floating{}.size(400, 200));
+	bOwner.setTitle("right host");
+	auto b = bOwner.weak();
 	auto* left = findSDL("left host");
 	auto* right = findSDL("right host");
 	ASSERT_TRUE(left && right);
@@ -857,7 +905,7 @@ TEST(Wg2Acceptance, ChineseCompositionAndCandidateAreaFollowEmbeddedFocus) {
 			sendText(left, "中文");
 			break;
 		case 26:
-			EXPECT_STREQ(editor.get()->input.c_str(), "中文");
+			EXPECT_STREQ(editor.get()->window.root().c_str(), "中文");
 			EXPECT_EQ(editor.get()->changes, 1);
 			focus(right, *b.get());
 			break;
@@ -873,12 +921,12 @@ TEST(Wg2Acceptance, ChineseCompositionAndCandidateAreaFollowEmbeddedFocus) {
 			sendText(right, "文本");
 			break;
 		case 48:
-			EXPECT_STREQ(b.get()->input.c_str(), "文本");
+			EXPECT_STREQ(b.get()->window.root().c_str(), "文本");
 			EXPECT_EQ(b.get()->changes, 1);
-			EXPECT_STREQ(editor.get()->input.c_str(), "中文");
+			EXPECT_STREQ(editor.get()->window.root().c_str(), "中文");
 			EXPECT_EQ(editor.get()->changes, 1);
-			a.requestClose();
-			b.requestClose();
+			a.close();
+			b.close();
 			break;
 		}
 	});
@@ -892,8 +940,12 @@ TEST(Wg2Acceptance, ChineseCompositionAndCandidateAreaFollowEmbeddedFocus) {
 
 TEST(Wg2Acceptance, CapturedDragLeavesSourceAndReleasesOnce) {
 	auto& app = Mk::engine();
-	auto a = app.create<Panel>("drag source", 300, 200);
-	auto b = app.create<Panel>("drag peer", 300, 200);
+	Mk::Window<Panel> aOwner(Mk::Floating{}.size(300, 200));
+	aOwner.setTitle("drag source");
+	auto a = aOwner.weak();
+	Mk::Window<Panel> bOwner(Mk::Floating{}.size(300, 200));
+	bOwner.setTitle("drag peer");
+	auto b = bOwner.weak();
 	auto* source = findSDL("drag source");
 	auto* peer = findSDL("drag peer");
 	ASSERT_TRUE(source && peer);
@@ -931,7 +983,7 @@ TEST(Wg2Acceptance, CapturedDragLeavesSourceAndReleasesOnce) {
 		case 3: motion(40); button(true); break;
 		case 7: motion(400); break;
 		case 12: button(false); break;
-		case 20: a.requestClose(); b.requestClose(); break;
+		case 20: a.close(); b.close(); break;
 		}
 	});
 	b.getWindow()->onFrame([&] { if (backend::IsMouseClicked()) ++peerPresses; });
@@ -945,18 +997,24 @@ TEST(Wg2Acceptance, CapturedDragLeavesSourceAndReleasesOnce) {
 }
 
 TEST(Wg2Acceptance, TabDragFloatsNativeHostAndDocksSameLogicalWindow) {
-	struct Desktop { explicit Desktop(Mk::window&) {} };
+	struct Desktop { const char* title = "Desktop"; auto layout() { return Mk::ui::widget<Label<"desktop">>(); } };
 	struct Tab {
-		int value{};
-		decltype(Mk::ui::widget<Label<"label">>())::View rootView;
-		Label<"label">& root;
-		explicit Tab(Mk::window& w) : rootView(w.mountLayout(Mk::ui::widget<Label<"label">>())), root(rootView.root()) { }
+		const char* title = "Tab";
+		Mk::View<Tab> window;
+		auto layout() { return Mk::ui::widget<Label<"label">>(); }
+	int value{};
 		void onMessage(int n) { value += n; }
 	};
 	auto& app = Mk::engine();
-	auto host = app.create<Desktop>("drag tab group", 640, 360);
-	auto a = host.createChild<Tab>("Alpha", Mk::Embedded::fill());
-	auto b = host.createChild<Tab>("Beta", Mk::Embedded::fill());
+	Mk::Window<Desktop> hostOwner(Mk::Floating{}.size(640, 360));
+	hostOwner.setTitle("drag tab group");
+	auto host = hostOwner.weak();
+	Mk::Window<Tab> aOwner(hostOwner, Mk::Embedded::fill());
+	aOwner.setTitle("Alpha");
+	auto a = aOwner.weak();
+	Mk::Window<Tab> bOwner(hostOwner, Mk::Embedded::fill());
+	bOwner.setTitle("Beta");
+	auto b = bOwner.weak();
 	auto& w = *host.getWindow();
 	auto* source = findSDL("drag tab group");
 	ASSERT_TRUE(source);
@@ -1007,7 +1065,7 @@ TEST(Wg2Acceptance, TabDragFloatsNativeHostAndDocksSameLogicalWindow) {
 			EXPECT_EQ(a.get()->value, 2);
 			EXPECT_TRUE(a.getWindow()->visible());
 			EXPECT_FALSE(b.getWindow()->visible());
-			host.requestClose();
+			host.close();
 			break;
 		}
 	});
@@ -1020,7 +1078,9 @@ TEST(Wg2Acceptance, TabDragFloatsNativeHostAndDocksSameLogicalWindow) {
 
 TEST(Wg2Acceptance, FloatingCentersOnVisibleParentAndRecoversOffscreenLayout) {
 	auto& app = Mk::engine();
-	auto host = app.create<Panel>("partial owner", 640, 360);
+	Mk::Window<Panel> hostOwner(Mk::Floating{}.size(640, 360));
+	hostOwner.setTitle("partial owner");
+	auto host = hostOwner.weak();
 	auto& w = *host.getWindow();
 	auto* source = findSDL("partial owner");
 	ASSERT_TRUE(source);
@@ -1029,12 +1089,13 @@ TEST(Wg2Acceptance, FloatingCentersOnVisibleParentAndRecoversOffscreenLayout) {
 	SDL_SetWindowPosition(source, area.x - 240, area.y + 120);
 	host.show();
 	w.setContinuousRendering(true);
-	Mk::WindowHandle<Panel> child;
+	std::optional<Mk::Window<Panel>> childOwner;
+	Mk::WindowRef<Panel> child;
 	int tick{};
 	w.onFrame([&] {
 		switch (++tick) {
 		case 3:
-			child = host.createChild<Panel>("floating center", Mk::Floating().size(220, 180).center());
+			child = childOwner.emplace(hostOwner, Mk::Floating().size(220, 180).center()).weak();
 			child.show();
 			break;
 		case 8: {
@@ -1054,7 +1115,7 @@ TEST(Wg2Acceptance, FloatingCentersOnVisibleParentAndRecoversOffscreenLayout) {
 		}
 		case 13:
 			EXPECT_TRUE(child.getWindow()->layoutReachable(child.getWindow()->layoutState()));
-			host.requestClose();
+			host.close();
 			break;
 		}
 	});
@@ -1070,7 +1131,9 @@ TEST(Wg2Desktop, FileDialogMultiplePathsAndCancel) {
 	ASSERT_TRUE(std::filesystem::exists(a) && std::filesystem::exists(b));
 	const auto selection = L"\"" + a.wstring() + L"\" \"" + b.wstring() + L"\"";
 	auto& app = Mk::engine();
-	auto handle = app.create<Panel>("dialog owner", 420, 220);
+	Mk::Window<Panel> handleOwner(Mk::Floating{}.size(420, 220));
+	handleOwner.setTitle("dialog owner");
+	auto handle = handleOwner.weak();
 	auto& w = *handle.getWindow();
 	const auto owner = reinterpret_cast<HWND>(w.nativeWindowHandle());
 	const auto ui = std::this_thread::get_id();
@@ -1094,7 +1157,7 @@ TEST(Wg2Desktop, FileDialogMultiplePathsAndCancel) {
 		} else {
 			EXPECT_EQ(result.status, FileDialog::Status::Cancelled);
 			EXPECT_TRUE(result.paths.empty() && result.path.empty());
-			handle.requestClose();
+			handle.close();
 		}
 	});
 	w.setContinuousRendering(true);
@@ -1105,7 +1168,7 @@ TEST(Wg2Desktop, FileDialogMultiplePathsAndCancel) {
 		}
 		if (backend::Now() > deadline) {
 			ADD_FAILURE() << "Timed out waiting for native dialog, submitted=" << submitted;
-			handle.requestClose();
+			handle.close();
 			return;
 		}
 		auto box = FindWindowW(L"#32770", delivered ? L"MKUI cancel batch" : L"MKUI select batch");
@@ -1147,7 +1210,9 @@ TEST(Wg2Desktop, MixedDpiMonitors) {
 	SDL_free(ids);
 	if (!other) GTEST_SKIP() << "Active displays=" << count << ", primary scale=" << scale
 		<< ". Requires a second display with different scaling.";
-	auto h = Mk::engine().create<Panel>("cross-screen", 480, 280);
+	Mk::Window<Panel> hOwner(Mk::Floating{}.size(480, 280));
+	hOwner.setTitle("cross-screen");
+	auto h = hOwner.weak();
 	auto* target = findSDL("cross-screen");
 	ASSERT_TRUE(target);
 	const auto base = h.getWindow()->fontSize();
@@ -1170,7 +1235,7 @@ TEST(Wg2Desktop, MixedDpiMonitors) {
 		case 95:
 			EXPECT_EQ(SDL_GetDisplayForWindow(target), primary);
 			EXPECT_NEAR(h.getWindow()->fontSize(), base, 1.f);
-			h.requestClose();
+			h.close();
 			break;
 		}
 	});
@@ -1183,9 +1248,15 @@ TEST(Wg2Desktop, MixedDpiMonitors) {
 TEST(Wg2Desktop, PinyinComposition) {
 	if (!std::getenv("MKUI_DESKTOP_IME")) GTEST_SKIP() << "Requires interactive IME session";
 	auto& app = Mk::engine();
-	auto a = app.create<Panel>("IME nested host", 680, 300);
-	auto nested = a.createChild<Editor>("IME nested", Mk::Embedded::right(280));
-	auto b = app.create<Editor>("IME independent", 540, 260);
+	Mk::Window<Panel> aOwner(Mk::Floating{}.size(680, 300));
+	aOwner.setTitle("IME nested host");
+	auto a = aOwner.weak();
+	Mk::Window<Editor> nestedOwner(aOwner, Mk::Embedded::right(280));
+	nestedOwner.setTitle("IME nested");
+	auto nested = nestedOwner.weak();
+	Mk::Window<Editor> bOwner(Mk::Floating{}.size(540, 260));
+	bOwner.setTitle("IME independent");
+	auto b = bOwner.weak();
 	auto* left = findSDL("IME nested host");
 	auto* right = findSDL("IME independent");
 	ASSERT_TRUE(left && right);
@@ -1271,14 +1342,14 @@ TEST(Wg2Desktop, PinyinComposition) {
 			EXPECT_EQ(sent, 9);
 			sent = waitFrames = 0;
 			interrupted = false;
-			EXPECT_TRUE(std::string_view(editor.input.c_str()) == "中文");
+			EXPECT_TRUE(std::string_view(editor.window.root().c_str()) == "中文");
 			EXPECT_EQ(editor.changes, 1);
 			EXPECT_GT(nativePreedit, 0);
 			nativePreedit = 0;
 			if (part) {
 				EXPECT_EQ(nested.get()->changes, 1);
-				a.requestClose();
-				b.requestClose();
+				a.close();
+				b.close();
 			}
 		}
 	});

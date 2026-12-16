@@ -28,7 +28,6 @@ auto layout() {
 		inputText<128>("edit"_id),
 		labelText("echo"_id));
 }
-using View = decltype(layout())::View;
 }
 
 struct Lesson02 {
@@ -36,10 +35,12 @@ struct Lesson02 {
 	int clicks = 0;
 	bool showText = true;
 	float anim = 0.0f;
-	Lesson02UI::View window;
+	static constexpr auto title = "教程02：立即模式";
+	Mk::View<Lesson02> window;
+	auto layout() { return Lesson02UI::layout(); }
 
-	explicit Lesson02(Mk::window& win) : window(win.mountLayout(Lesson02UI::layout())) {
-		auto& mainWindow = win;
+	void init() {
+		auto& mainWindow = window.host();
 		window["frames"_id].name = "帧";
 		window["frames"_id].valueFn = [&] { return std::to_string(mainWindow.frameIndex()); };
 
@@ -73,7 +74,7 @@ struct Lesson02 {
 
 export int run() {
 	auto& engine = Mk::engine();
-	auto screen = engine.create<Lesson02>("教程02：立即模式", 1280, 800);
+	Mk::Window<Lesson02> screen(Mk::Floating{}.size(1280, 800));
 	screen.show();
 	return engine.run();
 }

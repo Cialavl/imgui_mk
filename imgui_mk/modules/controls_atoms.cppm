@@ -26,7 +26,12 @@ struct Label : public WidgetResource<R> {
 	Label(std::string t) : text(std::move(t)) {}
 
 	bool stableHint() const { return !textFn; }
-	std::string_view caption() const { return snapshot.read(text.get(), textFn.get()); }
+	std::string_view caption() const {
+		if constexpr (!std::is_void_v<R> && requires { std::string_view{*this->resource()}; }) {
+			if (auto* source = this->resource()) return *source;
+		}
+		return snapshot.read(text.get(), textFn.get());
+	}
 
 	Size hint(const Size&) const {
 		const auto s = detail::cachedTextSize(caption());
@@ -56,7 +61,7 @@ struct Label : public WidgetResource<R> {
 		const std::uint64_t colorTag = textColor.get()
 			? static_cast<std::uint64_t>(static_cast<int>(*textColor.get())) + 1ull
 			: 0ull;
-		return hashText(text) ^ (colorTag * 2654435761ull);
+		return hashText(caption()) ^ (colorTag * 2654435761ull);
 	}
 	detail::TextSnapshot snapshot;
 	EnabledFlag enabled;
@@ -434,7 +439,7 @@ struct Group<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: Group child id mismatch");
@@ -465,7 +470,7 @@ struct ClipRect<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: ClipRect child id mismatch");

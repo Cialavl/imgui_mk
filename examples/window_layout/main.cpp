@@ -1,6 +1,6 @@
 // 窗口级布局示例（见 docs/mkui-design.md#layout）
-//   · 主窗口纵向布局：工具栏（固定高）、编辑区（权重 1，原位可替换）、状态栏；
-//   · 子窗口叠放/锚点布局：图表填满 + 右下复位按钮 + 可穿透装饰标签。
+//   · 主窗口纵向布局：工具栏（固定高）、编辑区（权重 1）、状态栏；
+//   · 子窗口叠放布局：图表填满 + 装饰标签。
 // 应用只 import std; import mkui;，不直接接触 ImGui。
 import std;
 import mkui;
@@ -50,66 +50,57 @@ auto layout() {
 		spacer("gap"_id), button("run"_id, "运行"));
 }
 auto editor() {
-	return column("editor"_id).children(label("hint"_id, "编辑区（权重 1，原位可替换）"),
+	return column("editor"_id).children(label("hint"_id, "编辑区（权重 1）"),
 		row("body"_id).children(label("nav"_id, ""), inputTextString("text"_id)));
 }
-auto status() { return label("status"_id, "就绪：工具栏 / 编辑区 / 状态栏 由窗口直接布局"); }
-using View = decltype(layout())::View;
-using EditorView = decltype(editor())::View;
-using StatusView = decltype(status())::View;
+auto status() { return label("status"_id, "就绪：工具栏 / 编辑区 / 状态栏 共用一个根"); }
 }
 
 struct Workbench {
-	WorkbenchUI::View window;
-	WorkbenchUI::EditorView editor;
-	WorkbenchUI::StatusView status;
+	static constexpr auto title = "窗口布局";
+	Mk::View<Workbench> window;
 
-	explicit Workbench(Mk::window& w)
-		: window(w.mountLayout(WorkbenchUI::layout())),
-		  editor(w.mountLayout(WorkbenchUI::editor())),
-		  status(w.mountLayout(WorkbenchUI::status())) {
-		window["run"_id].onClick([] { std::println("[demo] run"); });
-		setSizeOverrides(window.root(), {.fixedH = 48.0f});
-		setSizeOverrides(status.root(), {.fixedH = 24.0f});
-		editor["body"_id]["text"_id].name = "文本";
-		setStretch(editor.root(), 1.0f);
-		window.setLayout(ColumnLayout{.spacing = 8.0f});
-		window.setPadding(Insets{16.0f, 12.0f, 16.0f, 12.0f});
+	auto layout() {
+		return column("root"_id).margin(12).spacing(8).children(
+			WorkbenchUI::layout(), WorkbenchUI::editor(), WorkbenchUI::status());
+	}
+
+	void init() {
+		auto& bar = window["toolbar"_id];
+		bar["run"_id].onClick([this] { window["status"_id].text = "正在运行"; });
+		setSizeOverrides(bar, {.fixedH = 48.0f});
+		setSizeOverrides(window["status"_id], {.fixedH = 24.0f});
+		window["editor"_id]["body"_id]["text"_id].name = "文本";
+		setStretch(window["editor"_id], 1.0f);
 	}
 };
 
-namespace ChartUI {
-auto layout() { return component("chart"_id, [] { return Chart{}; }); }
-auto reset() { return button("reset"_id, "复位"); }
-auto decoration() { return component("decoration"_id, [] { return Decoration{}; }); }
-using View = decltype(layout())::View;
-using ResetView = decltype(reset())::View;
-using DecorationView = decltype(decoration())::View;
-}
 struct ChartScreen {
-	ChartUI::View window;
-	ChartUI::ResetView reset;
-	ChartUI::DecorationView decoration;
+	static constexpr auto title = "图表叠放";
+	Mk::View<ChartScreen> window;
 
-	explicit ChartScreen(Mk::window& w)
-		: window(w.mountLayout(ChartUI::layout(), Placement::fill())),
-		  reset(w.mountLayout(ChartUI::reset(), Placement::anchors(Axis::end(16.0f), Axis::end(12.0f)))),
-		  decoration(w.mountLayout(ChartUI::decoration(), Placement::fill().withPointerPassthrough(true))) {
+	auto layout() {
+		return column("root"_id).children(
+			overlay("chartArea"_id).children(
+				customWidget("chart"_id, [] { return Chart{}; }),
+				customWidget("decoration"_id, [] { return Decoration{}; })),
+			button("reset"_id, "复位"));
+	}
+
+	void init() {
 		window.onCloseRequest([] { return Mk::CloseAction::Hide; });
-		reset.root().onClick([] { std::println("[demo] reset"); });
-		setFixedSize(reset.root(), 96.0f, 32.0f);
-		window.setLayout(AnchorLayout{});
-		window.setPadding(Insets{12.0f, 12.0f, 12.0f, 12.0f});
+		window["reset"_id].onClick([] { std::println("[demo] reset"); });
+		setFixedSize(window["reset"_id], 96.0f, 32.0f);
+		setStretch(window["chartArea"_id], 1.0f);
 	}
 };
 } // namespace
 
 int main() {
-	auto& engine = Mk::engine();
-	engine.mainWindow().setThemeForMonitor(Theme::dark());
-	auto main = engine.create<Workbench>("mkui window layout");
-	auto chart = main.createChild<ChartScreen>("mkui overlay layout", Mk::Floating().size(520, 360).center());
-	main.show();
+	Mk::engine().mainWindow().setThemeForMonitor(Theme::dark());
+	Mk::Window<Workbench> app;
+	Mk::Window<ChartScreen> chart(app, Mk::Floating().size(520, 360).center());
+	app.show();
 	chart.show();
-	return engine.run();
+	return Mk::engine().run();
 }

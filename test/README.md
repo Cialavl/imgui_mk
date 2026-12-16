@@ -8,6 +8,7 @@
 | `Wg2PostNative`、`Wg2Acceptance` | SDL3 原生窗口、支持呈现栅栏的 Vulkan 设备 | 窗口生命周期、异步渲染和故障回收 |
 | `Wg2Desktop` | 交互桌面及对应设备 | 文件对话框、混合 DPI、拼音输入 |
 | Gallery、双计数器、工作台的 `--smoke` | 原生窗口 | 应用层交互与关闭 |
+| `check_workbench_pure`、`check_workbench_connected` | 原生窗口 | 面板独立性、开始、暂停、重置和解绑 |
 | `wg2_bench` | 由场景决定 | 帧间隔、队列、资源和可见区开销 |
 
 [公共夹具](modules/mkui_test_support.cppm)提供离线 ImGui 上下文、位置探针、模拟窗口和输入注入。每份用例源码都是 `mkui_tests` 的模块实现单元，直接编入 `unit_tests`，由 GoogleTest 静态登记。
@@ -40,7 +41,7 @@
 
 ## 桌面专项验收
 
-以下场景依赖原生桌面。历史运行环境、故障注入和采样数据见[桌面验收归档](../docs/archive/mkui-acceptance-2026-12-13.md)。
+以下场景依赖原生桌面。两种任务面板可分别运行 `check_workbench_pure` 与 `check_workbench_connected`，检查局部根、按钮分派和解绑。
 
 - [原生专项](wg2_native_acceptance_test.cpp)用 `unit_tests --gtest_filter=Wg2Acceptance.*` 运行。分派表局限于当前测试创建的设备。取图前模拟忙、超时、过期、表面和设备丢失。次优与呈现丢失保留真实同步操作，提交失败单独检查取图信号量的回收。
 - `SlowSwapchainLeavesHostResponsiveAndCanBeCancelled` 暂停浮窗首次建链，在此期间让主窗从 480 改宽至 520 像素，检查主窗完成重建、至少三次新呈现和一次投递后再撤销切换。`IncompleteSwapchainsNeverPublishAndWorkspaceCanRetry` 注入零尺寸和空呈现模式。`HiddenFramesAreDiscardedAcrossAcquireAndSubmit` 分别在真实取图和真实提交后隐藏、恢复窗口，检查旧代未送显且新代正常呈现。
@@ -105,7 +106,7 @@ CTest 以测试套件为单位登记离线用例，统一标记 `unit_tests`，�
 按[根项目构建说明](../README.md#构建)启用 `BUILD_TESTING`，指定与静态 CRT 匹配的 `GTest_DIR`。以下命令按用例名选择相关验证。
 
 ```powershell
-$b = "build/msvc-vulkan-release"
+$b = "build/release"
 cmake --build $b --target unit_tests
 & "$b/test/unit_tests.exe" "--gtest_filter=Wg2Layout.Window*:Wg2Core.DynamicBinding*:Wg2P0.VirtualList*:Wg2P3.*"
 & "$b/test/unit_tests.exe" "--gtest_filter=Wg2PostNative.*:Wg2Acceptance.*"

@@ -32,7 +32,7 @@ inline int runSmoke(GalleryHandle main, InspectorHandle inspector) {
 	auto& menu = view.menu().root;
 	if (book.pageCount() != count || book.nav().pageCount() != count) {
 		std::cerr << "[gallery] unexpected page count\n";
-		main.requestClose();
+		main.close();
 		Mk::engine().run();
 		return 2;
 	}
@@ -79,7 +79,7 @@ inline int runSmoke(GalleryHandle main, InspectorHandle inspector) {
 		++frame;
 		if (!inspector) {
 			check(false, "inspector released early");
-			main.requestClose();
+			main.close();
 			return;
 		}
 		if (frame <= count) {
@@ -106,7 +106,7 @@ inline int runSmoke(GalleryHandle main, InspectorHandle inspector) {
 			check(!light() && view.menu().darkActive, "dark theme");
 			check(inspectorLight && inspectorDark, "inspector theme");
 			inspector.get()->state.volume = 0.25f;
-			inspector.requestClose();
+			inspector.close();
 			break;
 		case 9:
 			check(!inspector.getWindow()->visible(), "close hides inspector");

@@ -28,32 +28,18 @@ set(MKUI_MODULE_FILES
     modules/engine.cppm
     modules/window.cppm)
 
-set(MKUI_IMPL_SOURCES
-    src/backend_core.cpp src/backend_draw.cpp src/backend_input.cpp
-    src/backend_items.cpp src/backend_scope.cpp src/backend_widgets.cpp
-    src/canvas.cpp src/controls_composite_local.cpp src/controls_container_local.cpp
-    src/controls_display_local.cpp src/controls_dock_local.cpp src/controls_input_local.cpp
-    src/fonts.cpp src/models.cpp src/platform_impl.cpp src/style.cpp src/texture.cpp
-    src/ui_queue.cpp src/widget_support.cpp src/window_impl.cpp src/engine.cpp src/window_registry.cpp)
+# 仅公开接口参与安装，新增私有实现单元由源码目录自动收集。
+file(GLOB MKUI_IMPL_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
-add_library(imgui_mk STATIC)
-target_sources(imgui_mk
-    PUBLIC
-        FILE_SET api TYPE CXX_MODULES
-        BASE_DIRS modules
-        FILES ${MKUI_MODULE_FILES}
-    PRIVATE
-        ${MKUI_IMPL_SOURCES})
-
-set_target_properties(imgui_mk PROPERTIES
-    CXX_SCAN_FOR_MODULES ON
-    EXPORT_NAME mkui)
-
+add_library(imgui_mk STATIC ${MKUI_IMPL_SOURCES})
+add_library(Mk::mkui ALIAS imgui_mk)
+target_sources(imgui_mk PUBLIC
+    FILE_SET api TYPE CXX_MODULES BASE_DIRS modules FILES ${MKUI_MODULE_FILES})
+set_target_properties(imgui_mk PROPERTIES EXPORT_NAME mkui)
 target_compile_features(imgui_mk PUBLIC cxx_std_23)
+target_link_libraries(imgui_mk PRIVATE imgui SDL3::SDL3-static Vulkan::Vulkan)
+mkui_intellisense(imgui_mk)
 
-target_link_libraries(imgui_mk PRIVATE imgui ${MKUI_NATIVE_LIBS})
-target_sources(imgui_mk PRIVATE src/platform_sdl3.cpp src/renderer_vulkan.cpp
-    src/vulkan_device.cpp src/vulkan_swapchain.cpp src/frame_packet.cpp src/vulkan_recorder.cpp)
 target_include_directories(imgui_mk PRIVATE "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>")
 foreach(stage vert frag)
     set(shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui.${stage}")
@@ -69,7 +55,5 @@ endif()
 
 # 头文件含中文与 windows.h 宏：把编译要求传递给包消费者
 if (MSVC)
-    target_compile_options(imgui_mk PUBLIC /utf-8 /Zc:preprocessor /DNOMINMAX /D_USE_MATH_DEFINES)
+    target_compile_options(imgui_mk INTERFACE /utf-8 /Zc:preprocessor /DNOMINMAX /D_USE_MATH_DEFINES)
 endif()
-
-message(STATUS "mkui: C++23 modules (${CMAKE_CXX_COMPILER_ID}), ${CMAKE_GENERATOR}")

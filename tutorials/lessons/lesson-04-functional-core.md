@@ -13,15 +13,16 @@ namespace AudioUI {
         return column("root"_id).children(
             sliderF("volume"_id), checkBox("mute"_id));
     }
-    using View = decltype(layout())::View;
 }
 
 struct Audio {
     float volume = 0.6f;
     bool mute = false;
-    AudioUI::View window;
+    static constexpr auto title = "Audio";
+    Mk::View<Audio> window;
+    auto layout() { return AudioUI::layout(); }
 
-    explicit Audio(Mk::window& win) : window(win.mountLayout(AudioUI::layout())) {
+    void init() {
         using namespace Mk::ui;
         window["volume"_id].name = "音量";
         window["volume"_id].value = &volume;

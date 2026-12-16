@@ -138,10 +138,10 @@ struct DemoRegion {
 inline auto frameLayout() {
 	using namespace Mk::ui;
 	return column("page"_id).margin(0).spacing(8).children(
-		component("head"_id, [] { return Heading{}; }),
-		component("demo"_id, [] { return DemoRegion{}; }),
+		customWidget("head"_id, [] { return Heading{}; }),
+		customWidget("demo"_id, [] { return DemoRegion{}; }),
 		separatorText("codeTitle"_id),
-		component("code"_id, [] { return CodeBlock{}; }));
+		customWidget("code"_id, [] { return CodeBlock{}; }));
 }
 
 struct PageFrame {

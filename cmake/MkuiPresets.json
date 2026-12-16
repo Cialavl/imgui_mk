@@ -1,0 +1,24 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "mkui-release",
+            "hidden": true,
+            "generator": "Ninja",
+            "architecture": { "value": "x64", "strategy": "external" },
+            "binaryDir": "${sourceDir}/out/build/release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_STANDARD": "23",
+                "MKUI_STATIC_RUNTIME": true,
+                "MKUI_INTELLISENSE": true,
+                "SDL3_DIR": "C:/Cpp_Libs/mt/lib/Release/SDL3/cmake",
+                "SDL3_ROOT": "C:/Cpp_Libs/mt/lib/Release/SDL3",
+                "Vulkan_ROOT": "C:/VulkanSDK/1.4.363.1"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "mkui-build", "hidden": true, "jobs": 16 }
+    ]
+}

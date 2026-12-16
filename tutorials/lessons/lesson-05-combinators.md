@@ -32,11 +32,10 @@ namespace OptionsUI {
             indent("ind"_id, label("il"_id, "缩进文本")),
             ellipsisLabel("path"_id));
     }
-    using View = decltype(layout())::View;
 }
 ```
 
-在构造函数中把可见性连接到业务状态。
+在 `init()` 中把可见性连接到业务状态。
 
 ```cpp
 using namespace Mk::ui;

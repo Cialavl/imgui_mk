@@ -127,7 +127,7 @@ struct BasicSubWindowStorage<Id, R, std::tuple<Bases...>, Children...> : Bases..
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -255,7 +255,7 @@ struct BasicTabStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -536,7 +536,7 @@ struct BasicTabBarStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	static consteval std::size_t childIndex() { return detail::childIndexById<Key, Children...>(); }
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		constexpr std::size_t idx = childIndex<First>();
@@ -725,7 +725,7 @@ struct Collapsing<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	}
 
 	template<FixedString Key>
-	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::widgetRef(at<Key>()); }
+	constexpr decltype(auto) operator[](IdTag<Key>) & { return detail::accessNode(at<Key>()); }
 	template<FixedString First, FixedString... Rest>
 	constexpr decltype(auto) at() & {
 		static_assert(fixed_equal<Child::id, First>(), "wg2: Collapsing child id mismatch");
@@ -792,7 +792,7 @@ template<FixedString Id, class Child, class R, class... Bases>
 struct Card<Id, Child, R, std::tuple<Bases...>> : Bases... {
 	template<FixedString Key> decltype(auto) operator[](IdTag<Key>) & {
 		static_assert(detail::childIdMatches<Child, Key>(), "MKUI: no such child");
-		return detail::widgetRef(child);
+		return detail::accessNode(child);
 	}
 	static constexpr auto id = Id;
 
@@ -1563,7 +1563,7 @@ public:
 	}
 
 private:
-	friend class Mk::window;
+	friend class Mk::WindowCore;
 	struct Delivery {
 		std::atomic_bool done{}, retry{};
 		Result result;

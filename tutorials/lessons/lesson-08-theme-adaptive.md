@@ -30,7 +30,7 @@ setDefaultTheme(scaledForMonitor(t));
 
 ## §8.2 运行时换肤
 
-每个原生宿主有独立的渲染上下文。构造函数接收 `Mk::window& win`，用 `auto& mainWindow = win;` 取得窗口引用。内嵌窗共享宿主的上下文。
+每个原生宿主有独立的渲染上下文。在 `init()` 中用 `auto& mainWindow = window.host();` 取得本窗的宿主接口。内嵌窗共享宿主的上下文。
 
 ```cpp
 // 本窗口换肤：字体不动，几何按当前生效字号推导

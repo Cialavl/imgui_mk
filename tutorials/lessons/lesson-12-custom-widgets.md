@@ -1,7 +1,7 @@
 # 第 12 课：扩展你自己的 wg2 控件
 
 配套程序：`modules/lesson12.cppm` + `src/tutorial12_custom.cpp`，构建目标 `tutorial12`。
-wg2 自定义控件就是满足 `StaticWidget` concept 的普通 struct。布局中的 `component` 为每个位置提供独立工厂。
+wg2 自定义控件就是满足 `StaticWidget` concept 的普通 struct。布局中的 `customWidget` 为每个位置提供独立工厂。
 
 ## 12.1 控件协议
 
@@ -58,21 +58,20 @@ void draw(const Rect& r) {
 
 ## 12.2 放入静态树
 
-用 `component` 将位置 ID 和工厂交给布局。工厂在挂载时调用一次。组件可以有构造参数，也可以禁止复制和移动。
+用 `customWidget` 将位置 ID 和工厂交给布局。工厂在挂载时调用一次。组件可以有构造参数，也可以禁止复制和移动。
 
 ```cpp
 namespace BadgeUI {
     auto layout() {
         using namespace Mk::ui;
         return column("root"_id).children(
-            component("badge"_id, [] { return BadgeRow{}; }),
+            customWidget("badge"_id, [] { return BadgeRow{}; }),
             button("ok"_id, "确定"));
     }
-    using View = decltype(layout())::View;
 }
 ```
 
-屏幕保存 `BadgeUI::View window`。挂载后可用 `window["badge"_id].text.text = "就绪"` 修改徽标文字。组件内部手工持有的子节点应通过 `visitChildren` 公开，见[配套模块](../modules/lesson12.cppm)。
+屏幕保存 `Mk::View<BadgeScreen> window`。挂载后可用 `window["badge"_id].text.text = "就绪"` 修改徽标文字。组件内部手工持有的子节点应通过 `visitChildren` 公开，见[配套模块](../modules/lesson12.cppm)。
 
 ## 12.3 动态包装
 
@@ -109,10 +108,10 @@ struct Details {
 };
 ```
 
-将 `component("details"_id, [] { return Details{}; })` 放进窗口布局后，可写 `window["details"_id]["value"_id].text = "完成";`。需要自行计算子控件矩形时，参考 [layout.cppm](../../imgui_mk/modules/layout.cppm) 中的行列布局实现。
+将 `customWidget("details"_id, [] { return Details{}; })` 放进窗口布局后，可写 `window["details"_id]["value"_id].text = "完成";`。需要自行计算子控件矩形时，参考 [layout.cppm](../../imgui_mk/modules/layout.cppm) 中的行列布局实现。
 
 ## 练习
 
 实现一个 `StatusDot` 控件：根据 `float*` 显示红/黄/绿三种颜色；
 要求 `hint()` 固定一个圆点尺寸，`draw()` 用 `Canvas::window()` 画圆，
-通过 `component` 把它放进 `row`，与 `label` 并排。
+通过 `customWidget` 把它放进 `row`，与 `label` 并排。
