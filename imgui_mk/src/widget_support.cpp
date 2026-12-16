@@ -8,6 +8,7 @@ import :types;
 import :backend;
 import :style;
 import :widget;
+import :layout;
 
 namespace Mk::wg2::detail {
 
@@ -142,6 +143,98 @@ float frameWidthFor(float totalW, std::string_view name) {
 	const float lw = name.empty() ? 0.0f : cachedTextSize(name).x + ImGui::GetStyle().ItemInnerSpacing.x;
 	const float w = totalW - lw;
 	return w > 0.0f ? w : totalW;
+}
+
+// ============ 可选的单帧布局诊断 ============
+namespace {
+Rect intersection(Rect a, Rect b) {
+	const float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
+	return {x, y, std::max(0.f, std::min(a.x + a.w, b.x + b.w) - x),
+		std::max(0.f, std::min(a.y + a.h, b.y + b.h) - y)};
+}
+
+Size outside(Rect r, Rect bounds) {
+	return {std::max({0.f, bounds.x - r.x, r.x + r.w - bounds.x - bounds.w}),
+		std::max({0.f, bounds.y - r.y, r.y + r.h - bounds.y - bounds.h})};
+}
+}
+
+void TraceNode::begin(std::string_view name, LayoutRole role, const Rect& bounds, const Chrome& st) {
+	auto& data = *trace;
+	LayoutRecord record;
+	record.parent = data.current;
+	record.role = role;
+	if (record.parent != noLayoutNode) record.path = data.frame.records[record.parent].path;
+	record.path += '/';
+	if (name.empty()) record.path += std::to_string(ImGui::GetID("##node"));
+	else record.path += name;
+	const auto pos = ImGui::GetCursorScreenPos();
+	record.allocated = {pos.x, pos.y, bounds.w, bounds.h};
+	const auto clip = ImGui::GetCurrentWindow()->ClipRect;
+	record.clip = {clip.Min.x, clip.Min.y, clip.GetWidth(), clip.GetHeight()};
+	record.fontSize = ImGui::GetFontSize();
+	if (auto it = data.measured.find(&st); it != data.measured.end()) record.measured = it->second;
+	const auto constraints = makeLayoutItemCore({}, {}, 0, st.sizeOrEmpty(), true);
+	record.minimum = {constraints.mn, std::max(constraints.crossFixed, constraints.crossMin)};
+	previousItem = ImGui::GetItemID();
+	enabled = !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+	requireText = st.sizeOrEmpty().requireFullText;
+	data.frame.records.push_back(std::move(record));
+	data.current = data.frame.records.size() - 1;
+	owner = &data;
+}
+
+void TraceNode::end(const ItemState& item) {
+	auto& frame = owner->frame;
+	const auto index = owner->current;
+	auto& record = frame.records[index];
+	const auto role = record.role;
+	// 只有已知提交一个原生项的控件可读取最后一项。组合控件由子节点分别报告。
+	if (!record.replayed && (role == LayoutRole::Button || role == LayoutRole::Field)
+		&& item.id && item.id != previousItem) {
+		record.submitted = item.rect;
+		if (enabled) record.hit = intersection(item.rect, record.clip);
+	} else if (!record.replayed && role == LayoutRole::Text) {
+		record.submitted = item.rect;
+	}
+	if (requireText && record.measured) {
+		const Size missing{std::max(0.f, record.measured->w - record.allocated.w),
+			std::max(0.f, record.measured->h - record.allocated.h)};
+		if (missing.w > .01f || missing.h > .01f)
+			frame.issues.push_back({LayoutIssueKind::TextTruncated, index, noLayoutNode, missing});
+	}
+	if (!record.submitted || role == LayoutRole::Surface || role == LayoutRole::Text) return;
+	auto excess = outside(*record.submitted, record.allocated);
+	// 后端可能按像素取整。滚动视口的裁剪不改变原始分配范围。
+	if (excess.w > .5f || excess.h > .5f)
+		frame.issues.push_back({LayoutIssueKind::Overflow, index, noLayoutNode, excess});
+}
+
+void LayoutTrace::deficit(Size amount) {
+	if (amount.w > .01f || amount.h > .01f)
+		frame.issues.push_back({LayoutIssueKind::MinimumExceeded, current, noLayoutNode, amount});
+}
+
+void LayoutTrace::finish(bool outline) {
+	std::unordered_map<std::size_t, std::vector<std::size_t>> siblings;
+	for (std::size_t i = 0; i < frame.records.size(); ++i) {
+		const auto& node = frame.records[i];
+		if (outline && node.clip.w > 0 && node.clip.h > 0) {
+			const auto r = node.clip;
+			ImGui::GetForegroundDrawList()->AddRect({r.x, r.y}, {r.x + r.w, r.y + r.h}, 0x90ffb240);
+		}
+		if (!node.hit || node.parent == noLayoutNode) continue;
+		const auto parent = frame.records[node.parent].role;
+		if (parent != LayoutRole::Row && parent != LayoutRole::Column &&
+			parent != LayoutRole::Grid && parent != LayoutRole::Wrap) continue;
+		auto& group = siblings[node.parent];
+		for (const auto j : group) {
+			const auto shared = intersection(*node.hit, *frame.records[j].hit);
+			if (shared.w > .5f && shared.h > .5f)
+				frame.issues.push_back({LayoutIssueKind::HitConflict, i, j, {shared.w, shared.h}});
+		}
+		group.push_back(i);
+	}
 }
 
 // ============ item 状态捕获 ============

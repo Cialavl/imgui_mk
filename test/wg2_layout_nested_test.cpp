@@ -49,6 +49,7 @@ TEST(Wg2Layout, SubWindowPadsItsChild) {
 	Harness h;
 	SubWindow<Id("sub"), RectProbe<Id("inner")>> sub;
 	sub.idname = "sub-win";
+	sub.at<"inner">().h = 10.f;
 	sub.height = 60.0f;
 	sub.border = true;
 
@@ -102,6 +103,7 @@ TEST(Wg2Layout, CollapsingAndTreeIndentTheirChildren) {
 	tree.title = "Node";
 	tree.defaultOpen = true;
 	tree.at<Id("tp")>().h = 10.0f;
+	tree.at<"tp">().w = 30.f;
 
 	h.inFrame([&] {
 		EXPECT_GT(coll.hint(Size{200.0f, 0.0f}).h, 10.0f);   // 含表头

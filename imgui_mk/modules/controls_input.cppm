@@ -40,6 +40,7 @@ struct CheckBox;
 
 template<FixedString Id, class R, class... Bases>
 struct CheckBox<Id, R, std::tuple<Bases...>> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Field;
 	static constexpr auto id = Id;
 
 	void bindProperties(detail::PropertyLink link) { link(name, checked); }
@@ -71,6 +72,7 @@ struct InputText;
 
 template<FixedString Id, std::size_t N, class R, class... Bases>
 struct InputText<Id, N, R, std::tuple<Bases...>> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Field;
 	static_assert(N > 0);
 	static constexpr auto id = Id;
 
@@ -118,6 +120,7 @@ struct InputTextString;
 
 template<FixedString Id, class R, class... Bases>
 struct InputTextString<Id, R, std::tuple<Bases...>> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Field;
 	static constexpr auto id = Id;
 
 	void bindProperties(detail::PropertyLink link) { link(name, placeholder, text, flags); }
@@ -171,6 +174,7 @@ struct InputTextMultiline;
 
 template<FixedString Id, std::size_t N, class R, class... Bases>
 struct InputTextMultiline<Id, N, R, std::tuple<Bases...>> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Field;
 	static_assert(N > 0);
 	static constexpr auto id = Id;
 
@@ -551,6 +555,7 @@ struct Combo;
 
 template<FixedString Id, class R, class... Bases>
 struct Combo<Id, R, std::tuple<Bases...>> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Field;
 	static constexpr auto id = Id;
 	void bindProperties(detail::PropertyLink link) { link(name, current, items, count, popupMaxHeightInItems); }
 	Property<std::string, Dirty::Paint> name;

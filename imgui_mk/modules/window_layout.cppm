@@ -497,6 +497,15 @@ inline Rect WindowLayoutEngine::draw(const Rect& available, BorrowedWidget fill)
 	struct Guard { State& s; ~Guard() { s.finish(); } } guard{s};
 	LayoutScope scope;
 	const auto strategy = s.strategy;
+	TraceNode windowNode;
+	if (trace) {
+		const auto cursor = backend::GetCursorPos();
+		backend::SetCursorPos({available.x, available.y});
+		const auto role = strategy == Strategy::Row ? LayoutRole::Row
+			: strategy == Strategy::Column ? LayoutRole::Column : LayoutRole::Overlay;
+		windowNode.begin("@window", role, available, Chrome{});
+		backend::SetCursorPos(cursor);
+	}
 	s.available = available;
 	const float width = std::max(0.0f, available.w);
 	const float height = std::max(0.0f, available.h);
@@ -563,8 +572,11 @@ inline Rect WindowLayoutEngine::draw(const Rect& available, BorrowedWidget fill)
 		}
 		const std::size_t solveCount = s.solveItems.size();
 		const float mainSize = column ? contentSize.h : contentSize.w;
+		const float budget = column ? height - s.padding.top - s.padding.bottom
+			: width - s.padding.left - s.padding.right;
 		const float gaps = solveCount > 1 ? spacing * static_cast<float>(solveCount - 1) : 0.0f;
-		const auto tracks = s.tracks.solve(s.solveItems, std::max(0.0f, mainSize - gaps));
+		const auto tracks = s.tracks.solve(s.solveItems, budget - gaps);
+		if (trace) trace->deficit(column ? Size{0, s.tracks.deficit()} : Size{s.tracks.deficit(), 0});
 		float mainPos = column ? s.content.y : s.content.x;
 		for (std::size_t k = 0; k < solveCount; ++k) {
 			const std::size_t i = s.solveMap[k];
@@ -572,7 +584,8 @@ inline Rect WindowLayoutEngine::draw(const Rect& available, BorrowedWidget fill)
 			const LayoutItem& item = s.solveItems[k];
 			float length = tracks[k];
 			if (solveCount == 1) {
-				length = item.hasFixed || item.hasPref ? item.hint : std::clamp(mainSize, item.mn, item.mx);
+				length = item.hasFixed || item.hasPref ? std::min(item.hint, tracks[k])
+					: std::clamp(mainSize, item.mn, item.mx);
 			}
 			const Axis& crossAxis = column ? entry.placement.horizontal : entry.placement.vertical;
 			const Align crossAlign = column ? entry.placement.alignX : entry.placement.alignY;

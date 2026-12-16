@@ -120,6 +120,17 @@ struct OwnedWindow;
 enum class CloseAction { Close, Hide, Reject };
 enum class PresentMode { Fifo, Mailbox, Immediate, Unknown };
 
+struct ScalePolicy {
+	bool followDpi = true;
+	bool scaleWithWindow = false;
+	float designFontSize = 16.f;
+	float userScale = 1.f;
+};
+
+struct ClientSizeLimits {
+	ClientPixels requested{}, effective{}, available{};
+};
+
 struct WindowHooks {
 	std::function<CloseAction()> closeRequest;
 	std::function<void()> show, hide, closing;
@@ -232,6 +243,11 @@ class window final {
 		void setFontLoader(std::function<bool(float)> loader);
 		void setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSource> sources);
 		void setAutoScaleFont(bool on);
+		void setScalePolicy(ScalePolicy);
+		std::optional<ScalePolicy> scalePolicy() const;
+		void setMinimumClientSize(ClientPixels);
+		ClientSizeLimits clientSizeLimits() const;
+		void subscribeLayout(const wg2::LayoutToken&);
 		void addFrameFn(std::function<void()> fn);
 		std::uint32_t dialogHost() const;
 		void addFileWatcher(std::weak_ptr<std::function<void()>> watcher);
@@ -379,7 +395,7 @@ public:
 
 	// —— 运行时字号自适应 API ——
 
-	// 显式换字号：把该字号记为新的设计基线并立即生效（几何等比联动）。
+	// rescale 指定下一帧的有效像素字号。显式策略下反算 userScale，不叠乘当前 DPI。
 	// 动态图集按需栅格化，换字号不再重建图集；任意时机可调（含 UI 回调内），下一帧生效
 	void rescale(float fontSize);
 	void resetFontSize();
@@ -388,6 +404,14 @@ public:
 	//   跨屏拖动/系统缩放变化：字号与窗口尺寸同步重标定；
 	//   窗口尺寸变化：按「比例 = min(宽/构造宽, 高/构造高)」无级缩放（0.70~1.60）
 	void setAutoScaleFont(bool on) { if (m_Impl) m_Impl->setAutoScaleFont(on); }
+
+	// 显式策略按窗口设置。再次调用 setAutoScaleFont 回到旧接口。
+	void setScalePolicy(ScalePolicy policy) { m_Impl->setScalePolicy(policy); }
+	std::optional<ScalePolicy> scalePolicy() const { return m_Impl->scalePolicy(); }
+	void setMinimumClientSize(ClientPixels value) { m_Impl->setMinimumClientSize(value); }
+	void clearMinimumClientSize() { setMinimumClientSize({}); }
+	ClientPixels minimumClientSize() const { return clientSizeLimits().requested; }
+	ClientSizeLimits clientSizeLimits() const { return m_Impl->clientSizeLimits(); }
 
 	// 自定义字体装入链（字号 → 装入字体，返回是否成功）。设置后立即重装一次字体集（替换初始默认链）。
 	// loader 须在调用方保持有效；之后重装字体都走它
@@ -416,6 +440,14 @@ public:
 	void addShortcut(wg2::Key key, std::function<void()> fn,
 		bool ctrl = false, bool shift = false, bool alt = false) {
 		if (m_Impl) m_Impl->addShortcut(key, std::move(fn), ctrl, shift, alt);
+	}
+
+	// 订阅每个已完成的布局帧；释放最后一个令牌取消订阅。
+	[[nodiscard]] wg2::LayoutToken onLayoutIssue(wg2::LayoutCallback callback, bool outline = false) {
+		if (!callback) return {};
+		auto token = std::make_shared<wg2::LayoutSubscription>(std::move(callback), outline);
+		m_Impl->subscribeLayout(token);
+		return token;
 	}
 
 	// 每帧逻辑：引擎在 user UI 之前分发（布局之前执行 → 本帧几何用得到新状态）。

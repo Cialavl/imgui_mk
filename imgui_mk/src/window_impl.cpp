@@ -234,6 +234,11 @@ struct window::Impl::State {
 	int m_LastViewportW{}, m_LastViewportH{};
 	float m_PendingScale = 0.0f;              // >0：contentScale 回调置位，帧内安全处理
 	float m_PendingRescale = -1.0f;           // >0：显式请求字号（帧内安全时机执行）
+	std::vector<std::weak_ptr<const wg2::LayoutSubscription>> m_LayoutObservers;
+	std::optional<ScalePolicy> m_ScalePolicy;
+	ClientSizeLimits m_Limits;
+	ClientPixels m_AppliedUnits{};
+	bool m_LimitDirty{};
 	bool m_AutoScaleFont = false;             // 自适应总开关（跨屏 DPI + 尺寸比例）
 	unsigned long long m_FrameIndex = 0;      // 已渲染帧数（1 起）
 	std::function<bool(float)> m_FontLoader;  // 字号 → 装入字体；空 = 默认 CJK 链
@@ -491,6 +496,14 @@ struct window::Impl::State {
 		}
 		m_LastViewportW = w;
 		m_LastViewportH = h;
+		if (m_ScalePolicy) {
+			auto& p = *m_ScalePolicy;
+			const float base = p.designFontSize * (p.followDpi ? m_ContentScale : 1.f)
+				* (p.scaleWithWindow ? sizeRatio(w, h) : 1.f);
+			if (m_PendingRescale > 0.f) p.userScale = std::exchange(m_PendingRescale, -1.f) / base;
+			applyFontSize(base * p.userScale);
+			return;
+		}
 		if (!m_AutoScaleFont && m_PendingRescale <= 0.f) return;
 		const float factor = m_ContentScale * sizeRatio(w, h);
 		if (m_PendingRescale > 0.f) m_BaseFontSize = std::exchange(m_PendingRescale, -1.f) / factor;
@@ -571,6 +584,44 @@ struct window::Impl::State {
 		m_StatCacheMiss = 0;
 	}
 
+	// SDL 窗口坐标与帧缓冲像素可能不同。下限向上取整，工作区扣除实际边框。
+	void applyClientMinimum() {
+		if (!m_Handle || m_Dock) return;
+		const auto flags = SDL_GetWindowFlags(m_Handle);
+		if (flags & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED | SDL_WINDOW_FULLSCREEN)) {
+			m_LimitDirty = true;
+			return;
+		}
+		const float density = SDL_GetWindowPixelDensity(m_Handle);
+		SDL_Rect area{};
+		if (density <= 0 || !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(m_Handle), &area)) {
+			m_LimitDirty = true;
+			return;
+		}
+		int top{}, left{}, bottom{}, right{};
+		SDL_GetWindowBordersSize(m_Handle, &top, &left, &bottom, &right);
+		const ClientPixels usable{std::max(1, area.w - left - right), std::max(1, area.h - top - bottom)};
+		const auto units = [density](int px, int fallback, int limit) {
+			return px ? int(std::clamp(std::ceil(px / density), 1.f, float(limit))) : std::min(fallback, limit);
+		};
+		const auto requested = m_Limits.requested;
+		const ClientPixels value{units(requested.width, 100, usable.width), units(requested.height, 60, usable.height)};
+		auto pixels = [density](ClientPixels size) {
+			return ClientPixels{int(std::lround(size.width * density)), int(std::lround(size.height * density))};
+		};
+		m_Limits.available = pixels(usable);
+		if (value != m_AppliedUnits) {
+			if (!SDL_SetWindowMinimumSize(m_Handle, value.width, value.height))
+				throw std::runtime_error(SDL_GetError());
+			m_AppliedUnits = value;
+		}
+		m_Limits.effective = pixels(value);
+		int w{}, h{};
+		if (platform::size(m_Handle, &w, &h) && (w < value.width || h < value.height))
+			platform::setSize(m_Handle, std::max(w, value.width), std::max(h, value.height));
+		m_LimitDirty = false;
+	}
+
 	// ============ 建窗（window 构造调用）============
 	// 原生后端初始化失败时保持无效状态（m_Handle == nullptr），
 	// 由调用方用 window::valid() 判断并安全早退。
@@ -594,7 +645,8 @@ struct window::Impl::State {
 		}
 		const auto native = m_StatsOn ? wg2::backend::Now() : 0;
 		m_Acquired = true;
-		SDL_SetWindowMinimumSize(m_Handle, 100, 60);
+		if (this != &logical) m_Limits.requested = logical.m_Limits.requested;
+		applyClientMinimum();
 		if (auto* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(m_Handle)); mode && mode->refresh_rate > 0)
 			m_FrameLimitFps = mode->refresh_rate;
 		if(const char* env = std::getenv("MKUI_FRAME_LIMIT")) {   // 压测/对比：覆盖帧率上限
@@ -679,6 +731,8 @@ struct window::Impl::State {
 		using std::swap;
 		swap(m_Handle, other.m_Handle);
 		swap(m_NextLayout, other.m_NextLayout);
+		swap(m_AppliedUnits, other.m_AppliedUnits);
+		m_LimitDirty = true;
 		swap(m_Acquired, other.m_Acquired);
 		swap(m_ImGuiContext, other.m_ImGuiContext);
 		swap(m_GlyphRanges, other.m_GlyphRanges);
@@ -867,6 +921,7 @@ struct window::Impl::State {
 		}
 		if (!m_Handle) return;
 		if (std::exchange(m_Events->dirty, false)) wake();
+		if (std::exchange(m_Events->displayChanged, false)) m_LimitDirty = true;
 		if (m_Events->inputAt) {
 			if (!m_InputAt) {
 				m_InputAt = m_Events->inputAt;
@@ -882,7 +937,7 @@ struct window::Impl::State {
 		}
 		const float scale = mkui_native::platformCalls.scale(m_Handle);
 		if (scale > 0) {
-			if (scale != m_ContentScale && scale != m_PendingScale) wake();
+			if (scale != m_ContentScale && scale != m_PendingScale) { m_LimitDirty = true; wake(); }
 			m_PendingScale = scale == m_ContentScale ? 0.f : scale;
 		}
 		int pw{}, ph{};
@@ -1080,6 +1135,30 @@ struct window::Impl::State {
 	}
 
 	void drawContent(wg2::Rect rect) {
+		// 内嵌窗口也隔离诊断域。订阅令牌失效后不保留帧数据。
+		std::erase_if(m_LayoutObservers, [](const auto& observer) { return observer.expired(); });
+		if (m_LayoutObservers.empty()) {
+			wg2::detail::TraceScope scope(nullptr);
+			drawContentBody(rect);
+			return;
+		}
+		const auto subscribers = m_LayoutObservers;
+		wg2::detail::LayoutTrace trace;
+		trace.frame.window = m_Logical->id();
+		trace.frame.frame = ImGui::GetFrameCount();
+		{
+			wg2::detail::TraceScope scope(&trace);
+			drawContentBody(rect);
+		}
+		trace.finish(std::ranges::any_of(subscribers, [](const auto& weak) {
+			auto sub = weak.lock();
+			return sub && sub->outline;
+		}));
+		for (const auto& weak : subscribers)
+			if (auto sub = weak.lock()) sub->callback(trace.frame);
+	}
+
+	void drawContentBody(wg2::Rect rect) {
 		mkui_native::DomainScope domain(m_Logical);
 		const auto now = wg2::backend::Now();
 		if (!m_Dock || now >= m_NextUpdate) {
@@ -1337,6 +1416,7 @@ void window::Impl::create(window& w, std::string_view title, const std::shared_p
 		parent->activateContext();
 	} else {
 		const auto options = std::get<Floating>(placement);
+		s.m_Limits.requested = options.minimum;
 		s.create(s, title, options.width, options.height);
 		s.m_Modal = options.modalWindow;
 		if (s.m_Handle && options.centered && parent) s.centerOnParent();
@@ -1684,6 +1764,7 @@ bool window::Impl::dispatchPostedTasks() {
 void window::Impl::render() {
 	// 在下一帧读取像素尺寸之前应用回调内的请求，避免用旧尺寸发布一帧。
 	if (auto layout = std::exchange(m_State->m_NextLayout, {})) restoreLayout(*layout);
+	if (m_State->m_LimitDirty) m_State->applyClientMinimum();
 	m_State->render();
 }
 
@@ -1869,7 +1950,44 @@ void window::Impl::setFontFallbacks(wg2::FontRole role, std::vector<wg2::FontSou
 }
 
 // 自适应总开关（默认关，测试保持确定性）
-void window::Impl::setAutoScaleFont(bool on) { m_State->m_AutoScaleFont = on; }
+void window::Impl::subscribeLayout(const wg2::LayoutToken& token) {
+	m_State->m_LayoutObservers.push_back(token);
+	m_State->wake();
+}
+
+void window::Impl::setAutoScaleFont(bool on) {
+	auto& s = *m_State;
+	if (s.m_ScalePolicy) {
+		if (on) s.requestRescale(s.m_TargetFontSize);
+		s.m_ScalePolicy.reset();
+	}
+	s.m_AutoScaleFont = on;
+	s.wake();
+}
+
+void window::Impl::setScalePolicy(ScalePolicy policy) {
+	if (!(policy.designFontSize > 0 && policy.userScale > 0)
+		|| !std::isfinite(policy.designFontSize * policy.userScale))
+		throw std::invalid_argument("MKUI: invalid scale policy");
+	m_State->m_ScalePolicy = policy;
+	m_State->m_PendingRescale = -1;
+	m_State->wake();
+}
+
+std::optional<ScalePolicy> window::Impl::scalePolicy() const { return m_State->m_ScalePolicy; }
+
+void window::Impl::setMinimumClientSize(ClientPixels value) {
+	if (value.width < 0 || value.height < 0)
+		throw std::invalid_argument("MKUI: negative client minimum");
+	auto& s = *m_State;
+	if (s.m_Dock) throw std::logic_error("MKUI: embedded panel has no native client area");
+	s.m_Limits.requested = value;
+	s.m_LimitDirty = true;
+	if (!s.m_InFrame) s.applyClientMinimum();
+	s.wake();
+}
+
+ClientSizeLimits window::Impl::clientSizeLimits() const { return m_State->m_Limits; }
 
 // 每帧逻辑：引擎在 user UI 之前分发（布局之前执行 → 本帧几何用得到新状态）
 void window::Impl::addFrameFn(std::function<void()> fn) {
@@ -1982,8 +2100,11 @@ void window::Impl::restoreLayout(const WindowLayout& l, std::string_view display
 	if (SDL_GetWindowFlags(handle) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(handle);
 	const auto started = m_State->m_StatsOn ? wg2::backend::Now() : 0;
 	int w{}, h{}, x{}, y{};
-	if (!platform::size(handle, &w, &h) || w != l.width || h != l.height)
-		platform::setSize(handle, l.width, l.height);
+	m_State->applyClientMinimum();
+	const auto min = m_State->m_AppliedUnits;
+	const int width = std::max(min.width, l.width), height = std::max(min.height, l.height);
+	if (!platform::size(handle, &w, &h) || w != width || h != height)
+		platform::setSize(handle, width, height);
 	if (!m_State->restoreDisplay(display, l)) {
 		if (!layoutReachable(l)) centerOnPrimaryMonitor();
 		else if (!SDL_GetWindowPosition(handle, &x, &y) || x != l.x || y != l.y)

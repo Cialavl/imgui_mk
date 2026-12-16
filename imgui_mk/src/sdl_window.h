@@ -9,7 +9,7 @@
 namespace mkui_native {
 struct SdlEvents {
 	ImGuiContext* context{};
-	bool blocked{}, resetInput{}, close{}, dirty{};
+	bool blocked{}, resetInput{}, close{}, dirty{}, displayChanged{};
 	double inputAt{}, dispatchAt{};
 	std::vector<std::string> files;
 	std::vector<std::vector<std::string>> drops;

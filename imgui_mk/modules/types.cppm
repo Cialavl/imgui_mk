@@ -48,13 +48,21 @@ struct Embedded {
 	}
 };
 
+// 原生客户区物理像素，不含标题和边框。
+struct ClientPixels {
+	int width{}, height{};
+	bool operator==(const ClientPixels&) const = default;
+};
+
 struct Floating {
 	int width = 960, height = 640;
 	bool centered{}, modalWindow{};
+	ClientPixels minimum{};
+	Floating& minimumClientSize(ClientPixels value) { minimum = value; return *this; }
 	Floating& size(int w, int h) { width = w; height = h; return *this; }
 	Floating& center() { centered = true; return *this; }
 	Floating& modal() { modalWindow = true; return *this; }
-	bool valid() const { return width > 0 && height > 0; }
+	bool valid() const { return width > 0 && height > 0 && minimum.width >= 0 && minimum.height >= 0; }
 };
 
 enum class Dirty : std::uint8_t { None = 0, Measure = 1, Layout = 2, MeasureLayout = 3, Paint = 4, Structure = 8 };
@@ -402,6 +410,8 @@ struct SizeOverrides {
 	float maxWEm = -1.0f, maxHEm = -1.0f;
 	float prefWEm = -1.0f, prefHEm = -1.0f;
 	float fixedWEm = -1.0f, fixedHEm = -1.0f;
+	int shrinkPriority{};   // 同一主轴上，数值大的先收缩
+	bool requireFullText{}; // 诊断时检查文案是否完整
 };
 
 // ============ 控件样式覆盖 ============
@@ -846,6 +856,7 @@ struct LayoutItem {
 	float crossMax = 1.0e9f;
 	float crossFixed = -1.0f;
 	bool hasFixed = false;   // 该轴显式固定尺寸覆盖
+	int shrinkPriority{};
 	bool hasPref = false;    // 该轴显式首选尺寸覆盖
 };
 

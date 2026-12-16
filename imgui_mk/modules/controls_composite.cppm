@@ -289,6 +289,7 @@ struct BasicMenuBarStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicMenuBarStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr bool independentSurface = true;
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
@@ -344,6 +345,7 @@ struct BasicPopupStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicPopupStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr bool independentSurface = true;
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;
@@ -431,6 +433,7 @@ struct BasicPopupModalStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicPopupModalStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr bool independentSurface = true;
 	static constexpr auto id = Id;
 
 	std::tuple<Children...> children;

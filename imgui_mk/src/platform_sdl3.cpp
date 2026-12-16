@@ -76,6 +76,10 @@ void route(SDL_Window* window, SDL_Event& event) {
 		(event.type >= SDL_EVENT_DROP_FILE && event.type <= SDL_EVENT_DROP_COMPLETE))) return;
 	auto* previous = ImGui::GetCurrentContext();
 	ImGui::SetCurrentContext(sink->context);
+	if ((event.type >= SDL_EVENT_DISPLAY_FIRST && event.type <= SDL_EVENT_DISPLAY_LAST)
+		|| event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED
+		|| event.type == SDL_EVENT_WINDOW_RESTORED || event.type == SDL_EVENT_WINDOW_SHOWN)
+		sink->displayChanged = true;
 	switch (event.type) {
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED: sink->close = true; break;
 	case SDL_EVENT_DROP_BEGIN: sink->files.clear(); break;

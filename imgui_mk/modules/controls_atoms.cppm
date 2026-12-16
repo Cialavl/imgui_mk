@@ -13,6 +13,7 @@ export namespace Mk::wg2 {
 
 template<FixedString Id, class R = void>
 struct Label : public WidgetResource<R> {
+	static constexpr auto layoutRole = LayoutRole::Text;
 	static constexpr auto id = Id;
 
 	Property<std::string, Dirty::Measure> text;
@@ -76,6 +77,7 @@ struct ButtonAction : std::function<void()> {
 template<FixedString Id, class Click = std::function<void()>, class R = void>
 requires std::invocable<Click&>
 struct Button : public WidgetResource<R> {
+	static constexpr auto layoutRole = LayoutRole::Button;
 	static constexpr auto id = Id;
 
 	Property<std::string, Dirty::Measure> label;
@@ -89,7 +91,7 @@ struct Button : public WidgetResource<R> {
 
 
 	Size hint(const Size&) const {
-		const Vec2 s = detail::cachedTextSize(label);
+		const Vec2 s = detail::cachedTextSize(label, true);
 		const backend::StyleSnapshot st = backend::Style();
 		return Size{
 			s.x + st.framePadding.x * 2.0f,
@@ -104,9 +106,12 @@ struct Button : public WidgetResource<R> {
 		// 一个固定 120×36 的按钮在整个可见矩形内都能点击（含文字右侧留白）；
 		// 自然尺寸按钮即使布局给了剩余空间也维持原有绘制/点击尺寸。
 		const detail::SizeAuthority authority = detail::drawSizeAuthority();
-		const Vec2 size{
-			authority.width && r.w > 0.0f ? r.w : 0.0f,
-			authority.height && r.h > 0.0f ? r.h : 0.0f};
+		Vec2 size{}; // 菜单等流式上下文由后端决定自然尺寸。
+		if (r.w > 0 && r.h > 0) {
+			const auto natural = hint({});
+			size.x = authority.width ? r.w : std::min(r.w, natural.w);
+			size.y = authority.height ? r.h : std::min(r.h, natural.h);
+		}
 		if (!backend::Button(label, size)) return;
 		if constexpr (requires { onClick == nullptr; }) {
 			if (onClick == nullptr) return;
@@ -177,6 +182,7 @@ struct InvisibleButton;
 
 template<FixedString Id, class R, class... Bases>
 struct InvisibleButton<Id, R, std::tuple<Bases...>> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Button;
 	static constexpr auto id = Id;
 	void bindProperties(detail::PropertyLink link) { link(idname, size, flags); }
 	Property<std::string, Dirty::Paint> idname;

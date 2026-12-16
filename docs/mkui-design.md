@@ -1036,6 +1036,32 @@ struct DynamicStorage {
 
 **【约定】** `Axis::start(d)` 从起端留 d，`end(d)` 从末端留 d，`center()` 居中，`between(a,b)` 使用扣除两端后的跨度。固定或最大尺寸造成留白时按轴对齐。普通自然尺寸按钮拿到富余空间时不扩大点击范围。显式 `120 × 36` 按钮的文字外留白同样可点击。
 
+#### 空间不足时的分配
+
+普通矩形布局在每层用分配范围裁剪绘制和新按下命中。零宽或零高释放失效输入，不提交正文。独立弹窗、菜单栏和工具提示拥有自己的绘制区域。菜单内的流式控件继续按原生自然大小提交。
+
+`Mk::wg2::setShrinkPriority(child, priority)` 只影响当前行或列的主轴。数值大的组先缩，组内按可缩容量同比例收缩，默认值为 0。`setStretch` 只决定增加空间时的分配。最小尺寸和不可收缩项仍放不下时，`row.mainAxisDeficit()` 或 `column.mainAxisDeficit()` 返回最近一次求解的缺口，包含间距和边距。容器裁剪越界内容，应用根据需要选择滚动、精简或重排。
+
+~~~cpp
+using namespace Mk::wg2;
+setSizeOverrides(wave, {.minHEm = 1.5f, .prefHEm = 7.f, .shrinkPriority = 1});
+auto split = responsiveSplit(bounds, list, detail, {
+    .gap = 12, .firstFraction = .56f, .firstStackedFraction = .48f,
+    .firstMinimum = {320, 120}, .secondMinimum = {280, 180}});
+layout(list, split.first);
+layout(detail, split.second);
+~~~
+
+两栏最小宽度与间距之和等于可用宽度时仍横排。`firstHint`、`secondHint` 是按实际分配宽度取得的测量结果，`deficit` 给出无法满足的下限。函数只测量与分配，应用可以独立判断详情密度，继续绘制同一对子项。测量回调应无副作用。
+
+#### 按窗口检查布局
+
+保存 `auto token = host.onLayoutIssue(callback, true)` 的返回值可同时接收帧记录并显示边框，省略第二个参数只接收记录。`token.reset()` 释放最后一个令牌后取消订阅。UI 线程在每次布局完成后将 `const Mk::wg2::LayoutFrame&` 交给回调，跨回调使用时复制所需字段。
+
+- `records` 使用 ImGui 屏幕坐标，按父索引和控件路径定位，包含有效字号、分配与裁剪范围、可取得的测量、提交和命中矩形。未知值为空。缓存回放用 `replayed` 标识。
+- `issues` 用 `node` 和可选的 `sibling` 索引本帧记录，缺省索引为 `noLayoutNode`。`excess.w/h` 表示相应轴的超出量。同层冲突检查针对行、列、网格和换行中已知的交互范围。叠放与锚点允许重叠。
+- 为必读文案设置 `SizeOverrides::requireFullText`，允许省略的文案保持默认值。自绘控件可在绘制期间调用 `reportLayoutItem(body, hit)` 主动上报屏幕坐标的主体和有效命中区域。静态 ID 只用结构名称，避免将业务正文和文件路径作为标识。
+
 ### 7.2 内嵌子窗口
 
 **【设计】** 内嵌窗口拥有自己的逻辑 ID、业务实例、控件、消息队列和焦点范围。父窗口负责供给矩形。内嵌窗口与宿主共享原生窗口、图形表面、交换链和绘制上下文。多个内嵌窗口的 ImGui 标识用各自稳定的逻辑身份隔离。
@@ -1083,6 +1109,18 @@ SDL 窗口 ID → 有效原生宿主及代次 → 选择绘制上下文
 - 同时仅有一个文本输入所有者。组合输入、候选区域、剪贴板和提交文本随焦点路由。内嵌坐标累加到宿主再转换到平台要求的坐标，缩放只执行一次。输入法启停由平台适配层统一负责。
 - 布局用逻辑尺寸，交换链用实际 framebuffer 像素尺寸。跨屏时更新字号、字体版本、测量、裁剪与像素尺寸，不重复乘 DPI。记录路由 ID 和时间，诊断日志不保留输入正文。
 - 文件选择回调复制结果，区分成功、取消和错误，通过目标发送端投递。窗口关闭后迟到结果失效。系统窗口操作使用平台实现提供的有效宿主。
+
+#### 独立控制缩放和客户区下限
+
+~~~cpp
+host.setScalePolicy({.followDpi = true, .scaleWithWindow = false,
+                     .designFontSize = 16.f, .userScale = 1.25f});
+host.setMinimumClientSize({800, 720});
+~~~
+
+显式策略按设计字号、用户比例、启用的所在显示器 DPI 比例和窗口尺寸比例相乘。不要预乘主屏比例。上例在 150% 显示器上为 30 px，拖动窗口保持 30 px。`rescale(px)` 指定目标有效字号，在帧边界按当前比例反算用户缩放。`scalePolicy()` 返回当前显式策略，旧接口 `setAutoScaleFont` 恢复原有联动开关。
+
+`Mk::Floating{}.minimumClientSize({800, 720})` 可在建窗时声明下限。原生窗口的 `minimumClientSize()` 返回请求的物理像素，标题栏和边框另计。`clientSizeLimits()` 同时返回已应用的 `effective` 与工作区内可用的 `available`。换算到 SDL 窗口坐标时向上取整，超过可用工作区时限制到实际容量。回调内修改在下一帧生效，最大化和最小化时等恢复普通窗口再应用。`clearMinimumClientSize()` 清除显式约束，恢复原生后端默认的 100 × 60 窗口单位。内嵌面板使用布局约束。
 
 <a id="docking"></a>
 

@@ -138,6 +138,7 @@ inline LayoutItem makeLayoutItemCore(const Size& hs, const Policy& p, float stre
 
 	const Policy::Kind kind = axis ? p.h : p.v;
 	it.stretch = stretch;
+	it.shrinkPriority = ov.shrinkPriority;
 	it.canGrow = p.canGrow(kind) || it.stretch > 0.0f;
 	it.canShrink = p.canShrink(kind);
 	it.wantsExpand = p.wantsExpand(kind) || it.stretch > 0.0f;
@@ -179,22 +180,43 @@ std::size_t collectItems(const std::tuple<Cs...>& children, bool axis, float cro
 }
 
 // 行列求解器：接受任意连续容器（静态容器用栈数组、窗口用自己的缓冲区）。
-inline void solveRow(std::span<const LayoutItem> items, std::size_t count, float room,
+inline float solveRow(std::span<const LayoutItem> items, std::size_t count, float room,
 	std::span<float> out) {
-	double used = 0, capacity = 0;
+	double used = 0;
+	int priority = std::numeric_limits<int>::min();
 	for (std::size_t i = 0; i < count; ++i) {
 		const auto& item = items[i];
 		out[i] = std::clamp(item.hint, item.mn, item.mx);
 		used += out[i];
-		if (item.canShrink) capacity += out[i] - item.mn;
+		if (item.canShrink) priority = std::max(priority, item.shrinkPriority);
 	}
 	if (used > room) {
-		if (!capacity) return;
-		const double ratio = std::min(1.0, (used - room) / capacity);
-		for (std::size_t i = 0; i < count; ++i)
-			if (items[i].canShrink)
-				out[i] = std::max(items[i].mn, float(out[i] - (out[i] - items[i].mn) * ratio));
-		return;
+		double deficit = used - room;
+		// 默认单组仍按容量同比例扣减。无需排序或改变绘制顺序。
+		while (deficit > 0) {
+			double capacity = 0;
+			int next = std::numeric_limits<int>::min();
+			bool more = false;
+			for (std::size_t i = 0; i < count; ++i) {
+				const auto& item = items[i];
+				if (!item.canShrink) continue;
+				if (item.shrinkPriority == priority) capacity += out[i] - item.mn;
+				if (item.shrinkPriority < priority) {
+					next = std::max(next, item.shrinkPriority);
+					more = true;
+				}
+			}
+			if (capacity > 0) {
+				const double ratio = std::min(1.0, deficit / capacity);
+				for (std::size_t i = 0; i < count; ++i)
+					if (items[i].canShrink && items[i].shrinkPriority == priority)
+						out[i] = std::max(items[i].mn, float(out[i] - (out[i] - items[i].mn) * ratio));
+				deficit -= capacity;
+			}
+			if (!more) break;
+			priority = next;
+		}
+		return float(std::max(0.0, deficit));
 	}
 
 	// 每轮耗尽余量或至少有一个条目触顶，触顶项不再参与下一轮分配。
@@ -223,19 +245,22 @@ inline void solveRow(std::span<const LayoutItem> items, std::size_t count, float
 			remaining = excess;
 		}
 	}
+	return 0.f;
 }
 
 // 输入按值比较，包含动态测量、可见项顺序与主轴约束。命中时仍提交所有交互项。
 class TrackCache {
 	std::vector<LayoutItem> previous_;
 	std::vector<float> tracks_;
-	float room_ = -1;
+	float room_ = 0;
+	float deficit_{};
 public:
+	float deficit() const { return deficit_; }
 	std::span<const float> solve(std::span<const LayoutItem> items, float room) {
 		if (room != room_ || !std::ranges::equal(items, previous_)) {
 			tracks_.resize(items.size());
 			previous_.assign(items.begin(), items.end());
-			solveRow(items, items.size(), room, tracks_);
+			deficit_ = solveRow(items, items.size(), room, tracks_);
 			room_ = room;
 		}
 		return tracks_;
@@ -300,15 +325,6 @@ inline Size flowChildrenHint(const Tuple& children, const Size& avail) {
 // 布局算法借用节点地址。窗口槽独占根的存储，读区结束后才允许释放。
 // 控件状态仍保存在控件自身的 ChromeSlot 里，地址稳定，因此身份独立于数组下标。
 namespace detail {
-template<class W, class F>
-void visitChildren(W& node, F fn) {
-	if constexpr (requires { node.visitChildren(fn); }) node.visitChildren(fn);
-	else if constexpr (requires { std::tuple_size<decltype(node.children)>::value; })
-		std::apply([&](auto&... child) { (fn(child), ...); }, node.children);
-	else if constexpr (requires { widgetRef(node.child).chromeSlot; }) fn(node.child);
-	else if constexpr (requires { widgetRef(node.root).chromeSlot; }) fn(node.root);
-}
-
 // 挂载失败时只撤回成功登记的链接。卸载无需再次调用业务访问函数。
 struct TreeBinding {
 	struct Entry { void* object; void (*release)(void*) noexcept; Chrome* chrome{}; };
@@ -433,6 +449,7 @@ struct BasicVBoxStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicVBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Column;
 	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
@@ -473,7 +490,8 @@ struct BasicVBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 		const std::size_t n = detail::collectItems(children, false, innerW, items, included.data());
 		// 子项之间还要插入 sp 间距：先扣掉再求解，否则最后一子项整体溢出 (n-1)*sp
 		const float gaps = n > 1 ? sp * static_cast<float>(n - 1) : 0.0f;
-		const auto tracks = trackCache.solve(std::span(items).first(n), std::max(0.0f, innerH - gaps));
+		const auto tracks = trackCache.solve(std::span(items).first(n), r.h - 2 * my - gaps);
+		if (detail::trace) detail::trace->deficit({0, trackCache.deficit()});
 
 		std::size_t vi = 0;
 		float y = r.y + my;
@@ -536,6 +554,7 @@ struct BasicVBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 	detail::TrackCache trackCache;
+	float mainAxisDeficit() const { return trackCache.deficit(); }
 };
 
 template<FixedString Id, class R, class... Children>
@@ -544,6 +563,45 @@ using BasicVBox = BasicVBoxStorage<Id, R, detail::ResourceBases<R>, Children...>
 template<FixedString Id, class... Children>
 using VBox = BasicVBox<Id, void, Children...>;
 
+// 只求解，不重建控件。宽度决定方向，分配宽度后才测量所需高度。
+struct SplitOptions {
+	float gap{};
+	float firstFraction = .5f, firstStackedFraction = .5f;
+	Size firstMinimum{}, secondMinimum{};
+};
+
+struct SplitResult {
+	bool horizontal{};
+	Rect first{}, second{};
+	Size firstHint{}, secondHint{};
+	Size deficit{}; // 显式下限仍放不下，调用者可据此选择滚动或单栏切换。
+};
+
+template<class A, class B>
+SplitResult responsiveSplit(Rect r, const A& first, const B& second, SplitOptions options = {}) {
+	const float gap = std::max(0.f, options.gap);
+	const auto minimum = [](const auto& child, Size requested) {
+		const auto item = detail::makeLayoutItemCore({}, policyOf(child), 0,
+			widgetChrome(child).sizeOrEmpty(), true);
+		return Size{std::max(requested.w, item.mn),
+			std::max(requested.h, std::max(item.crossFixed, item.crossMin))};
+	};
+	const Size a = minimum(first, options.firstMinimum), b = minimum(second, options.secondMinimum);
+	const bool horizontal = r.w >= a.w + gap + b.w;
+	const float room = std::max(0.f, (horizontal ? r.w : r.h) - gap);
+	const float low = horizontal ? a.w : a.h;
+	const float high = room - (horizontal ? b.w : b.h);
+	const float portion = room * std::clamp(horizontal ? options.firstFraction : options.firstStackedFraction, 0.f, 1.f);
+	const float extent = high >= low ? std::clamp(portion, low, high) : portion;
+	const float width = std::max(0.f, r.w), height = std::max(0.f, r.h);
+	const Rect x{r.x, r.y, horizontal ? extent : width, horizontal ? height : extent};
+	const Rect y = horizontal ? Rect{r.x + extent + gap, r.y, room - extent, height}
+		: Rect{r.x, r.y + extent + gap, width, room - extent};
+	const Size deficit{std::max(0.f, std::max(a.w, b.w) - width),
+		std::max(0.f, (horizontal ? std::max(a.h, b.h) : a.h + gap + b.h) - height)};
+	return {horizontal, x, y, hintOf(first, {x.w, 0}), hintOf(second, {y.w, 0}), deficit};
+}
+
 // ============ 水平盒 ============
 
 template<FixedString Id, class R, class Bases, class... Children>
@@ -551,6 +609,7 @@ struct BasicHBoxStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicHBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Row;
 	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
@@ -591,7 +650,8 @@ struct BasicHBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 		const std::size_t n = detail::collectItems(children, true, innerH, items, included.data());
 		// 同上：列间距先扣除，避免末列被挤出容器右缘
 		const float gaps = n > 1 ? sp * static_cast<float>(n - 1) : 0.0f;
-		const auto tracks = trackCache.solve(std::span(items).first(n), std::max(0.0f, innerW - gaps));
+		const auto tracks = trackCache.solve(std::span(items).first(n), r.w - 2 * mx - gaps);
+		if (detail::trace) detail::trace->deficit({trackCache.deficit(), 0});
 
 		std::size_t vi = 0;
 		float x = r.x + mx;
@@ -654,6 +714,7 @@ struct BasicHBoxStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
 	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
 	detail::TrackCache trackCache;
+	float mainAxisDeficit() const { return trackCache.deficit(); }
 };
 
 template<FixedString Id, class R, class... Children>
@@ -712,6 +773,7 @@ struct BasicGridStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicGridStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Grid;
 	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
@@ -758,8 +820,7 @@ public:
 			const auto row = index / grid.cols;
 			const auto col = index % grid.cols;
 			const auto x = r.x + mx + float(col) * (grid.width + grid.gapX);
-			if (grid.width > 0.f) drawWidget(child, {x, y, grid.width, rows[row]});
-			else widgetChrome(child).releaseSubtree();
+			drawWidget(child, {x, y, grid.width, rows[row]});
 			if (++index % grid.cols == 0) y += rows[row] + grid.gapY;
 		};
 		std::apply([&](auto&... child) { (drawCell(child), ...); }, children);
@@ -818,6 +879,7 @@ struct BasicWrapStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicWrapStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Wrap;
 	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
@@ -942,6 +1004,7 @@ struct BasicOverlayStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicOverlayStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Overlay;
 	bool stableHint() const { return true; }
 	static constexpr auto id = Id;
 
@@ -1776,6 +1839,7 @@ struct BasicWindowMenuBarStorage;
 
 template<FixedString Id, class R, class... Bases, class... Children>
 struct BasicWindowMenuBarStorage<Id, R, std::tuple<Bases...>, Children...> : Bases... {
+	static constexpr bool independentSurface = true;
 	static constexpr auto id = Id;
 	std::tuple<Children...> children;
 
@@ -1818,6 +1882,7 @@ struct RichTooltip;
 
 template<FixedString Id, class Child, class R, class... Bases>
 struct RichTooltip<Id, Child, R, std::tuple<Bases...>> : Bases... {
+	static constexpr bool independentSurface = true;
 	static constexpr auto id = Id;
 	Child child;
 	void bindProperties(detail::PropertyLink link) { link(forPreviousItem, when); }

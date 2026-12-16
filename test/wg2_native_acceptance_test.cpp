@@ -632,6 +632,113 @@ TEST(Wg2Acceptance, ScaleTransitionsAndExplicitSizeUseOneDpiFactor) {
 	EXPECT_EQ(tick, 23);
 }
 
+TEST(Wg2Acceptance, IndependentDpiAndClientLimits) {
+	Probe probe;
+	Probe::scale = 1;
+	auto main = Mk::engine().create<Panel>("main", 400, 300);
+	auto other = Mk::engine().create<Panel>("other", 440, 320);
+	auto& w = *main.getWindow();
+	auto& tool = *other.getWindow();
+	w.setMinimumClientSize({800,720});
+	w.setScalePolicy({.designFontSize=16});
+	int received{};
+	auto token = w.onLayoutIssue([&](const LayoutFrame& frame) {
+		EXPECT_EQ(frame.window, main.id());
+		EXPECT_GT(frame.frame, 0u);
+		EXPECT_FALSE(frame.records.empty());
+		++received;
+	}, true);
+	tool.setScalePolicy({.followDpi=false, .designFontSize=18});
+	w.setContinuousRendering(true);
+	tool.setContinuousRendering(true);
+	int tick{};
+	auto check = [&](float expected) { EXPECT_NEAR(w.fontSize(), expected, .05f); };
+	auto checkLimit = [&] {
+		auto limits = w.clientSizeLimits();
+		auto size = w.layoutState();
+		EXPECT_GE(size.width, limits.effective.width);
+		EXPECT_GE(size.height, limits.effective.height);
+		EXPECT_LE(limits.effective.height, limits.available.height);
+		EXPECT_LE(limits.effective.width, limits.available.width);
+	};
+	w.onFrame([&] {
+		switch (++tick) {
+		case 2: {
+			check(16); checkLimit();
+			const auto hwnd = reinterpret_cast<HWND>(w.nativeWindowHandle());
+			RECT outer{}, client{};
+			EXPECT_TRUE(GetWindowRect(hwnd, &outer));
+			EXPECT_TRUE(GetClientRect(hwnd, &client));
+			const int dx = outer.right - outer.left - client.right, dy = outer.bottom - outer.top - client.bottom;
+			MINMAXINFO tracking{};
+			SendMessageW(hwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&tracking));
+			const auto limit = w.clientSizeLimits().effective;
+			EXPECT_GE(tracking.ptMinTrackSize.x - dx, limit.width);
+			EXPECT_GE(tracking.ptMinTrackSize.y - dy, limit.height);
+			EXPECT_TRUE(SetWindowPos(hwnd, nullptr, 0, 0, 700 + dx, 600 + dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+			EXPECT_TRUE(GetClientRect(hwnd, &client));
+			EXPECT_GE(client.right, limit.width);
+			EXPECT_GE(client.bottom, limit.height);
+			Probe::scale = 1.5f; break;
+		}
+		case 5: EXPECT_EQ(received, 4); token.reset(); check(24); w.restoreLayout({120,100,1100,850}); break;
+		case 6: {
+			auto saved = w.layoutState();
+			saved.maximized = true;
+			w.restoreLayout(saved);
+			break;
+		}
+		case 8: {
+			check(24);
+			EXPECT_TRUE(IsZoomed(reinterpret_cast<HWND>(w.nativeWindowHandle())));
+			w.setMinimumClientSize({850,730});
+			ShowWindow(reinterpret_cast<HWND>(tool.nativeWindowHandle()), SW_MINIMIZE);
+			tool.setMinimumClientSize({550,390});
+			break;
+		}
+		case 9:
+			EXPECT_TRUE(IsZoomed(reinterpret_cast<HWND>(w.nativeWindowHandle())));
+			EXPECT_TRUE(IsIconic(reinterpret_cast<HWND>(tool.nativeWindowHandle())));
+			ShowWindow(reinterpret_cast<HWND>(tool.nativeWindowHandle()), SW_RESTORE);
+			w.restoreLayout({120,100,900,760});
+			break;
+		case 10: check(24); Probe::scale = 2; break;
+		case 11:
+			check(32);
+			EXPECT_GE(tool.layoutState().width, 550);
+			tool.clearMinimumClientSize();
+			Probe::scale = 1;
+			break;
+		case 14: check(16); Probe::scale = 1.5f; w.restoreLayout({120,100,700,600}); break;
+		case 17:
+			check(24); checkLimit();
+			w.setScalePolicy({.designFontSize=16, .userScale=1.25f});
+			w.setMinimumClientSize({1000,900});
+			EXPECT_EQ(w.minimumClientSize(), (Mk::ClientPixels{1000,900}));
+			break;
+		case 18: check(30); checkLimit(); break;
+		case 20: Probe::scale = 2; break;
+		case 23:
+			check(40); EXPECT_NEAR(tool.fontSize(), 18.f, .05f);
+			EXPECT_EQ(tool.minimumClientSize(), Mk::ClientPixels{});
+			w.rescale(32); w.setMinimumClientSize({65536,65536}); break;
+		case 26:
+			check(32); EXPECT_EQ(w.clientSizeLimits().effective, w.clientSizeLimits().available);
+			w.clearMinimumClientSize(); Probe::scale = 1;
+			w.restoreLayout({100,100,500,360}); break;
+		case 29:
+			check(16); EXPECT_EQ(w.minimumClientSize(), Mk::ClientPixels{});
+			EXPECT_EQ(w.layoutState().width, 500);
+			other.requestClose(); main.requestClose(); break;
+		}
+	});
+	other.show();
+	main.show();
+	Mk::engine().run();
+	EXPECT_EQ(tick, 29);
+	EXPECT_EQ(received, 4);
+}
+
 struct Editor {
 	decltype(Mk::ui::widget<InputText<"editor", 80>>())::View inputView;
 	InputText<"editor", 80>& input;

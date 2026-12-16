@@ -101,7 +101,7 @@ TEST(Wg2Component, SizeHelperSettersApplyToLayout) {
 	row.marginX = 0.0f;
 	row.marginY = 0.0f;
 	row.spacing = 0.0f;
-	setFixedSize(row.at<Id("wide")>(), 30.0f, 0.0f);     // 宽度固定 30
+	setFixedSize(row.at<Id("wide")>(), 30.0f, 10.0f);     // 宽度固定 30
 
 	h.inFrame([&] {
 		// 高度正好等于 hint 合计（20 + 15），避免富余高度被 canGrow 均分

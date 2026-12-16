@@ -12,6 +12,80 @@ import :style;
 
 export namespace Mk::wg2 {
 
+// 诊断只在订阅的帧内收集。矩形统一为 ImGui 屏幕坐标；不可测数据保持空值。
+enum class LayoutRole { Custom, Row, Column, Grid, Wrap, Overlay, Text, Button, Field, Surface };
+enum class LayoutIssueKind { MinimumExceeded, Overflow, HitConflict, TextTruncated };
+inline constexpr std::size_t noLayoutNode = std::size_t(-1);
+
+struct LayoutRecord {
+	std::string path;
+	std::size_t parent = noLayoutNode;
+	LayoutRole role{};
+	float fontSize{};
+	std::optional<Size> measured;
+	Size minimum{};
+	Rect allocated{}, clip{};
+	std::optional<Rect> submitted, hit;
+	bool replayed{};
+};
+
+struct LayoutIssue {
+	LayoutIssueKind kind{};
+	std::size_t node{}, sibling = noLayoutNode;
+	Size excess{};
+};
+
+struct LayoutFrame {
+	WindowId window{};
+	std::uint64_t frame{};
+	std::vector<LayoutRecord> records;
+	std::vector<LayoutIssue> issues;
+};
+
+namespace detail {
+struct LayoutTrace {
+	LayoutFrame frame;
+	std::unordered_map<const Chrome*, Size> measured;
+	std::size_t current = noLayoutNode;
+	void deficit(Size amount);
+	void finish(bool outline);
+};
+inline thread_local LayoutTrace* trace{};
+struct TraceNode {
+	LayoutTrace* owner{};
+	std::uint64_t previousItem{};
+	bool enabled{}, requireText{};
+	void begin(std::string_view name, LayoutRole role, const Rect& bounds, const Chrome& st);
+	void end(const ItemState& item);
+	~TraceNode() {
+		if (owner) owner->current = owner->frame.records[owner->current].parent;
+	}
+};
+struct TraceScope {
+	LayoutTrace* previous;
+	explicit TraceScope(LayoutTrace* next) : previous(std::exchange(trace, next)) {}
+	~TraceScope() { trace = previous; }
+	TraceScope(const TraceScope&) = delete;
+	TraceScope& operator=(const TraceScope&) = delete;
+};
+}
+
+// 自绘控件在 draw 中可上报屏幕坐标的主体和实际命中矩形。未上报时保持未知。
+inline void reportLayoutItem(Rect submitted, std::optional<Rect> hit = {}) {
+	auto* trace = detail::trace;
+	if (!trace || trace->current == noLayoutNode) return;
+	auto& record = trace->frame.records[trace->current];
+	record.submitted = submitted;
+	record.hit = hit;
+}
+
+using LayoutCallback = std::function<void(const LayoutFrame&)>;
+struct LayoutSubscription {
+	LayoutCallback callback;
+	bool outline{};
+};
+using LayoutToken = std::shared_ptr<const LayoutSubscription>;
+
 // ============ 后端辅助函数（实现：src/widget_support.cpp / src/canvas.cpp） ============
 
 namespace detail {
@@ -171,11 +245,13 @@ inline Size hintOf(const W& storage, const Size& avail) {
 		&& cache.avail.w == avail.w && cache.avail.h == avail.h) {
 		if (detail::layoutSample) ++detail::layoutSample->hits;
 		if (!cache.persistent) ++detail::dynamicReads;
+		if (detail::trace) detail::trace->measured[&st] = cache.size;
 		return cache.size;
 	}
 	if (detail::layoutSample) ++detail::layoutSample->measures;
 	const Size s = detail::hintOfUncached(w, avail);
 	cache.avail = avail;
+	if (detail::trace) detail::trace->measured[&st] = s;
 	cache.size = s;
 	cache.font = font;
 	cache.fontPx = fontPx;
@@ -254,6 +330,41 @@ inline std::uint64_t widgetCacheSignature(const W& w) {
 	else return 0;
 }
 
+template<class W, class F>
+void visitChildren(W& node, F fn) {
+	if constexpr (requires { node.visitChildren(fn); }) node.visitChildren(fn);
+	else if constexpr (requires { std::tuple_size<decltype(node.children)>::value; })
+		std::apply([&](auto&... child) { (fn(child), ...); }, node.children);
+	else if constexpr (requires { widgetRef(node.child).chromeSlot; }) fn(node.child);
+	else if constexpr (requires { widgetRef(node.root).chromeSlot; }) fn(node.root);
+}
+
+template<class W>
+void releaseEmpty(W& storage) {
+	auto& widget = widgetRef(storage);
+	auto& st = widgetChrome(widget);
+	if (st.owner) st.releaseSubtree();
+	else {
+		st.releaseInput();
+		visitChildren(widget, [](auto& child) {
+			if constexpr (requires { widgetRef(child).chromeSlot; }) releaseEmpty(child);
+		});
+	}
+}
+
+// ImGui 的窗口裁剪同时参与鼠标命中。仅压绘制列表的裁剪栈无法限制点击。
+struct AllocationClip {
+	bool active;
+	AllocationClip(bool bounded, const Rect& r) : active(bounded) {
+		if (!active) return;
+		const auto p = backend::GetCursorScreenPos();
+		backend::PushClipRect(p, {p.x + r.w, p.y + r.h}, true);
+	}
+	~AllocationClip() { if (active) backend::PopClipRect(); }
+	AllocationClip(const AllocationClip&) = delete;
+	AllocationClip& operator=(const AllocationClip&) = delete;
+};
+
 // 用户回调可修改 enabled 或提前退出。仅按进入时压入的状态退栈。
 struct WidgetScope {
 	bool disabled;
@@ -279,9 +390,16 @@ inline void drawWidget(W& storage, const Rect& r) {
 	auto& widget = detail::widgetRef(storage);
 	auto& st = widgetChrome(widget);
 	if (!st.owner) st.dirty = Dirty::None;
+	using Widget = std::remove_cvref_t<decltype(widget)>;
+	constexpr bool bounded = !requires { requires Widget::independentSurface; };
+	if (bounded && (r.w <= 0 || r.h <= 0)) {
+		detail::releaseEmpty(widget);
+		return;
+	}
 	detail::resetItemState(st);
 	if (!detail::renderableWith(widget, st)) return;
 	backend::SetCursorPos(Vec2{r.x, r.y});
+	detail::AllocationClip clip(bounded, r);
 	detail::WidgetScope widgetScope(widget, st.enabled);
 	if (r.w > 0.0f) backend::SetNextItemWidth(r.w);
 
@@ -291,6 +409,14 @@ inline void drawWidget(W& storage, const Rect& r) {
 	}
 
 	detail::StyleScope styleScope(st.styleOrEmpty());
+	detail::TraceNode diagnostic;
+	if (detail::trace) {
+		std::string_view name;
+		if constexpr (requires { Widget::id.data; }) name = {Widget::id.data, Widget::id.size};
+		LayoutRole role = bounded ? LayoutRole::Custom : LayoutRole::Surface;
+		if constexpr (requires { Widget::layoutRole; }) role = Widget::layoutRole;
+		diagnostic.begin(name, role, r, st);
+	}
 	// 尺寸权威：继承调用方（窗口/布局）声明的显式轴，并合并控件自身的尺寸覆盖；
 	// 只看本控件自己的绘制，子控件各自重新计算（drawWidget 递归时再叠加）。
 	const detail::SizeAuthority inheritedAuthority = detail::drawSizeAuthority();
@@ -307,6 +433,8 @@ inline void drawWidget(W& storage, const Rect& r) {
 				detail::beginGeometryRecord(cache);
 				widget.draw(r);
 				detail::endGeometryRecord(cache, sig, r);
+			} else if (auto* trace = detail::trace) {
+				trace->frame.records[trace->current].replayed = true;
 			}
 		}
 		else {
@@ -321,6 +449,7 @@ inline void drawWidget(W& storage, const Rect& r) {
 	}
 
 	detail::captureItemState(st);
+	if (diagnostic.owner) diagnostic.end(st.item);
 	(void)styleScope;
 
 	detail::settleCursorBounds();
@@ -345,7 +474,7 @@ inline void drawFlow(W& storage) {
 		widget.draw(Rect{0.0f, 0.0f, 0.0f, 0.0f});
 	}
 	else if constexpr (requires { rootOf(widget); }) {
-		drawWidget(rootOf(widget), Rect{0.0f, 0.0f, 0.0f, 0.0f});
+		drawFlow(rootOf(widget));
 	}
 	detail::captureItemState(st);
 	detail::settleCursorBounds();
@@ -433,6 +562,14 @@ inline void setEnabled(W&& w, bool v) {
 	st.enabled = v;
 	if (!v) st.releaseSubtree();
 	st.invalidate(Dirty::Paint);
+}
+
+template<class W>
+requires StaticWidget<std::remove_cvref_t<W>>
+inline void setShrinkPriority(W&& w, int priority) {
+	auto size = widgetChrome(w).sizeOrEmpty();
+	size.shrinkPriority = priority;
+	setSizeOverrides(w, size);
 }
 
 template<class W>

@@ -105,6 +105,7 @@ TEST(Wg2Component, TreeAndCollapsingExposeNativeFlagsAndClosePointer) {
 	tree.defaultOpen = true;
 	tree.flags = treeflags::SpanAvailWidth;
 	tree.at<Id("tree-child")>().h = 10.0f;
+	tree.at<"tree-child">().w = 30.f;
 
 	bool visible = true;
 	Collapsing<Id("collapsing-flags"), RectProbe<Id("collapsing-child")>> collapsing;

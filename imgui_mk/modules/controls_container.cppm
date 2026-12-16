@@ -1348,6 +1348,7 @@ struct BasicConfirmDialog;
 
 template<class R, class... Bases>
 struct BasicConfirmDialog<R, std::tuple<Bases...>> : Bases... {
+	static constexpr bool independentSurface = true;
 	static constexpr auto id = Id("confirm");
 
 	void bindProperties(detail::PropertyLink link) { link(idname, title, text, okLabel, cancelLabel, open); }
@@ -1403,6 +1404,7 @@ struct BasicToastHost;
 
 template<class R, class... Bases>
 struct BasicToastHost<R, std::tuple<Bases...>> : Bases... {
+	static constexpr bool independentSurface = true;
 	static constexpr auto id = Id("toasts");
 
 	struct Item {
