@@ -412,6 +412,7 @@ struct SizeOverrides {
 	float fixedWEm = -1.0f, fixedHEm = -1.0f;
 	int shrinkPriority{};   // 同一主轴上，数值大的先收缩
 	bool requireFullText{}; // 诊断时检查文案是否完整
+	bool warnOnCompression{}; // 只提示自然尺寸被压缩，不参与求解
 };
 
 // ============ 控件样式覆盖 ============
@@ -516,6 +517,19 @@ public:
 	[[nodiscard]] T* get() const noexcept { return token_.expired() ? nullptr : node_; }
 };
 
+template<class T, Dirty Impact, class Editor> class Property;
+
+namespace detail {
+// 局部试算只覆盖测量读取。真实节点的版本、显隐、焦点和尺寸均不变。
+struct MeasureOverrides {
+	using Length = Property<float, Dirty::MeasureLayout, void>;
+	std::map<Chrome*, bool, std::less<>> visibility;
+	std::map<Chrome*, SizeOverrides, std::less<>> sizes;
+	std::map<Length*, float, std::less<>> lengths;
+};
+inline thread_local const MeasureOverrides* measuring{};
+}
+
 struct ChromeCold {
 	NodeLifetime lifetime;
 	mutable std::uint64_t visibilityEpoch{};
@@ -599,6 +613,10 @@ struct Chrome {
 		return *cold;
 	}
 	const SizeOverrides& sizeOrEmpty() const {
+		if (auto* plan = detail::measuring) {
+			auto it = plan->sizes.find(this);
+			if (it != plan->sizes.end()) return it->second;
+		}
 		static const SizeOverrides kEmpty{};
 		return cold ? cold->size : kEmpty;
 	}
@@ -711,8 +729,16 @@ public:
 		return *this;
 	}
 	std::uint64_t revision() const requires (Impact == Dirty::Structure) { return this->number; }
-	const T& get() const noexcept { return value_; }
-	operator const T&() const noexcept { return value_; }
+	const T& get() const noexcept {
+		if constexpr (std::is_same_v<Property, detail::MeasureOverrides::Length>) {
+			if (auto* plan = detail::measuring) {
+				auto it = plan->lengths.find(this);
+				if (it != plan->lengths.end()) return it->second;
+			}
+		}
+		return value_;
+	}
+	operator const T&() const noexcept { return get(); }
 	operator std::string_view() const requires std::same_as<T, std::string> { return value_; }
 	T operator->() const requires std::is_pointer_v<T> { return value_; }
 	explicit operator bool() const requires (!std::is_arithmetic_v<T> && !std::is_pointer_v<T>
@@ -724,11 +750,11 @@ public:
 		return std::invoke(value_, std::forward<Args>(args)...);
 	}
 	template<class U> requires (std::is_arithmetic_v<T> && std::is_arithmetic_v<U>)
-	bool operator==(U rhs) const { return value_ == rhs; }
+	bool operator==(U rhs) const { return get() == rhs; }
 	bool operator==(const char* rhs) const requires std::same_as<T, std::string> { return value_ == rhs; }
-	bool operator==(const T& rhs) const { return detail::sameValue(value_, rhs); }
+	bool operator==(const T& rhs) const { return detail::sameValue(get(), rhs); }
 	template<Dirty Other, class E>
-	bool operator==(const Property<T, Other, E>& rhs) const { return detail::sameValue(value_, rhs.get()); }
+	bool operator==(const Property<T, Other, E>& rhs) const { return detail::sameValue(get(), rhs.get()); }
 
 	// 字符串与集合只提供只读视图。批量修改先复制 get()，再一次性赋回。
 	auto c_str() const requires std::same_as<T, std::string> { return value_.c_str(); }
@@ -930,6 +956,15 @@ inline std::uint64_t& textMeasureMisses() { static std::uint64_t n = 0; return n
 } // namespace detail
 
 inline bool Chrome::shown() const {
+	if (auto* plan = detail::measuring) {
+		auto it = plan->visibility.find(this);
+		if (it != plan->visibility.end()) return it->second;
+		// 已在本轮求值的可见性继续沿用快照。单独试算不写入真实节点。
+		if (cold && cold->visibleFn) {
+			if (detail::g_LayoutDepth && cold->visibilityEpoch == detail::layoutEpoch()) return cold->visibility;
+			return cold->visibleFn();
+		}
+	}
 	if (!cold || !cold->visibleFn) return visible;
 	++detail::dynamicReads;
 	if (!detail::g_LayoutDepth) return cold->visibleFn();

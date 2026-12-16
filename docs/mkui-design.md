@@ -1054,13 +1054,58 @@ layout(detail, split.second);
 
 两栏最小宽度与间距之和等于可用宽度时仍横排。`firstHint`、`secondHint` 是按实际分配宽度取得的测量结果，`deficit` 给出无法满足的下限。函数只测量与分配，应用可以独立判断详情密度，继续绘制同一对子项。测量回调应无副作用。
 
+#### 按分栏实际宽度选择详情密度
+
+`Preferred` 默认允许沿主轴收缩到 0，`hint` 表示自然尺寸。若外层纵排压低操作行，内层横排的按钮也会变矮，`mainAxisDeficit() == 0` 只说明可缩容量足够。对必须保留高度的操作行明确指定 `minHEm`、`fixedH` 或不可缩策略。所有硬下限仍放不下时，应用需选择滚动或精简内容。
+
+`responsiveSplit` 先定方向和矩形。它返回的 `secondHint` 反映调用时的显隐和尺寸。此后要比较其他密度，可使用 `LayoutCandidate` 在同一个分配宽度上试算。下面假设 `info`、`wave` 位于 `detail` 的内容列 `fields` 中。
+
+~~~cpp
+using namespace Mk::wg2;
+auto split = responsiveSplit(bounds, list, detail, options);
+LayoutCandidate full, compact;
+full.setVisible(info, true);
+full.setLength(fields.spacing, 12);
+full.setSizeOverrides(wave, {.fixedHEm = 7});
+compact.setVisible(info, false);
+compact.setLength(fields.spacing, 6);
+compact.setSizeOverrides(wave, {.minHEm = 1.5f, .prefHEm = 4, .shrinkPriority = 1});
+
+const auto needed = full.measureAtWidth(detail, split.second.w);
+(needed.h <= split.second.h ? full : compact).apply();
+layout(list, split.first);
+layout(detail, split.second);
+~~~
+
+- `measureAtWidth(widget, width)` 返回当前内容的自然 `Size`。宽度须为非负有限值，传入真实分配宽度。测量卡片会包含卡片内外边距。子控件尺寸覆盖由其父容器计算，根本身的外部轨道约束仍由调用它的父级处理。
+- 方案保存节点、属性的借用地址。先完成挂载，再建立方案。静态树可重复使用方案，移动、替换或卸载节点前应丢弃对应方案。显隐有 `visibleFn` 控制的节点不能再由方案控制显隐。
+- `setLength` 支持 `Property<float, Dirty::MeasureLayout>`，例如容器的间距、边距和卡片内边距。每个候选都应明确写出随密度变化的字段，省略的字段沿用当前值。
+- 试算绕过正式布局的尺寸缓存，不提交图元、不改真实显隐、不释放焦点、不向帧诊断写入候选尺寸。自定义 `hint` 和可见性回调须无副作用，并通过 `shown()` 和属性读取候选值。在本帧进行试算前更新影响测量的业务数据。最终只对选中的方案调用一次 `apply()`，实际隐藏的子树会正常释放输入。
+- `setSizeOverrides` 整体替换尺寸和诊断设置。对已有样式，可用 `setFixedWidth(button, 120)`、`setFixedHeight(button, 36)`、`setRequireFullText(button)` 独立更新。单轴像素设置会清除同轴的固定 em 值。多项更新可用 `updateSizeOverrides(button, [](auto& s) { s.minHEm = 1.5f; s.shrinkPriority = 1; })`，校验通过后一次提交。
+
 #### 按窗口检查布局
 
 保存 `auto token = host.onLayoutIssue(callback, true)` 的返回值可同时接收帧记录并显示边框，省略第二个参数只接收记录。`token.reset()` 释放最后一个令牌后取消订阅。UI 线程在每次布局完成后将 `const Mk::wg2::LayoutFrame&` 交给回调，跨回调使用时复制所需字段。
 
 - `records` 使用 ImGui 屏幕坐标，按父索引和控件路径定位，包含有效字号、分配与裁剪范围、可取得的测量、提交和命中矩形。未知值为空。缓存回放用 `replayed` 标识。
 - `issues` 用 `node` 和可选的 `sibling` 索引本帧记录，缺省索引为 `noLayoutNode`。`excess.w/h` 表示相应轴的超出量。同层冲突检查针对行、列、网格和换行中已知的交互范围。叠放与锚点允许重叠。
-- 为必读文案设置 `SizeOverrides::requireFullText`，允许省略的文案保持默认值。自绘控件可在绘制期间调用 `reportLayoutItem(body, hit)` 主动上报屏幕坐标的主体和有效命中区域。静态 ID 只用结构名称，避免将业务正文和文件路径作为标识。
+- `setRequireFullText(button)` 启用必读文案检查。有测量值时比较分配宽高和测量宽高，任一轴不足超过 0.01 px 产生 `TextTruncated`。它只控制诊断，不能保证文本实际排下。
+- `setWarnOnCompression(button)` 显式开启自然尺寸警告，传 `false` 关闭。分配宽高比测量值少超过 0.5 px 时产生 `CompressedBelowHint`。也能定位直接布局的按钮和分到零尺寸的受检节点。若同一处已报告 `TextTruncated`，只保留该错误。用 `issue.severity() == LayoutSeverity::Warning` 区分警告与错误，允许缩小的波形可保持默认关闭。
+- 查看祖先布局缺口时，从目标记录按 `parent` 追溯到 `noLayoutNode`，并核对实际 `hit` 的宽高。未收集到的区域保持未知，空问题列表只表示已启用的检查通过。
+
+#### 自绘子项和裁剪
+
+单个自绘主体可以调用 `reportLayoutItem(body, hit)`，重复调用会覆盖同一条记录。多个子项在绘制时逐一调用 `reportLayoutPart`，会追加带父索引的 `LayoutRole::Part` 记录。使用稳定的局部结构名，避免写入用户正文、文件路径或其他隐私信息。以下矩形使用屏幕坐标，`natural` 为省略前测量的 `Size`。
+
+~~~cpp
+reportLayoutPart("title", titleBox, {.measured = natural, .requireFullText = true,
+    .requireUnclipped = true, .checkOverlap = true});
+reportLayoutPart("badge", badgeBox, {.hit = badgeBox, .checkOverlap = true});
+~~~
+
+子项主体和命中区超出父节点的分配范围会报告 `Overflow`。命中区按祖先和当前窗口 Canvas 裁剪后再检查同父级的 `HitConflict`。当两个子项都启用 `checkOverlap` 时，检查可见主体相交并报告 `PartOverlap`。装饰叠层可设 `allowOverlap` 排除相交检查。滚动区边缘通常允许裁剪，仅对需要完整显示的主体设置 `requireUnclipped`，裁剪损失超过 0.5 px 时报告 `Clipped`。在对应的 `pushClip` 和 `popClip` 之间上报。
+
+`reported` 表示该记录由应用主动上报。几何缓存命中时不执行自绘回调，父记录标记 `replayed`，不复制旧帧的子项或命中区。依赖动态文本或交互上报的控件应按需重新绘制。未订阅时上报入口不创建帧记录或路径。综合用法见[响应式布局示例](../examples/responsive_layout/main.cpp)。
 
 ### 7.2 内嵌子窗口
 
@@ -1119,6 +1164,8 @@ host.setMinimumClientSize({800, 720});
 ~~~
 
 显式策略按设计字号、用户比例、启用的所在显示器 DPI 比例和窗口尺寸比例相乘。不要预乘主屏比例。上例在 150% 显示器上为 30 px，拖动窗口保持 30 px。`rescale(px)` 指定目标有效字号，在帧边界按当前比例反算用户缩放。`scalePolicy()` 返回当前显式策略，旧接口 `setAutoScaleFont` 恢复原有联动开关。
+
+`Mk::Window<T>` 构造时同步装配控件并执行 `init()`。各浮窗可以独立设置策略。如需在打开时沿用主窗设置，可在子窗构造完成后执行 `if (auto policy = main.host().scalePolicy()) child.host().setScalePolicy(*policy);`。这样只复制一次，子窗仍按所在显示器计算 DPI。若要让已打开的浮窗持续跟随用户缩放，在应用设置变更时向各窗分发策略。
 
 `Mk::Floating{}.minimumClientSize({800, 720})` 可在建窗时声明下限。原生窗口的 `minimumClientSize()` 返回请求的物理像素，标题栏和边框另计。`clientSizeLimits()` 同时返回已应用的 `effective` 与工作区内可用的 `available`。换算到 SDL 窗口坐标时向上取整，超过可用工作区时限制到实际容量。回调内修改在下一帧生效，最大化和最小化时等恢复普通窗口再应用。`clearMinimumClientSize()` 清除显式约束，恢复原生后端默认的 100 × 60 窗口单位。内嵌面板使用布局约束。
 

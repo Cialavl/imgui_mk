@@ -172,6 +172,12 @@ void TraceNode::begin(std::string_view name, LayoutRole role, const Rect& bounds
 	record.allocated = {pos.x, pos.y, bounds.w, bounds.h};
 	const auto clip = ImGui::GetCurrentWindow()->ClipRect;
 	record.clip = {clip.Min.x, clip.Min.y, clip.GetWidth(), clip.GetHeight()};
+	if (bounds.w <= 0 || bounds.h <= 0) {
+		const auto local = ImGui::GetCursorPos();
+		record.allocated.x += bounds.x - local.x;
+		record.allocated.y += bounds.y - local.y;
+		record.clip = {record.allocated.x, record.allocated.y, 0, 0};
+	}
 	record.fontSize = ImGui::GetFontSize();
 	if (auto it = data.measured.find(&st); it != data.measured.end()) record.measured = it->second;
 	const auto constraints = makeLayoutItemCore({}, {}, 0, st.sizeOrEmpty(), true);
@@ -179,9 +185,60 @@ void TraceNode::begin(std::string_view name, LayoutRole role, const Rect& bounds
 	previousItem = ImGui::GetItemID();
 	enabled = !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
 	requireText = st.sizeOrEmpty().requireFullText;
+	warnOnCompression = st.sizeOrEmpty().warnOnCompression;
 	data.frame.records.push_back(std::move(record));
 	data.current = data.frame.records.size() - 1;
 	owner = &data;
+}
+
+namespace {
+void checkNaturalSize(LayoutFrame& frame, std::size_t index, bool requireText, bool warn) {
+	const auto& r = frame.records[index];
+	if (!r.measured || (!requireText && !warn)) return;
+	const Size missing{std::max(0.f, r.measured->w - r.allocated.w),
+		std::max(0.f, r.measured->h - r.allocated.h)};
+	if (requireText && (missing.w > .01f || missing.h > .01f))
+		frame.issues.push_back({LayoutIssueKind::TextTruncated, index, noLayoutNode, missing});
+	else if (warn && (missing.w > .5f || missing.h > .5f))
+		frame.issues.push_back({LayoutIssueKind::CompressedBelowHint, index, noLayoutNode, missing});
+}
+}
+
+void appendLayoutPart(LayoutTrace& trace, std::string_view name, Rect body, const LayoutPartOptions& options) {
+	const auto& parent = trace.frame.records[trace.current];
+	const auto index = trace.frame.records.size();
+	const auto* draw = ImGui::GetWindowDrawList();
+	const auto lo = draw->GetClipRectMin(), hi = draw->GetClipRectMax();
+	const Rect visible = intersection(parent.clip, {lo.x, lo.y, hi.x - lo.x, hi.y - lo.y});
+	LayoutRecord part;
+	part.path = parent.path;
+	part.path += '/';
+	part.path += name;
+	part.parent = trace.current;
+	part.role = LayoutRole::Part;
+	part.fontSize = ImGui::GetFontSize();
+	part.allocated = body;
+	part.submitted = body;
+	part.clip = intersection(body, visible);
+	part.measured = options.measured;
+	part.reported = true;
+	part.allowOverlap = options.allowOverlap;
+	part.checkOverlap = options.checkOverlap;
+	auto excess = outside(body, parent.allocated);
+	if (options.hit && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
+		part.hit = intersection(*options.hit, visible);
+		const auto extra = outside(*options.hit, parent.allocated);
+		excess = {std::max(excess.w, extra.w), std::max(excess.h, extra.h)};
+	}
+	if (excess.w > .5f || excess.h > .5f)
+		trace.frame.issues.push_back({LayoutIssueKind::Overflow, index, noLayoutNode, excess});
+	if (options.requireUnclipped) {
+		const Size lost{body.w - part.clip.w, body.h - part.clip.h};
+		if (lost.w > .5f || lost.h > .5f)
+			trace.frame.issues.push_back({LayoutIssueKind::Clipped, index, noLayoutNode, lost});
+	}
+	trace.frame.records.push_back(std::move(part));
+	checkNaturalSize(trace.frame, index, options.requireFullText, false);
 }
 
 void TraceNode::end(const ItemState& item) {
@@ -194,15 +251,10 @@ void TraceNode::end(const ItemState& item) {
 		&& item.id && item.id != previousItem) {
 		record.submitted = item.rect;
 		if (enabled) record.hit = intersection(item.rect, record.clip);
-	} else if (!record.replayed && role == LayoutRole::Text) {
+	} else if (!record.replayed && role == LayoutRole::Text && record.allocated.w > 0 && record.allocated.h > 0) {
 		record.submitted = item.rect;
 	}
-	if (requireText && record.measured) {
-		const Size missing{std::max(0.f, record.measured->w - record.allocated.w),
-			std::max(0.f, record.measured->h - record.allocated.h)};
-		if (missing.w > .01f || missing.h > .01f)
-			frame.issues.push_back({LayoutIssueKind::TextTruncated, index, noLayoutNode, missing});
-	}
+	checkNaturalSize(frame, index, requireText, warnOnCompression);
 	if (!record.submitted || role == LayoutRole::Surface || role == LayoutRole::Text) return;
 	auto excess = outside(*record.submitted, record.allocated);
 	// 后端可能按像素取整。滚动视口的裁剪不改变原始分配范围。
@@ -216,12 +268,31 @@ void LayoutTrace::deficit(Size amount) {
 }
 
 void LayoutTrace::finish(bool outline) {
-	std::unordered_map<std::size_t, std::vector<std::size_t>> siblings;
+	std::unordered_map<std::size_t, std::vector<std::size_t>> siblings, parts;
 	for (std::size_t i = 0; i < frame.records.size(); ++i) {
 		const auto& node = frame.records[i];
 		if (outline && node.clip.w > 0 && node.clip.h > 0) {
 			const auto r = node.clip;
 			ImGui::GetForegroundDrawList()->AddRect({r.x, r.y}, {r.x + r.w, r.y + r.h}, 0x90ffb240);
+		}
+		if (node.role == LayoutRole::Part) {
+			if (node.allowOverlap || (!node.hit && !node.checkOverlap)) continue;
+			auto& group = parts[node.parent];
+			for (const auto j : group) {
+				const auto& other = frame.records[j];
+				if (node.hit && other.hit) {
+					const auto shared = intersection(*node.hit, *other.hit);
+					if (shared.w > .5f && shared.h > .5f)
+						frame.issues.push_back({LayoutIssueKind::HitConflict, i, j, {shared.w, shared.h}});
+				}
+				if (node.checkOverlap && other.checkOverlap) {
+					const auto shared = intersection(node.clip, other.clip);
+					if (shared.w > .5f && shared.h > .5f)
+						frame.issues.push_back({LayoutIssueKind::PartOverlap, i, j, {shared.w, shared.h}});
+				}
+			}
+			group.push_back(i);
+			continue;
 		}
 		if (!node.hit || node.parent == noLayoutNode) continue;
 		const auto parent = frame.records[node.parent].role;

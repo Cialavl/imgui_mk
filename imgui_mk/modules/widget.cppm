@@ -13,8 +13,12 @@ import :style;
 export namespace Mk::wg2 {
 
 // 诊断只在订阅的帧内收集。矩形统一为 ImGui 屏幕坐标；不可测数据保持空值。
-enum class LayoutRole { Custom, Row, Column, Grid, Wrap, Overlay, Text, Button, Field, Surface };
-enum class LayoutIssueKind { MinimumExceeded, Overflow, HitConflict, TextTruncated };
+enum class LayoutRole { Custom, Row, Column, Grid, Wrap, Overlay, Text, Button, Field, Surface, Part };
+enum class LayoutIssueKind {
+	MinimumExceeded, Overflow, HitConflict, TextTruncated,
+	CompressedBelowHint, Clipped, PartOverlap
+};
+enum class LayoutSeverity { Warning, Error };
 inline constexpr std::size_t noLayoutNode = std::size_t(-1);
 
 struct LayoutRecord {
@@ -27,12 +31,18 @@ struct LayoutRecord {
 	Rect allocated{}, clip{};
 	std::optional<Rect> submitted, hit;
 	bool replayed{};
+	bool reported{};       // 自绘控件主动上报，未上报不代表通过检查
+	bool allowOverlap{};   // 装饰或有意叠放的自绘子项
+	bool checkOverlap{};   // 两个都声明互斥的可见主体才检查相交
 };
 
 struct LayoutIssue {
 	LayoutIssueKind kind{};
 	std::size_t node{}, sibling = noLayoutNode;
 	Size excess{};
+	LayoutSeverity severity() const {
+		return kind == LayoutIssueKind::CompressedBelowHint ? LayoutSeverity::Warning : LayoutSeverity::Error;
+	}
 };
 
 struct LayoutFrame {
@@ -54,7 +64,7 @@ inline thread_local LayoutTrace* trace{};
 struct TraceNode {
 	LayoutTrace* owner{};
 	std::uint64_t previousItem{};
-	bool enabled{}, requireText{};
+	bool enabled{}, requireText{}, warnOnCompression{};
 	void begin(std::string_view name, LayoutRole role, const Rect& bounds, const Chrome& st);
 	void end(const ItemState& item);
 	~TraceNode() {
@@ -77,6 +87,26 @@ inline void reportLayoutItem(Rect submitted, std::optional<Rect> hit = {}) {
 	auto& record = trace->frame.records[trace->current];
 	record.submitted = submitted;
 	record.hit = hit;
+	record.reported = true;
+}
+
+// 同一自绘节点可以依次上报多个局部项。主体、命中区域均为屏幕坐标。
+struct LayoutPartOptions {
+	std::optional<Rect> hit;
+	std::optional<Size> measured; // 文本省略前的自然尺寸
+	bool requireFullText{};
+	bool requireUnclipped{};
+	bool checkOverlap{};
+	bool allowOverlap{};
+};
+
+namespace detail {
+void appendLayoutPart(LayoutTrace&, std::string_view, Rect, const LayoutPartOptions&);
+}
+inline void reportLayoutPart(std::string_view name, Rect body, const LayoutPartOptions& options = {}) {
+	auto* trace = detail::trace;
+	if (trace && trace->current != noLayoutNode)
+		detail::appendLayoutPart(*trace, name, body, options);
 }
 
 using LayoutCallback = std::function<void(const LayoutFrame&)>;
@@ -225,7 +255,8 @@ inline Size hintOf(const W& storage, const Size& avail) {
 	const auto& overrides = st.styleOrEmpty();
 	std::optional<detail::StyleScope> local;
 	if (overrides.font || overrides.padding || overrides.spacing) local.emplace(overrides);
-	if (detail::g_LayoutDepth <= 0) return detail::hintOfUncached(w, avail);
+	// 候选树与实际布局可能宽度相同，不能复用或污染实际树的测量缓存。
+	if (detail::measuring || detail::g_LayoutDepth <= 0) return detail::hintOfUncached(w, avail);
 
 	auto& cache = st.hintCache;
 	const std::uint64_t epoch = detail::layoutEpoch();
@@ -392,12 +423,30 @@ inline void drawWidget(W& storage, const Rect& r) {
 	if (!st.owner) st.dirty = Dirty::None;
 	using Widget = std::remove_cvref_t<decltype(widget)>;
 	constexpr bool bounded = !requires { requires Widget::independentSurface; };
-	if (bounded && (r.w <= 0 || r.h <= 0)) {
+	auto beginTrace = [&](detail::TraceNode& node) {
+		std::string_view name;
+		if constexpr (requires { Widget::id.data; }) name = {Widget::id.data, Widget::id.size};
+		LayoutRole role = bounded ? LayoutRole::Custom : LayoutRole::Surface;
+		if constexpr (requires { Widget::layoutRole; }) role = Widget::layoutRole;
+		node.begin(name, role, r, st);
+	};
+	const bool empty = bounded && (r.w <= 0 || r.h <= 0);
+	if (empty) {
+		// 零尺寸不调用 draw，也不移动光标或提交原生项。
+		if (detail::trace && st.sizeOrEmpty().warnOnCompression && detail::renderableWith(widget, st)) {
+			if (!detail::trace->measured.contains(&st)) (void)hintOf(widget, {});
+			detail::TraceNode node;
+			beginTrace(node);
+			node.end({});
+		}
 		detail::releaseEmpty(widget);
 		return;
 	}
 	detail::resetItemState(st);
 	if (!detail::renderableWith(widget, st)) return;
+	// 直接 layout 的根控件可能没有经过父级测量。
+	if (detail::trace && st.sizeOrEmpty().warnOnCompression && !detail::trace->measured.contains(&st))
+		(void)hintOf(widget, {});
 	backend::SetCursorPos(Vec2{r.x, r.y});
 	detail::AllocationClip clip(bounded, r);
 	detail::WidgetScope widgetScope(widget, st.enabled);
@@ -410,13 +459,7 @@ inline void drawWidget(W& storage, const Rect& r) {
 
 	detail::StyleScope styleScope(st.styleOrEmpty());
 	detail::TraceNode diagnostic;
-	if (detail::trace) {
-		std::string_view name;
-		if constexpr (requires { Widget::id.data; }) name = {Widget::id.data, Widget::id.size};
-		LayoutRole role = bounded ? LayoutRole::Custom : LayoutRole::Surface;
-		if constexpr (requires { Widget::layoutRole; }) role = Widget::layoutRole;
-		diagnostic.begin(name, role, r, st);
-	}
+	if (detail::trace) beginTrace(diagnostic);
 	// 尺寸权威：继承调用方（窗口/布局）声明的显式轴，并合并控件自身的尺寸覆盖；
 	// 只看本控件自己的绘制，子控件各自重新计算（drawWidget 递归时再叠加）。
 	const detail::SizeAuthority inheritedAuthority = detail::drawSizeAuthority();
@@ -490,11 +533,8 @@ inline void layout(W& w, const Rect& host) {
 
 // ============ 尺寸覆盖 / 状态便捷函数 ============
 
-template<class W>
-requires StaticWidget<std::remove_cvref_t<W>>
-inline void setSizeOverrides(W&& w, const SizeOverrides& next) {
-	auto& st = widgetChrome(w);
-	if (next == st.sizeOrEmpty()) return;
+namespace detail {
+inline void validateSize(const SizeOverrides& next) {
 	auto axis = [](float min, float max, float pref, float fixed) {
 		return std::isfinite(min) && std::isfinite(max) && std::isfinite(pref) && std::isfinite(fixed)
 			&& (min < 0 || max < 0 || min <= max);
@@ -504,8 +544,113 @@ inline void setSizeOverrides(W&& w, const SizeOverrides& next) {
 		|| !axis(next.minWEm, next.maxWEm, next.prefWEm, next.fixedWEm)
 		|| !axis(next.minHEm, next.maxHEm, next.prefHEm, next.fixedHEm))
 		throw std::invalid_argument("MKUI: invalid size range");
+}
+
+inline void applySize(Chrome& st, const SizeOverrides& next) {
+	if (next == st.sizeOrEmpty()) return;
 	st.ensureCold().size = next;
 	st.invalidate(Dirty::MeasureLayout);
+}
+
+inline void applyVisibility(Chrome& st, bool visible) {
+	if (st.visible == visible) return;
+	st.visible = visible;
+	if (!visible) st.releaseSubtree();
+	st.invalidate(Dirty::MeasureLayout);
+}
+} // namespace detail
+
+// 整体替换。只改部分字段时使用 updateSizeOverrides 或单属性入口。
+template<StaticWidget W>
+inline void setSizeOverrides(W&& w, const SizeOverrides& next) {
+	detail::validateSize(next);
+	detail::applySize(widgetChrome(w), next);
+}
+
+template<StaticWidget W, class Edit>
+inline void updateSizeOverrides(W&& w, Edit&& edit) {
+	auto next = widgetChrome(w).sizeOrEmpty();
+	std::invoke(std::forward<Edit>(edit), next);
+	setSizeOverrides(w, next);
+}
+
+template<StaticWidget W>
+inline void setFixedWidth(W&& w, float pixels) {
+	updateSizeOverrides(w, [=](auto& s) { s.fixedW = pixels; s.fixedWEm = -1; });
+}
+
+template<StaticWidget W>
+inline void setFixedHeight(W&& w, float pixels) {
+	updateSizeOverrides(w, [=](auto& s) { s.fixedH = pixels; s.fixedHEm = -1; });
+}
+
+template<StaticWidget W>
+inline void setRequireFullText(W&& w, bool required = true) {
+	updateSizeOverrides(w, [=](auto& s) { s.requireFullText = required; });
+}
+
+template<StaticWidget W>
+inline void setWarnOnCompression(W&& w, bool enabled = true) {
+	updateSizeOverrides(w, [=](auto& s) { s.warnOnCompression = enabled; });
+}
+
+// 候选方案只借用节点和属性。若控件被移动、替换或卸载，应重新建立方案。
+class LayoutCandidate {
+	detail::MeasureOverrides overrides_;
+public:
+	template<StaticWidget W>
+	void setVisible(W& w, bool visible) {
+		auto& st = widgetChrome(w);
+		if (st.cold && st.cold->visibleFn)
+			throw std::invalid_argument("MKUI: candidate visibility conflicts with visibleFn");
+		overrides_.visibility[&st] = visible;
+	}
+
+	template<StaticWidget W>
+	void setSizeOverrides(W& w, const SizeOverrides& size) {
+		detail::validateSize(size);
+		overrides_.sizes[&widgetChrome(w)] = size;
+	}
+
+	void setLength(Property<float, Dirty::MeasureLayout>& property, float value) {
+		if (!std::isfinite(value)) throw std::invalid_argument("MKUI: invalid layout length");
+		overrides_.lengths[&property] = value;
+	}
+
+	template<StaticWidget W>
+	Size measureAtWidth(const W& w, float width) const {
+		if (!std::isfinite(width) || width < 0)
+			throw std::invalid_argument("MKUI: invalid measurement width");
+		// 即使 hint 抛出异常也恢复外层测量环境。候选项不会写进本帧诊断。
+		struct Restore {
+			const detail::MeasureOverrides* prior;
+			~Restore() { detail::measuring = prior; }
+		} restore{std::exchange(detail::measuring, &overrides_)};
+		detail::TraceScope silence(nullptr);
+		detail::RenderScope read;
+		if (!widgetChrome(w).shown()) return {};
+		return hintOf(w, {width, 0});
+	}
+
+	void apply() const {
+		if (detail::measuring) throw std::logic_error("MKUI: cannot apply while measuring");
+		for (const auto& [node, visible] : overrides_.visibility)
+			if (node->cold && node->cold->visibleFn)
+				throw std::logic_error("MKUI: candidate visibility conflicts with visibleFn");
+		for (const auto& [node, size] : overrides_.sizes) detail::applySize(*node, size);
+		for (const auto& [property, value] : overrides_.lengths) *property = value;
+		for (const auto& [node, visible] : overrides_.visibility) detail::applyVisibility(*node, visible);
+	}
+};
+
+template<StaticWidget W>
+inline Size measureAtWidth(const W& w, float width) {
+	// 自定义 hint 调用此函数递归测量时，继续使用当前候选方案。
+	if (!detail::measuring) return LayoutCandidate{}.measureAtWidth(w, width);
+	if (!std::isfinite(width) || width < 0)
+		throw std::invalid_argument("MKUI: invalid measurement width");
+	if (!widgetChrome(w).shown()) return {};
+	return hintOf(w, {width, 0});
 }
 
 template<class W>
@@ -547,11 +692,7 @@ inline void setMaxSize(W&& w, float width, float height) {
 template<class W>
 requires StaticWidget<std::remove_cvref_t<W>>
 inline void setVisible(W&& w, bool v) {
-	auto& st = widgetChrome(w);
-	if (st.visible == v) return;
-	st.visible = v;
-	if (!v) st.releaseSubtree();
-	st.invalidate(Dirty::MeasureLayout);
+	detail::applyVisibility(widgetChrome(w), v);
 }
 
 template<class W>

@@ -1,8 +1,8 @@
 # MKUI 布局与窗口缩放需求报告
 
-**日期**　2026-12-16　　**状态**　R1–R6 已实现，真实混合 DPI 双屏待验收
+**日期**　2026-12-16　　**状态**　R1–R11 已实现，真实混合 DPI 双屏待验收
 
-**实施结果**　MKUI 已实现下列接口，示例场景已完成集成验收。接口及单位见[设计文档第 7 节](mkui-design.md#layout)，复现数据与验收范围见[文末记录](#acceptance-results)。第 1 至 4 节保留评审时的背景和建议。
+**实施结果**　MKUI 已实现下列接口，示例场景已完成集成验收。接口及单位见[设计文档第 7 节](mkui-design.md#layout)，复现数据与验收范围见[文末记录](#acceptance-results)。第 1 至 4 节保留评审时的背景和建议。第 6 节记录[接入反馈](mkvoc-layout-integration-feedback-2026-12-16.md)后的改进。
 
 **建议先解决两个问题。** 一是让控件在空间不足时遵守分配边界，避免一个按钮画到另一个按钮上、抢走点击。二是让开发者能在发生问题的那一帧查到控件路径、分配范围和实际交互范围。随后再补收缩顺序、响应式分栏和窗口缩放接口。
 
@@ -139,3 +139,26 @@ MKUI 已有 `hintOf`、`SizeOverrides`、`setStretch`、`Wrap`、`ScrollArea` �
 | R6 | 原生窗口覆盖 800 × 720 下限、恢复 700 × 600 旧布局、系统拖动下限查询、直接调整窗口、提升至 1000 × 900、工作区不足、独立浮窗及清除下限。 |
 
 MKUI 定向回归共 161 项，通过 160 项，跳过 1 项。应用界面回归测试 在隔离目录运行，覆盖 3 组启动尺寸和 434 帧连续缩放，含 25 张缩放截图。播放中界面由自检注入状态，仅使用测试音频，不启动业务模型或实际播放。
+
+## 6. R7–R11 接入反馈与定向验收
+
+以下为 MKUI 库及示例的验收。mkvoc 的输出页、音色库、标注窗仍需在应用中单独验证。
+
+| 需求 | 实现与检查 |
+|---|---|
+| R7 自然尺寸压缩 | `setWarnOnCompression` 按节点开启。固定行、信息行、操作行组合中，按钮缩至自然高度的一半，主轴缺口为 0，仍可定位警告。覆盖零尺寸、直接布局、禁用检查和恢复。 |
+| R8 候选布局测量 | `LayoutCandidate` 按分栏宽度试算显隐、尺寸和间距。卡片由 24 px 试算到 122 px，提交前正式布局仍为 24 px。异常退出恢复测量环境。 |
+| R9 自绘子项 | `reportLayoutPart` 分别记录标题、徽章和命中区。回归定位了 10 px 的文本不足和重叠、20 px 的裁剪损失、4 px 的越界。缓存回放不沿用上一帧子项。 |
+| R10 局部尺寸设置 | `updateSizeOverrides` 和单轴、必读文字等设置保留无关字段，非法尺寸不会部分写入。窗口初始化和缩放策略的时序见设计文档第 7 节。 |
+| R11 综合示例与临界点 | [旁白工作台](../examples/responsive_layout/main.cpp) 在相同节点上切换方向及三档密度。离线测试往返 299、300、301 px，另以自然高度前后 1 px 验证切换，检查输入身份、焦点、文本、选中行和滚动位置。 |
+
+在已配置的 Release 构建目录中执行以下命令可复查。原生窗口用例需要 Windows 桌面和 Vulkan。
+
+~~~powershell
+cmake --build build/release --target unit_tests mkui_responsive_layout
+.\build\release\test\unit_tests.exe "--gtest_filter=Wg2Layout.*:Wg2Properties.SizesAndStyles*:Wg2Properties.LayoutUses*:Wg2Properties.StructuralEdit*:Wg2Properties.Providers*:Wg2Core.GeometryCache*:Wg2Core.ItemStateTracks*:Wg2Component.*Hint*:Wg2Component.*Size*:Wg2Component.*Visible*:Wg2Component.*Visibility*:Wg2P0.VirtualList*"
+.\build\release\test\unit_tests.exe "--gtest_filter=Wg2Acceptance.ScaleTransitionsAndExplicitSizeUseOneDpiFactor:Wg2Acceptance.IndependentDpiAndClientLimits" --gtest_repeat=3
+.\build\release\mkui_responsive_layout.exe
+~~~
+
+2026-12-16 记录。98 个定向用例通过，包含 11 个新增用例。原生双窗口用例首轮超过 90 秒，单独复跑和按原顺序复跑均通过，后续两项原生用例连续 3 轮通过，未定位初次超时原因。实际窗口中检查了分栏、三档详情、草稿恢复及自绘轮廓。未复验真实混合 DPI 双屏。

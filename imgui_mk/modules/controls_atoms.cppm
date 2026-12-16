@@ -324,7 +324,7 @@ struct Spacer<Id, R, std::tuple<Bases...>> : Bases... {
 	Property<float, Dirty::Measure> width{0.0f};
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		return Size{width > 0.0f ? width.get() : avail.w, 0.0f};
 	}
 	Policy policy() const { return Policy{}; }
@@ -345,7 +345,7 @@ struct SmallButton<Id, R, std::tuple<Bases...>> : Bases... {
 	std::function<void()> onClick;
 
 	Size hint(const Size&) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		return Size{detail::cachedTextSize(label).x + backend::Style().framePadding.x * 2.0f,
 		            backend::GetFrameHeight()};
 	}
@@ -366,7 +366,7 @@ struct Rule<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
 	Size hint(const Size& avail) const {
-		if (!widgetChrome(*this).visible) return Size{0.0f, 0.0f};
+		if (!widgetChrome(*this).shown()) return Size{0.0f, 0.0f};
 		return Size{avail.w, backend::Style().itemSpacing.y};
 	}
 	Policy policy() const { return Policy{}; }
