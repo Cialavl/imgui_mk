@@ -172,6 +172,41 @@ struct InputTextString<Id, R, std::tuple<Bases...>> : Bases... {
 template<FixedString Id, std::size_t N = 4096, class R = void, class = detail::ResourceBases<R>>
 struct InputTextMultiline;
 
+// 零容量版本直接编辑借用的动态字符串，适用于在多个文档间切换的编辑器。
+template<FixedString Id, class R, class... Bases>
+struct InputTextMultiline<Id, 0, R, std::tuple<Bases...>> : Bases... {
+	static constexpr auto layoutRole = LayoutRole::Field;
+	static constexpr auto id = Id;
+	void bindProperties(detail::PropertyLink link) { link(name, value, lines, flags); }
+	Property<std::string, Dirty::Paint> name;
+	Property<std::string*, Dirty::Paint> value{nullptr};
+	Property<int, Dirty::Measure> lines{5};
+	Property<InputTextFlags, Dirty::Paint> flags{0};
+	std::function<void(const std::string&)> onChange;
+
+	Size hint(const Size& avail) const {
+		return {avail.w > 0.f ? avail.w : 320.f, std::max(1, lines.get()) * backend::GetTextLineHeightWithSpacing()};
+	}
+	Policy policy() const { return {Policy::Expanding, Policy::Expanding}; }
+	void draw(const Rect& r) {
+		auto* buffer = value.get();
+		if (!buffer) return;
+		const bool changed = backend::InputTextMultiline(name.empty() ? id.data : name.c_str(),
+			buffer->data(), buffer->size() + 1, {r.w, r.h}, flags | inputtextflags::CallbackResize,
+			[](TextEditData* event, void* user) {
+				if (event->isResizeEvent()) {
+					auto& text = *static_cast<std::string*>(user);
+					text.resize(static_cast<std::size_t>(event->bufferLength()));
+					detail::textEditSetBuffer(*event, text.data());
+				}
+				return 0;
+			}, buffer);
+		if (changed && onChange) onChange(*buffer);
+	}
+	auto weak() { return chromeSlot.chrome.weak(*this); }
+	ChromeSlot chromeSlot{};
+};
+
 template<FixedString Id, std::size_t N, class R, class... Bases>
 struct InputTextMultiline<Id, N, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto layoutRole = LayoutRole::Field;
@@ -582,16 +617,22 @@ template<FixedString Id, class R, class... Bases>
 struct Combo<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto layoutRole = LayoutRole::Field;
 	static constexpr auto id = Id;
-	void bindProperties(detail::PropertyLink link) { link(name, current, items, count, popupMaxHeightInItems); }
+	void bindProperties(detail::PropertyLink link) { link(name, current, index, items, count, popupMaxHeightInItems); }
 	Property<std::string, Dirty::Paint> name;
 	Property<int*, Dirty::Paint> current{nullptr};
 	Property<const char* const*, Dirty::Paint> items{nullptr};
 	Property<int, Dirty::Paint> count{0};
 	Property<int, Dirty::Paint> popupMaxHeightInItems{-1};
 
+	Property<int, Dirty::Paint> index{0};
+	std::function<void(int)> onChange;
+
+	// 有外部数据时只读写借用值。局部索引不保存指向自身的指针。
+	int selection() const { return current ? *current : index.get(); }
 	std::string_view preview() const {
-		if (!items || !current || *current < 0 || *current >= count || !items[*current]) return {};
-		return items[*current];
+		const int i = selection();
+		if (!items || i < 0 || i >= count || !items[i]) return {};
+		return items[i];
 	}
 	float requiredWidth(std::string_view text) const {
 		detail::StyleScope style(styleOf(*this));
@@ -610,9 +651,14 @@ struct Combo<Id, R, std::tuple<Bases...>> : Bases... {
 	Size hint(const Size& avail) const { return Size{avail.w > 0.0f ? avail.w : 220.0f, detail::frameH()}; }
 	Policy policy() const { return Policy{}; }
 	void draw(const Rect& r) {
-		if (!current || !items) return;
+		if (!items) return;
 		detail::prepareCombo(r.w, name, preview());
-		backend::Combo(name, current, items, count, popupMaxHeightInItems);
+		const int previous = selection();
+		int next = previous;
+		if (!backend::Combo(name, &next, items, count, popupMaxHeightInItems) || next == previous) return;
+		if (current) *current = next;
+		else index = next;
+		if (onChange) onChange(next);
 	}
 	auto weak() { return chromeSlot.chrome.weak(*this); }
 	ChromeSlot chromeSlot{}; // 内嵌状态槽：状态随控件对象生命周期（方案 A）
@@ -754,18 +800,21 @@ template<FixedString Id, class R, class... Bases>
 struct SearchCombo<Id, R, std::tuple<Bases...>> : Bases... {
 	static constexpr auto id = Id;
 
-	void bindProperties(detail::PropertyLink link) { link(name, items, selected, placeholder, query); }
+	void bindProperties(detail::PropertyLink link) { link(name, items, selected, index, placeholder, query); }
 	Property<std::string, Dirty::Paint> name;
 	Property<std::vector<std::string>, Dirty::Paint> items;
 	Property<int*, Dirty::Paint> selected{nullptr};   // 选中索引（可空）
+	Property<int, Dirty::Paint> index{-1};
 	Property<std::string, Dirty::Paint> placeholder{"搜索..."};
 	std::function<void(int)> onChange;
 	Property<std::array<char, 128>, Dirty::Paint, SearchCombo> query;
 
 	std::string_view label() const { return name.empty() ? id.data : name.c_str(); }
+	int selection() const { return selected ? *selected : index.get(); }
 	std::string_view preview() const {
-		if (selected && *selected >= 0 && static_cast<std::size_t>(*selected) < items.size())
-			return items[static_cast<std::size_t>(*selected)];
+		const int i = selection();
+		if (i >= 0 && static_cast<std::size_t>(i) < items.size())
+			return items[static_cast<std::size_t>(i)];
 		return placeholder;
 	}
 	float requiredWidth(std::string_view text) const {
@@ -794,9 +843,10 @@ struct SearchCombo<Id, R, std::tuple<Bases...>> : Bases... {
 			const std::vector<int> shown = detail::filterItems(items.get(), query.data());
 			if (shown.empty()) backend::TextDisabled("（无匹配）");
 			for (int idx : shown) {
-				const bool cur = selected && *selected == idx;
+				const bool cur = selection() == idx;
 				if (backend::Selectable(items[static_cast<std::size_t>(idx)], cur)) {
 					if (selected) *selected = idx;
+					else index = idx;
 					if (onChange) onChange(idx);
 				}
 				if (cur) backend::SetItemDefaultFocus();

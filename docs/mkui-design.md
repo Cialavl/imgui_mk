@@ -1269,6 +1269,10 @@ layout(detail, split.second);
 
 #### 按预览和滚动区净宽安排表单（R13）
 
+普通下拉框 `combo(id)` 的 `index` 默认是 0，搜索下拉框 `searchCombo(id)` 默认是 -1（未选择）。赋予 `current` 或 `selected` 一个有效的 `int*` 后，该外部变量独占选中值。置空指针后恢复各自的局部索引。`selection()` 读取当前生效值。程序赋值和回填均不触发回调。普通下拉框在用户实际改选且写回完成后调用一次 `onChange(int)`，搜索下拉框沿用每次确认选项都通知的约定。
+
+`inputTextMultilineString(id)` 使用 `InputTextMultiline<Id, 0>` 直接编辑 `value` 借用的 `std::string`。设 `lines` 指定期望行数，`onChange` 在编辑后收到字符串。切换文档时更新输入名称以区分编辑会话，释放文档前解除借用。
+
 `Combo` 和 `SearchCombo` 保留原来的伸展 `hint`。在有字体上下文的帧内，`requiredWidth()` 测量当前预览，`requiredWidth(ComboWidth::Longest)` 测量最长选项，`requiredWidth("完整文案")` 直接测量拟选文字，无需先修改选项。结果包含可见标签、间距、箭头和局部样式下的内边距。后端将描边绘在框内。无有效选择时普通下拉框测空预览，搜索下拉框测占位符，后者的空列表也以占位符测最长项。
 
 `ScrollArea` 和 `SubWindow` 的 `onContentWidth` 在进入可见子窗后、测量和绘制本次子项前调用。传入的宽度已扣该子窗左右内边距和本帧实际占宽的纵向滚动条。预排时不调用。以下假设无边距的 `row` 是滚动区直接子项，包含两个等宽下拉框和复选框，完整与缩写选项按相同索引排列。

@@ -63,6 +63,8 @@ template<FixedString Id> auto colorEdit4(IdTag<Id>) { return widget<ColorEdit4<I
 template<FixedString Id> auto colorPicker3(IdTag<Id>) { return widget<ColorPicker3<Id>>(); }
 template<FixedString Id> auto colorPicker4(IdTag<Id>) { return widget<ColorPicker4<Id>>(); }
 template<FixedString Id> auto combo(IdTag<Id>) { return widget<Combo<Id>>(); }
+template<FixedString Id> auto searchCombo(IdTag<Id>) { return widget<SearchCombo<Id>>(); }
+template<FixedString Id> auto inputTextMultilineString(IdTag<Id>) { return widget<InputTextMultiline<Id, 0>>(); }
 template<FixedString Id> auto dragF(IdTag<Id>) { return widget<DragF<Id>>(); }
 template<FixedString Id> auto dragI(IdTag<Id>) { return widget<DragI<Id>>(); }
 template<FixedString Id> auto ellipsisLabel(IdTag<Id>) { return widget<EllipsisLabel<Id>>(); }

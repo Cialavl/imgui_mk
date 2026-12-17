@@ -47,6 +47,83 @@ TEST(Wg2Component, RadioButtonsReflectSelectionAndWriteBack) {
 	EXPECT_EQ(grouped, single);
 }
 
+TEST(Wg2Component, ComboOnlyNotifiesOnCommittedChanges) {
+	Harness h;
+	Combo<"quality"> combo;
+	const char* const values[] = {"small", "medium", "large"};
+	combo.name = "##quality";
+	combo.items = values;
+	combo.count = 3;
+	std::vector<int> calls;
+	combo.onChange = [&](int i) {
+		EXPECT_EQ(combo.selection(), i);
+		calls.push_back(i);
+	};
+	float top{}, stride{};
+	auto body = [&] {
+		layout(combo, {20, 20, 220, 24});
+		top = 20.f + backend::GetFrameHeight() + backend::Style().windowPadding.y;
+		stride = backend::GetTextLineHeightWithSpacing();
+	};
+	auto pick = [&](int row) {
+		h.click(45, 30, body);
+		h.click(45, top + (row + .5f) * stride, body);
+	};
+	combo.index = 1;
+	h.inFrame(body);
+	EXPECT_TRUE(calls.empty());
+	EXPECT_EQ(combo.preview(), "medium");
+	pick(2);
+	EXPECT_EQ(combo.index.get(), 2);
+	pick(2);
+	EXPECT_EQ(calls, std::vector<int>{2});
+
+	int configured = 0;
+	combo.current = &configured;
+	configured = 2;
+	h.inFrame(body);
+	EXPECT_EQ(calls.size(), 1u);
+	pick(0);
+	EXPECT_EQ(configured, 0);
+	EXPECT_EQ(calls, (std::vector<int>{2, 0}));
+	combo.current = nullptr;
+	EXPECT_EQ(combo.selection(), 2);
+}
+
+TEST(Wg2Component, SearchComboReadsOneSelectionSource) {
+	SearchCombo<"filter"> box;
+	box.items = std::vector<std::string>{"a", "b"};
+	box.index = 1;
+	EXPECT_EQ(box.preview(), "b");
+	int other = 0;
+	box.selected = &other;
+	EXPECT_EQ(box.preview(), "a");
+	box.selected = nullptr;
+	EXPECT_EQ(box.preview(), "b");
+}
+
+TEST(Wg2Component, MultilineStringEditsTheBorrowedDocument) {
+	Harness h;
+	InputTextMultiline<"note", 0> editor;
+	std::string note;
+	editor.value = &note;
+	int updates = 0;
+	editor.onChange = [&](const std::string& text) {
+		EXPECT_EQ(&text, &note);
+		++updates;
+	};
+	auto body = [&] { layout(editor, {20, 20, 400, 100}); };
+	h.click(30, 30, body);
+	const std::string content(5000, 'a');
+	h.typeText(content.c_str());
+	h.inFrame(body);
+	EXPECT_EQ(note, content);
+	EXPECT_EQ(updates, 1);
+	editor.value = nullptr;
+	h.inFrame(body);
+	EXPECT_EQ(updates, 1);
+}
+
 TEST(Wg2Component, EmptyFontOverridePreservesOuterFont) {
 	Harness h;
 	wg2test::addDefaultFont(23);
