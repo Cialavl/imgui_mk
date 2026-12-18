@@ -4,6 +4,8 @@ MKUI 是基于 Dear ImGui 的 C++23 界面库。业务程序使用 `import mkui;
 
 [设计与接口](docs/mkui-design.md) · [验收范围](docs/mkui-acceptance.md) · [计数器](examples/chain_counter/main.cpp) · [分模块计数器](examples/modular_counter/counter_window.cppm) · [工作台](examples/workspace/main.cpp) · [窗口布局](examples/window_layout/main.cpp) · [Gallery](apps/gallery/README.md) · [教程](tutorials/README.md) · [测试](test/README.md)
 
+独立编辑器基础库 MkEditor（设计提案） · [架构设计](docs/mkeditor-design.md) · [分阶段实现计划](docs/mkeditor-roadmap.md)
+
 ## 使用
 
 ~~~cpp
